@@ -9,18 +9,18 @@
 <br/>
 
 [![Project Status](https://img.shields.io/badge/Status-Planning%20%2F%20Initial%20Development-blue?style=flat-square)](https://github.com/IDEA-Amrita/Campus-Knowledge-OS)
-[![Phase](https://img.shields.io/badge/Current%20Phase-Curriculum%20Prototype-orange?style=flat-square)](#-development-roadmap)
+[![Phase](https://img.shields.io/badge/Current%20Phase-Curriculum%20Prototype-orange?style=flat-square)](#12-development-roadmap)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Next.js](https://img.shields.io/badge/Next.js-14+-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
 [![pgvector](https://img.shields.io/badge/pgvector-0.7+-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](https://docker.com)
-[![License](https://img.shields.io/badge/License-Pending-lightgrey?style=flat-square)](#-license)
+[![License](https://img.shields.io/badge/License-Pending-lightgrey?style=flat-square)](#17-license)
 
 <br/>
 
-[Overview](#-project-overview) · [Problem](#-problem-statement) · [Solution](#-proposed-solution) · [Capabilities](#-product-capabilities) · [Architecture](#-system-architecture) · [Technical Deep Dive](#-technical-deep-dive) · [Database](#-database-design) · [Stack](#-technology-stack) · [Repo Structure](#-repository-structure) · [API](#-api-architecture) · [Evaluation](#-evaluation--quality-assurance) · [Roadmap](#-development-roadmap) · [Setup](#-local-development-setup) · [Team](#-team--project-credits)
+[Overview](#01-project-overview) · [Problem](#02-problem-statement) · [Solution](#03-proposed-solution) · [Architecture](#04-system-architecture) · [Technical Deep Dive](#05-technical-deep-dive) · [Database](#06-database-design) · [Stack](#07-technology-stack) · [Repo Structure](#08-repository-structure) · [API](#09-api-architecture) · [Evaluation](#10-evaluation-and-quality-assurance) · [Roadmap](#12-development-roadmap) · [Setup](#13-local-development-setup) · [Team](#16-team-and-project-credits)
 
 </div>
 
@@ -113,23 +113,11 @@ Each intelligence engine handles the domain-specific processing required to conv
 
 ---
 
-assets/
-└── screenshots/
-    ├── 01-curriculum-query.png       # [pending — Phase 1 prototype]
-    ├── 02-citation-panel.png         # [pending — Phase 1 prototype]
-    ├── 03-notice-feed.png            # [pending — Phase 3]
-    ├── 04-notice-diff-view.png       # [pending — Phase 3]
-    ├── 05-pyq-topic-search.png       # [pending — Phase 5]
-    └── 06-pyq-source-reference.png   # [pending — Phase 5]
-```
-
----
-
-## 06. System Architecture
+## 04. System Architecture
 
 > **Proposed Architecture** — Diagrams represent the intended design. Implementation is in progress beginning with the Curriculum Intelligence prototype.
 
-### 6.1 High-Level System Architecture
+### 4.1 High-Level System Architecture
 
 ```mermaid
 graph TD
@@ -194,7 +182,7 @@ graph TD
     PE --> LLM
 ```
 
-### 6.2 Document Ingestion Pipeline
+### 4.2 Document Ingestion Pipeline
 
 ```mermaid
 sequenceDiagram
@@ -225,7 +213,7 @@ sequenceDiagram
     WM->>DB: Update document status (status: indexed)
 ```
 
-### 6.3 Query and Retrieval Pipeline
+### 4.3 Query and Retrieval Pipeline
 
 ```mermaid
 sequenceDiagram
@@ -261,7 +249,7 @@ sequenceDiagram
     end
 ```
 
-### 6.4 Curriculum Intelligence — Internal Architecture
+### 4.4 Curriculum Intelligence — Internal Architecture
 
 ```mermaid
 graph TD
@@ -291,7 +279,7 @@ graph TD
     META --> PG
 ```
 
-### 6.5 Notice Intelligence — Internal Architecture
+### 4.5 Notice Intelligence — Internal Architecture
 
 ```mermaid
 graph TD
@@ -317,7 +305,7 @@ graph TD
     IDX --> FEED
 ```
 
-### 6.6 PYQ Intelligence — Internal Architecture
+### 4.6 PYQ Intelligence — Internal Architecture
 
 ```mermaid
 graph TD
@@ -344,7 +332,7 @@ graph TD
     IDX --> REF
 ```
 
-### 6.7 Deployment Architecture
+### 4.7 Deployment Architecture
 
 ```mermaid
 graph LR
@@ -377,9 +365,9 @@ graph LR
 
 ---
 
-## 07. Technical Deep Dive
+## 05. Technical Deep Dive
 
-### 7.1 Curriculum Processing
+### 5.1 Curriculum Processing
 
 University curriculum PDFs have strong internal structure, but that structure is encoded visually in table layouts, section headings, and paragraph conventions rather than in machine-readable metadata. Fixed-token chunking destroys this structure: a 512-token chunk that cuts across a course table returns partial L-T-P-C data and misleads retrieval.
 
@@ -399,7 +387,7 @@ University curriculum PDFs have strong internal structure, but that structure is
 
 **Example: a user asks for the prerequisites of a specific course.** Rather than semantic search alone, the system performs a structured lookup on `CourseRecord.prerequisites` for that code, filtered by regulation and department — returning an exact answer, not a similarity-matched approximation.
 
-### 7.2 RAG and Retrieval
+### 5.2 RAG and Retrieval
 
 The retrieval pipeline follows a multi-stage architecture designed for high precision over institutional documents.
 
@@ -426,7 +414,7 @@ The LLM receives only the retrieved, authorised, reranked evidence. The generati
 - The query touches a domain outside the user's authorised scope.
 - Confidence in retrieval quality is below a configured threshold.
 
-### 7.3 Notice Processing
+### 5.3 Notice Processing
 
 Notices present two distinct processing challenges: detecting that a new document is genuinely new (not a re-upload), and detecting that a new document revises an earlier one.
 
@@ -438,7 +426,7 @@ Notices present two distinct processing challenges: detecting that a new documen
 
 **Version history:** Each notice family maintains a linked version chain. Queries against notices always return the current active version, with the full version history accessible to authorised administrators.
 
-### 7.4 PYQ Processing
+### 5.4 PYQ Processing
 
 The core challenge in PYQ processing is question boundary detection: distinguishing Q1(a), Q1(b)(i), Q1(b)(ii) as distinct addressable units rather than treating an entire page as a single chunk.
 
@@ -450,7 +438,7 @@ The core challenge in PYQ processing is question boundary detection: distinguish
 
 **Source references:** Every retrieved question includes a reference to its source PDF, page number, and bounding box region. The UI can render the original PDF page region alongside the extracted question text.
 
-### 7.5 Access Control and Information Governance
+### 5.5 Access Control and Information Governance
 
 Access control in Campus Knowledge OS is enforced at the data layer, not at the presentation layer.
 
@@ -478,7 +466,7 @@ Access control in Campus Knowledge OS is enforced at the data layer, not at the 
 
 ---
 
-## 08. Database Design
+## 06. Database Design
 
 Campus Knowledge OS uses a single PostgreSQL database with the pgvector extension. Structured relational data (document records, course records, notice metadata, user accounts) is stored in typed tables. Semantic content (curriculum chunks, notice text, question text) is represented through embedding vectors stored as `vector(N)` columns in pgvector.
 
@@ -486,7 +474,7 @@ The separation principle is: **if the information can be precisely queried with 
 
 > **Status — Schema is Proposed.** The tables below represent the target design. Implementation has not yet started.
 
-### 8.1 Entity-Relationship Diagram
+### 6.1 Entity-Relationship Diagram
 
 ```mermaid
 erDiagram
@@ -616,7 +604,7 @@ erDiagram
     PYQ_PAPERS ||--o{ PYQ_QUESTIONS : "contains"
 ```
 
-### 8.2 Key Design Decisions
+### 6.2 Key Design Decisions
 
 | Decision | Rationale |
 |---|---|
@@ -629,9 +617,9 @@ erDiagram
 
 ---
 
-## 09. Technology Stack
+## 07. Technology Stack
 
-### 9.1 Core Stack
+### 7.1 Core Stack
 
 | Component | Technology | Version | Purpose | Selection Rationale |
 |---|---|---|---|---|
@@ -645,14 +633,14 @@ erDiagram
 | Background Jobs | Redis + RQ | Redis 7.x | Async ingestion queue, job scheduling | Lightweight; sufficient for ingestion job volume; avoids Celery complexity |
 | Containerisation | Docker Compose | — | Local development orchestration | Consistent environment across team members |
 
-### 9.2 LLM and Embedding (Under Evaluation)
+### 7.2 LLM and Embedding (Under Evaluation)
 
 | Component | Options Under Evaluation | Notes |
 |---|---|---|
 | LLM provider | Google Gemini API, OpenAI GPT-4o, locally hosted Ollama | Selection pending cost, latency, and institutional data policy evaluation |
 | Embedding model | text-embedding-3-small, Gemini text-embedding-004, nomic-embed-text | Embedding dimension must be fixed before schema creation |
 
-### 9.3 Intentional Exclusions
+### 7.3 Intentional Exclusions
 
 | Technology | Excluded Because |
 |---|---|
@@ -664,7 +652,7 @@ erDiagram
 
 ---
 
-## 10. Repository Structure
+## 08. Repository Structure
 
 The repository currently contains only the initial README. The structure below represents the **intended layout** for the full project. Items marked `[planned]` do not yet exist.
 
@@ -739,13 +727,13 @@ Campus-Knowledge-OS/
 
 ---
 
-## 11. API Architecture
+## 09. API Architecture
 
 > All endpoints below are **proposed**. No implementation exists yet.
 
 The API follows REST conventions with versioning under `/api/v1/`. All responses include a `request_id` for audit traceability. Error responses follow a consistent schema with `code`, `message`, and `details` fields.
 
-### 11.1 Authentication
+### 9.1 Authentication
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -776,7 +764,7 @@ POST /api/v1/auth/login
 }
 ```
 
-### 11.2 Curriculum Queries
+### 9.2 Curriculum Queries
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -812,7 +800,7 @@ POST /api/v1/curriculum/query
 }
 ```
 
-### 11.3 Notice Queries
+### 9.3 Notice Queries
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -821,7 +809,7 @@ POST /api/v1/curriculum/query
 | `GET` | `/api/v1/notices/{id}/history` | Retrieve version history for a notice |
 | `POST` | `/api/v1/notices/query` | Natural language search over notice content |
 
-### 11.4 PYQ Queries
+### 9.4 PYQ Queries
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -829,7 +817,7 @@ POST /api/v1/curriculum/query
 | `GET` | `/api/v1/pyq/papers` | List available papers by branch/year/exam type |
 | `GET` | `/api/v1/pyq/questions/{id}` | Retrieve a specific question with source reference |
 
-### 11.5 Administration
+### 9.5 Administration
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -840,11 +828,11 @@ POST /api/v1/curriculum/query
 
 ---
 
-## 12. Evaluation and Quality Assurance
+## 10. Evaluation and Quality Assurance
 
 Evaluation is treated as a first-class project deliverable, not an afterthought.
 
-### 12.1 Benchmark Dataset
+### 10.1 Benchmark Dataset
 
 A manually curated set of 50+ verified question-answer pairs will be constructed for the first curriculum prototype. Each benchmark item includes:
 
@@ -855,7 +843,7 @@ A manually curated set of 50+ verified question-answer pairs will be constructed
 
 Benchmark construction is part of Phase 1 deliverables. All benchmark answers are verified against the actual curriculum PDF by a human reviewer before being committed.
 
-### 12.2 Evaluation Dimensions
+### 10.2 Evaluation Dimensions
 
 | Dimension | Description | Method |
 |---|---|---|
@@ -868,7 +856,7 @@ Benchmark construction is part of Phase 1 deliverables. All benchmark answers ar
 | Abstention accuracy | Does the system abstain when evidence is absent? | Precision/recall of abstention decisions over unanswerable queries |
 | Unauthorised access | Are cross-role access attempts correctly rejected? | Penetration test suite over RBAC-scoped endpoints |
 
-### 12.3 Acceptance Criteria
+### 10.3 Acceptance Criteria
 
 > These are **project acceptance targets**, not measured achievements. No evaluation has been conducted yet.
 
@@ -881,7 +869,7 @@ Benchmark construction is part of Phase 1 deliverables. All benchmark answers ar
 | PYQ retrieval coverage | Questions from ≥ 3 academic years and ≥ 2 branches for tested subjects | Demonstrates cross-corpus retrieval |
 | Abstention on out-of-scope queries | Precision ≥ 0.90, Recall ≥ 0.85 | Prevents confident wrong answers |
 
-### 12.4 Continuous Quality Checks
+### 10.4 Continuous Quality Checks
 
 Each development phase includes:
 - Unit tests for extraction and chunking logic.
@@ -891,9 +879,9 @@ Each development phase includes:
 
 ---
 
-## 13. Security, Privacy and Responsible AI
+## 11. Security, Privacy and Responsible AI
 
-### 13.1 Source Authority
+### 11.1 Source Authority
 
 The system is designed around a closed, institutionally approved document corpus:
 
@@ -901,7 +889,7 @@ The system is designed around a closed, institutionally approved document corpus
 - No automated scraping of institutional portals, learning management systems, or public web sources is performed or planned.
 - No confidential student academic records, grades, or personal data are ingested.
 
-### 13.2 Server-Side Access Enforcement
+### 11.2 Server-Side Access Enforcement
 
 Access control decisions are made on the server. The client receives only the data it is authorised to see:
 
@@ -909,7 +897,7 @@ Access control decisions are made on the server. The client receives only the da
 - Document permissions are evaluated against the requesting user's role and department before retrieval executes.
 - No document content or chunk text is returned to an unauthorised caller under any retrieval path.
 
-### 13.3 Responsible AI Constraints
+### 11.3 Responsible AI Constraints
 
 The LLM component operates under explicit constraints:
 
@@ -921,7 +909,7 @@ The LLM component operates under explicit constraints:
 | Human deadline verification | Extracted deadlines from notices are tagged `unverified` until an administrator confirms them |
 | Auditability | Every generated response is linked to its evidence set, enabling post-hoc verification |
 
-### 13.4 Data Handling
+### 11.4 Data Handling
 
 - No student interaction history is stored beyond what is necessary for session management.
 - Audit logs are write-once and administrator-accessible.
@@ -929,7 +917,7 @@ The LLM component operates under explicit constraints:
 
 ---
 
-## 14. Development Roadmap
+## 12. Development Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -953,7 +941,7 @@ The following capabilities are outside the current approved scope but represent 
 
 ---
 
-## 15. Local Development Setup
+## 13. Local Development Setup
 
 > **Current State:** The repository contains only this README. No application code, Docker configuration, or dependency files exist yet. The setup instructions below describe the **intended workflow** for Phase 1 development. Commands marked `[planned]` cannot be executed until the referenced files are created.
 
@@ -1032,9 +1020,9 @@ ALLOWED_ORIGINS=http://localhost:3000
 
 ---
 
-## 16. Testing and Contribution Guidelines
+## 14. Testing and Contribution Guidelines
 
-### 16.1 Testing Strategy
+### 14.1 Testing Strategy
 
 | Layer | Framework | Scope |
 |---|---|---|
@@ -1044,7 +1032,7 @@ ALLOWED_ORIGINS=http://localhost:3000
 | Frontend tests | Vitest + Testing Library | Component behaviour |
 | Evaluation tests | Custom benchmark runner | RAG quality metrics against benchmark dataset |
 
-### 16.2 Branching Strategy
+### 14.2 Branching Strategy
 
 ```
 main              — stable, production-ready code
@@ -1056,7 +1044,7 @@ docs/<name>       — documentation-only changes
 
 Pull requests must target `develop`. Direct commits to `main` are not permitted.
 
-### 16.3 Code Standards
+### 14.3 Code Standards
 
 - Python: Black formatting, isort, flake8 (or Ruff as a unified linter).
 - TypeScript: ESLint + Prettier.
@@ -1064,7 +1052,7 @@ Pull requests must target `develop`. Direct commits to `main` are not permitted.
 - All new features require accompanying tests.
 - All database schema changes must include an Alembic migration.
 
-### 16.4 Pull Request Requirements
+### 14.4 Pull Request Requirements
 
 - Clear description of the change and its rationale.
 - Reference to the relevant issue or task.
@@ -1072,7 +1060,7 @@ Pull requests must target `develop`. Direct commits to `main` are not permitted.
 - At least one reviewer approval.
 - No reduction in benchmark evaluation scores (for retrieval-affecting changes).
 
-### 16.5 Reporting Issues
+### 14.5 Reporting Issues
 
 Use GitHub Issues with the following labels:
 - `bug` — Incorrect behaviour with reproduction steps.
@@ -1082,7 +1070,7 @@ Use GitHub Issues with the following labels:
 
 ---
 
-## 17. Known Limitations
+## 15. Known Limitations
 
 | Limitation | Scope | Notes |
 |---|---|---|
@@ -1097,7 +1085,7 @@ Use GitHub Issues with the following labels:
 
 ---
 
-## 18. Team and Project Credits
+## 16. Team and Project Credits
 
 Campus Knowledge OS is developed under the **IDEA (Innovative Design, Engineering and Applications) community at Amrita Vishwa Vidyapeetham**, as a structured five-member engineering project.
 
@@ -1116,7 +1104,7 @@ Campus Knowledge OS is developed under the **IDEA (Innovative Design, Engineerin
 
 ---
 
-## 19. License
+## 17. License
 
 > **License decision pending.**
 >
@@ -1124,7 +1112,7 @@ Campus Knowledge OS is developed under the **IDEA (Innovative Design, Engineerin
 
 ---
 
-## 20. Acknowledgments
+## 18. Acknowledgments
 
 - **PyMuPDF** — For high-quality, layout-aware PDF extraction.
 - **LlamaIndex** — For the retrieval and RAG pipeline framework.
