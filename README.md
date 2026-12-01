@@ -1091,7 +1091,7 @@ Campus Knowledge OS is developed under the **IDEA (Innovative Design, Engineerin
 
 | Member | Role | GitHub |
 |---|---|---|
-| Aadi U R | Project Lead · Architecture Lead | [@aadiur](https://github.com/aadiur) |
+| *(Member 1)* | *(Role)* | *(GitHub handle)* |
 | *(Member 2)* | *(Role)* | *(GitHub handle)* |
 | *(Member 3)* | *(Role)* | *(GitHub handle)* |
 | *(Member 4)* | *(Role)* | *(GitHub handle)* |
