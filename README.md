@@ -12,7 +12,7 @@
 [![Phase](https://img.shields.io/badge/Current%20Phase-Curriculum%20Prototype-orange?style=flat-square)](#12-development-roadmap)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Next.js](https://img.shields.io/badge/Next.js-14+-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org)
+[![React](https://img.shields.io/badge/React-TypeScript-149ECA?style=flat-square&logo=react&logoColor=white)](https://react.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
 [![pgvector](https://img.shields.io/badge/pgvector-0.7+-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](https://docker.com)
@@ -105,7 +105,7 @@ Authorised Institutional Documents
                         └──────────┬──────────┘
                                    │
                         ┌──────────▼──────────┐
-                        │  Next.js Frontend   │
+                        │  React + Vite Frontend   │
                         └─────────────────────┘
 ```
 
@@ -122,7 +122,7 @@ Each intelligence engine handles the domain-specific processing required to conv
 ```mermaid
 graph TD
     subgraph Client["Client Layer"]
-        UI["Next.js + TypeScript\nWeb Application"]
+        UI["React + TypeScript + Vite\nWeb Application"]
     end
 
     subgraph API["API Layer"]
@@ -341,7 +341,7 @@ graph LR
     end
 
     subgraph Services["Containerised Services"]
-        FE["frontend:3000\nNext.js"]
+        FE["frontend:5173\nReact + Vite"]
         BE["backend:8000\nFastAPI"]
         WK["worker\nRQ Worker"]
         DB["postgres:5432\nPostgreSQL + pgvector"]
@@ -623,10 +623,10 @@ erDiagram
 
 | Component | Technology | Version | Purpose | Selection Rationale |
 |---|---|---|---|---|
-| Frontend | Next.js + TypeScript | 14+ | Web application, SSR | Server-side rendering for citation-rich pages; TypeScript for correctness |
+| Frontend | React + TypeScript + Vite | Current implementation | Single-page web application | TypeScript for correctness; Vite development server and build |
 | Backend API | FastAPI | 0.110+ | REST API, async request handling | Native async, automatic OpenAPI docs, Pydantic validation |
 | Document Processing | PyMuPDF (fitz) | 1.24+ | PDF text and layout extraction | Layout-aware extraction; bbox access; significantly faster than pdfplumber for large PDFs |
-| OCR | Tesseract OCR | 5.x | Text extraction from scanned documents | Open-source, well-supported, integrates with pytesseract |
+| OCR | Not configured | — | Scanned-document text extraction | Planned; image-only PDFs currently fail with an explicit error |
 | RAG Framework | LlamaIndex | 0.10+ | Index construction, retrieval, query pipeline | Native pgvector integration; LLM-agnostic; supports custom chunking strategies |
 | Relational Store | PostgreSQL | 16+ | Structured data, document records, audit log | ACID compliance; native pgvector support; avoids polyglot persistence at this scale |
 | Vector Extension | pgvector | 0.7+ | Embedding storage and ANN search | Eliminates Qdrant/Weaviate/Pinecone dependency; metadata pre-filtering with SQL |
@@ -654,82 +654,31 @@ erDiagram
 
 ## 08. Repository Structure
 
-The repository currently contains only the initial README. The structure below represents the **intended layout** for the full project. Items marked `[planned]` do not yet exist.
+The repository contains the current backend and frontend foundations. The design documents describe target behavior; implementation boundaries are recorded in [backend/README.md](backend/README.md).
 
 ```
 Campus-Knowledge-OS/
-├── README.md                          # This file
-├── docker-compose.yml                 # [planned] Local development orchestration
-├── .env.example                       # [planned] Environment variable template
-│
-├── frontend/                          # [planned] Next.js + TypeScript application
-│   ├── src/
-│   │   ├── app/                       # Next.js App Router pages
-│   │   ├── components/                # Reusable UI components
-│   │   ├── lib/                       # API client, utilities
-│   │   └── types/                     # Shared TypeScript types
-│   ├── public/
+├── backend/
+│   ├── app/                  # FastAPI routes, schemas, models, services and workers
+│   ├── alembic/              # Versioned PostgreSQL migrations
+│   ├── migrations/           # Compose bootstrap SQL and role setup
+│   ├── scripts/              # Demo seed, smoke check and credential rotation
+│   └── requirements.txt
+├── frontend/
+│   ├── src/                  # React + TypeScript application and API client
 │   ├── package.json
-│   └── tsconfig.json
-│
-├── backend/                           # [planned] FastAPI application
-│   ├── app/
-│   │   ├── main.py                    # FastAPI app entry point
-│   │   ├── api/
-│   │   │   ├── v1/
-│   │   │   │   ├── auth.py            # Authentication endpoints
-│   │   │   │   ├── curriculum.py      # Curriculum query endpoints
-│   │   │   │   ├── notices.py         # Notice endpoints
-│   │   │   │   ├── pyq.py             # PYQ endpoints
-│   │   │   │   ├── chat.py            # Unified query/RAG endpoint
-│   │   │   │   └── admin.py           # Administration endpoints
-│   │   ├── core/
-│   │   │   ├── config.py              # Settings (Pydantic BaseSettings)
-│   │   │   ├── security.py            # JWT, RBAC enforcement
-│   │   │   └── database.py            # SQLAlchemy async engine
-│   │   ├── models/                    # SQLAlchemy ORM models
-│   │   ├── schemas/                   # Pydantic request/response models
-│   │   ├── services/
-│   │   │   ├── curriculum/            # Curriculum intelligence service
-│   │   │   ├── notices/               # Notice intelligence service
-│   │   │   └── pyq/                   # PYQ intelligence service
-│   │   └── workers/                   # RQ background job definitions
-│   ├── requirements.txt
-│   └── alembic/                       # Database migrations
-│
-├── processing/                        # [planned] Document processing pipelines
-│   ├── curriculum/
-│   │   ├── extractor.py               # PyMuPDF-based structure extractor
-│   │   ├── chunker.py                 # Hierarchical curriculum chunker
-│   │   └── tagger.py                  # Metadata tagger
-│   ├── notices/
-│   │   ├── watcher.py                 # File system watcher
-│   │   ├── metadata_extractor.py
-│   │   └── version_comparator.py
-│   └── pyq/
-│       ├── boundary_detector.py       # Question boundary parser
-│       └── tagger.py
-│
-├── docs/                              # [planned] Extended documentation
-│   ├── architecture.md
-│   ├── curriculum-engine.md
-│   ├── notice-engine.md
-│   ├── pyq-engine.md
-│   ├── database-schema.md
-│   ├── api-reference.md
-│   ├── development-guide.md
-│   ├── evaluation-strategy.md
-│   └── security-and-access-control.md
-│
-└── assets/
-    └── screenshots/                   # [pending — post-prototype]
+│   └── vite.config.ts
+├── processing/               # Curriculum, notice and PYQ extraction utilities
+├── docs/                     # Architecture, schema, API and engine documentation
+├── docker-compose.yml        # PostgreSQL + pgvector and Redis
+├── .env.example              # Safe configuration template; copy to .env
+└── package-project.ps1       # Creates a distributable archive without local secrets
 ```
-
 ---
 
 ## 09. API Architecture
 
-> All endpoints below are **proposed**. No implementation exists yet.
+> The backend implements the core routes below. The live OpenAPI schema at `http://127.0.0.1:8001/docs` is authoritative for exact request and response fields; the detailed design document in `docs/api-reference.md` remains a proposed target contract.
 
 The API follows REST conventions with versioning under `/api/v1/`. All responses include a `request_id` for audit traceability. Error responses follow a consistent schema with `code`, `message`, and `details` fields.
 
@@ -821,13 +770,30 @@ POST /api/v1/curriculum/query
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/v1/admin/documents/ingest` | Trigger ingestion for an uploaded document |
+| `POST` | `/api/v1/admin/documents/upload` | Upload a document and queue ingestion (multipart/form-data) |
+| `GET` | `/api/v1/admin/documents/{id}` | Read ingestion status |
+| `POST` | `/api/v1/admin/documents/{id}/retry` | Retry a failed document job |
 | `GET` | `/api/v1/admin/documents` | List documents with ingestion status |
+| `POST` | `/api/v1/admin/documents/{id}/chunks` | Store extracted chunks and optional embeddings |
+| `POST` | `/api/v1/admin/documents/{id}/curriculum/courses` | Import structured course rows |
+| `POST` | `/api/v1/admin/documents/{id}/pyq/paper` | Import a PYQ paper and parsed questions |
+| `POST` | `/api/v1/admin/documents/{id}/notice` | Import notice metadata and actions |
 | `POST` | `/api/v1/admin/notices/{id}/verify` | Administrator notice verification |
-| `GET` | `/api/v1/admin/audit-log` | Query the audit log |
+| `GET` | `/api/v1/admin/audit-log` | Query the audit log (platform administrator) |
+
+### 9.6 Timetable, Calendar and Campus Information
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/v1/timetable` | List timetable entries for the authenticated user's scope |
+| `GET` | `/api/v1/calendar/events` | List events within `from_date` and `to_date` |
+| `GET` | `/api/v1/campus/info` | List visible campus information |
+| `GET` | `/api/v1/campus/info/{key}` | Retrieve a campus information record |
+| `POST` | `/api/v1/admin/timetable` | Create a timetable entry (admin) |
+| `POST` | `/api/v1/admin/calendar/events` | Create a calendar event (admin) |
+| `PUT` | `/api/v1/admin/campus/info/{key}` | Create or update campus information (admin) |
 
 ---
-
 ## 10. Evaluation and Quality Assurance
 
 Evaluation is treated as a first-class project deliverable, not an afterthought.
@@ -922,11 +888,11 @@ The LLM component operates under explicit constraints:
 | Phase | Scope | Status |
 |---|---|---|
 | **Phase 0** — Architecture & Data Preparation | Finalize schema, development environment, Docker setup, select embedding model, obtain test curriculum PDF, build benchmark dataset | In Progress |
-| **Phase 1** — Curriculum Prototype | Process one curriculum PDF end-to-end: extraction → chunking → embedding → pgvector storage → RAG query → citation display | Planned |
-| **Phase 2** — Curriculum Quality & Validation | Evaluate against 50+ benchmark queries; reach acceptance targets; harden extraction for edge cases; implement RBAC | Planned |
-| **Phase 3** — Notice Intelligence | File watcher, SHA-256 dedup, OCR, metadata extraction, version comparison, administrator verification, notice feed | Planned |
-| **Phase 4** — Integrated MVP (Curriculum + Notices) | Unified backend, shared retrieval infrastructure, combined frontend, end-to-end integration testing | Planned |
-| **Phase 5** — PYQ Intelligence | Question boundary detection, multi-attribute tagging, cross-branch retrieval, source page references | Planned |
+| **Phase 1** — Curriculum Prototype | Process one curriculum PDF end-to-end: extraction → chunking → embedding → pgvector storage → RAG query → citation display | In progress; backend ingestion and retrieval plus a frontend prototype are implemented, while OCR/RAG evaluation remains pending |
+| **Phase 2** — Curriculum Quality & Validation | Evaluate against 50+ benchmark queries; reach acceptance targets; harden extraction for edge cases; implement RBAC | In progress; role-based access exists, benchmark evaluation remains pending |
+| **Phase 3** — Notice Intelligence | File watcher, SHA-256 dedup, OCR, metadata extraction, version comparison, administrator verification, notice feed | In progress; upload, deduplication, metadata extraction and verification APIs exist; OCR and automated watching remain pending |
+| **Phase 4** — Integrated MVP (Curriculum + Notices) | Unified backend, shared retrieval infrastructure, combined frontend, end-to-end integration testing | In progress; local frontend/API integration exists, broader end-to-end evaluation remains pending |
+| **Phase 5** — PYQ Intelligence | Question boundary detection, multi-attribute tagging, cross-branch retrieval, source page references | Initial parsing and search APIs exist; corpus validation and quality evaluation remain pending |
 | **Phase 6** — Full Platform Testing & Deployment | Full benchmark evaluation across all three engines, security testing, deployment configuration, documentation completion | Planned |
 
 ### Future Scope (Beyond Approved Project)
@@ -934,7 +900,7 @@ The LLM component operates under explicit constraints:
 The following capabilities are outside the current approved scope but represent natural extensions:
 
 - LMS / academic portal integration for notice discovery (requires institutional API access).
-- Timetable and academic calendar intelligence.
+
 - Cross-institution document comparison.
 - Mobile application.
 - Faculty-authored annotation and correction workflows.
@@ -943,106 +909,80 @@ The following capabilities are outside the current approved scope but represent 
 
 ## 13. Local Development Setup
 
-> **Current State:** The repository contains only this README. No application code, Docker configuration, or dependency files exist yet. The setup instructions below describe the **intended workflow** for Phase 1 development. Commands marked `[planned]` cannot be executed until the referenced files are created.
+The backend and frontend can run locally. Scanned-PDF OCR, full query-understanding/RAG behavior, corpus evaluation, and production deployment remain incomplete; see [backend/README.md](backend/README.md) for detailed limits.
 
 ### Prerequisites
 
 | Tool | Version | Purpose |
 |---|---|---|
 | Python | 3.11+ | Backend and processing |
-| Node.js | 20 LTS+ | Frontend |
-| Docker | 24+ | Containerised services |
-| Docker Compose | 2.x | Local orchestration |
-| Git | 2.x | Version control |
-| Tesseract | 5.x | OCR (system-level install) |
+| Node.js | 20+ | Frontend |
+| Docker Desktop + Compose | Current | Optional local PostgreSQL/Redis services |
+| PostgreSQL | 16 with pgvector and pg_trgm | Database; Docker Compose can provide it |
+| Redis | 7+ | Ingestion queue; Docker Compose can provide it |
 
-### Setup (Planned Workflow)
+### Start locally
 
-**1. Clone the repository:**
-```bash
-git clone https://github.com/IDEA-Amrita/Campus-Knowledge-OS.git
-cd Campus-Knowledge-OS
-```
+1. Clone the repository and copy `.env.example` to `.env`. Set `JWT_SECRET_KEY` to a unique random value of at least 32 characters. The example database passwords are for local development only. Keep `.env` private.
 
-**2. Configure environment variables** `[planned — file does not yet exist]`:
-```bash
-cp .env.example .env
-# Edit .env with your LLM API key, database credentials, and other settings
-```
+2. Start the local database and queue (or use compatible locally installed PostgreSQL and Redis):
 
-**3. Start infrastructure services** `[planned — docker-compose.yml does not yet exist]`:
-```bash
-docker compose up -d postgres redis
-```
+   ```bash
+   docker compose up -d postgres redis
+   ```
 
-**4. Set up the backend** `[planned]`:
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-alembic upgrade head           # Apply database migrations
-uvicorn app.main:app --reload
-```
+3. Install and migrate the backend from the repository root:
 
-**5. Set up the frontend** `[planned]`:
-```bash
-cd frontend
-npm install
-npm run dev
-```
+   ```powershell
+   cd backend
+   py -3.11 -m venv .venv
+   .venv\Scripts\python.exe -m pip install -r requirements.txt
+   .venv\Scripts\python.exe -m alembic upgrade head
+   ```
 
-**6. Run the ingestion pipeline on a test document** `[planned]`:
-```bash
-# Place an approved curriculum PDF in data/input/
-python -m processing.curriculum.pipeline --input data/input/curriculum.pdf
-```
+4. In one terminal, start the API. In another backend terminal, start the ingestion worker:
 
-**7. Run tests** `[planned]`:
-```bash
-# Backend tests
-cd backend && pytest
+   ```powershell
+   .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
+   .venv\Scripts\python.exe -m rq worker -u redis://localhost:6379/0 campus-os-ingestion
+   ```
 
-# Frontend tests
-cd frontend && npm test
-```
+5. Create local demo users with `.venv\Scripts\python.exe scripts\seed_demo.py`. The script prompts for an admin password and prints a temporary student password.
 
-Environment variables that will be required (non-exhaustive):
+6. In a separate terminal, install and start the frontend:
 
-```
-POSTGRES_URL=postgresql+asyncpg://user:pass@localhost:5432/campusos
-REDIS_URL=redis://localhost:6379/0
-LLM_API_KEY=...
-EMBEDDING_MODEL=text-embedding-3-small
-JWT_SECRET_KEY=...
-ALLOWED_ORIGINS=http://localhost:3000
-```
+   ```powershell
+   cd frontend
+   npm ci
+   npm run dev
+   ```
 
----
+   Open the Vite URL shown in the terminal (normally `http://localhost:5173`). The development proxy forwards API calls to `http://127.0.0.1:8001`.
 
+7. Open `http://127.0.0.1:8001/docs` to inspect and try the API. Sign in using a seeded account. Document uploads require an administrator account. To upload, open `POST /api/v1/admin/documents/upload` and attach a PDF, TXT, or Markdown file.
+
+8. To run the provided API smoke check after seeding, set `CAMPUS_STUDENT_PASSWORD` to the generated temporary student password and, from `backend/`, run `.venv\Scripts\python.exe scripts\smoke_test.py`. See [backend/README.md](backend/README.md) for outbox recovery, database-role setup, and operational notes.
 ## 14. Testing and Contribution Guidelines
 
-### 14.1 Testing Strategy
+### 14.1 Current Checks
 
-| Layer | Framework | Scope |
+| Check | Command / tool | Scope |
 |---|---|---|
-| Unit tests | pytest | Extraction, chunking, metadata tagging logic |
-| Integration tests | pytest + testcontainers | Retrieval pipeline with real PostgreSQL + pgvector instance |
-| API tests | HTTPX + pytest | FastAPI endpoint behaviour, auth boundaries |
-| Frontend tests | Vitest + Testing Library | Component behaviour |
-| Evaluation tests | Custom benchmark runner | RAG quality metrics against benchmark dataset |
-
+| Backend API smoke check | `python scripts/smoke_test.py` | Auth, RBAC, core APIs and logout against a running, seeded local service |
+| Frontend production build | `npm run build` | TypeScript checking and Vite bundle generation |
+| Database migrations | `python -m alembic upgrade head` | Applies the versioned PostgreSQL schema |
+| Corpus quality evaluation | Not yet implemented | Benchmark evaluation of extraction, retrieval, answers and citations remains planned |
 ### 14.2 Branching Strategy
 
 ```
 main              — stable, production-ready code
-develop           — integration branch for active development
-feature/<name>    — individual feature branches (branch from develop)
-fix/<name>        — bug fix branches (branch from develop or main)
+dev               — integration branch for active development
+feature/<name>    — individual feature branches (branch from dev)
+fix/<name>        — bug fix branches (branch from dev or main)
 docs/<name>       — documentation-only changes
 ```
 
-Pull requests must target `develop`. Direct commits to `main` are not permitted.
+Pull requests for active development should target the repository integration branch `dev`. Direct commits to `main` are not permitted.
 
 ### 14.3 Code Standards
 
@@ -1074,11 +1014,11 @@ Use GitHub Issues with the following labels:
 
 | Limitation | Scope | Notes |
 |---|---|---|
-| Single curriculum PDF only | Phase 1 | Multi-document support is planned for Phase 2+ |
-| Curriculum documents currently unsupported | Current | No ingestion pipeline exists yet |
+| Scanned-PDF OCR | Current | Image-only PDFs fail with an explicit processing error because OCR is not configured |
+| Curriculum table extraction | Current | Course rows can be imported through the admin API; complex PDF table parsing remains incomplete |
 | No live deployment | Current | Local development only; production deployment is Phase 6 |
-| OCR quality dependent on scan quality | Structural | Tesseract accuracy degrades on low-resolution or skewed scans |
-| LLM provider not yet selected | Phase 0 | Selection pending cost and data policy evaluation |
+
+| Retrieval and answer quality evaluation | Current | A basic optional OpenAI-compatible provider adapter exists; benchmark validation and full query understanding/RAG remain incomplete |
 | No mobile interface | Current phase | Web only; mobile is post-roadmap future scope |
 | English-language documents only | Current design | Multi-language curriculum documents are not currently handled |
 | Question boundary detection rule-based | Phase 5 design | Will require tuning for each institution's question paper format |
