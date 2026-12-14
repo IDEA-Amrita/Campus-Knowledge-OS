@@ -82,6 +82,18 @@ def _date_matches(value: str) -> list[date]:
     return found
 
 
+def _notice_candidates(pages: list[str]) -> dict:
+    text = "\n".join(pages)
+    actions = [line.strip()[:2000] for line in text.splitlines()
+               if line.strip() and re.search(r"\b(submit|register|apply|pay|attend|bring|upload|complete|report)\b", line, re.I)]
+    return {"dates": [item.isoformat() for item in _date_matches(text)],
+            "action_candidates": actions, "verified": False}
+
+
+def _has_complete_embeddings(vectors: list[list[float]] | None, expected_count: int) -> bool:
+    return vectors is not None and expected_count > 0 and len(vectors) == expected_count
+
+
 def _questions(pages: list[str]) -> list[dict]:
     questions: list[dict] = []
     pattern = re.compile(r"(?m)^\s*(?:Q(?:uestion)?\s*)?(\d{1,2})[.) :]\s*(.*)$", re.I)
@@ -151,29 +163,37 @@ async def _process(document_id: UUID, processing_job_id: UUID | None = None) -> 
                         raise ValueError("No text could be extracted; scanned PDF OCR is not configured")
                     chunks = _structural_chunks(pages)
                     vectors = None
+                    embedding_error = None
                     try:
                         for start in range(0, len(chunks), 100):
                             batch = chunks[start:start + 100]
                             batch_vectors = await embed_texts([chunk["content"] for chunk in batch])
                             if batch_vectors is None:
-                                vectors = None
+                                embedding_error = "Embedding provider is not configured or returned no vectors"
                                 break
+                            if len(batch_vectors) != len(batch):
+                                raise ValueError("Embedding provider returned an unexpected number of vectors")
                             if vectors is None:
                                 vectors = []
                             vectors.extend(batch_vectors)
-                    except (httpx.HTTPError, ValueError):
+                    except (httpx.HTTPError, ValueError) as exc:
                         vectors = None
+                        embedding_error = str(exc)[:1000]
+
+                    semantic_indexed = _has_complete_embeddings(vectors, len(chunks))
 
                     metadata = row["metadata"] or {}
                     for index, chunk in enumerate(chunks):
-                        vector = "[" + ",".join(str(float(value)) for value in vectors[index]) + "]" if vectors else None
+                        vector = "[" + ",".join(str(float(value)) for value in vectors[index]) + "]" if vectors and index < len(vectors) else None
                         filters = metadata.get("filters", {})
                         chunk_metadata = {**metadata, **(filters if isinstance(filters, dict) else {})}
                         await session.execute(text("""
                             INSERT INTO chunks(id,document_id,version_id,ordinal,chunk_type,content,page_number,section,metadata,embedding,embedding_model)
                             VALUES(:id,:doc,:version,:ordinal,:kind,:content,:page,:section,CAST(:metadata AS jsonb),CAST(:embedding AS vector),:model)
                             ON CONFLICT(version_id,ordinal) DO UPDATE SET content=EXCLUDED.content,page_number=EXCLUDED.page_number,
-                              section=EXCLUDED.section,metadata=EXCLUDED.metadata,embedding=EXCLUDED.embedding,embedding_model=EXCLUDED.embedding_model
+                              section=EXCLUDED.section,metadata=EXCLUDED.metadata,
+                              embedding=COALESCE(EXCLUDED.embedding,chunks.embedding),
+                              embedding_model=COALESCE(EXCLUDED.embedding_model,chunks.embedding_model)
                         """), {"id": uuid4(), "doc": document_id, "version": row["version_id"], "ordinal": chunk["ordinal"],
                               "kind": chunk["chunk_type"], "content": chunk["content"], "page": chunk["page_number"],
                               "section": chunk["section"], "metadata": json.dumps(chunk_metadata), "embedding": vector,
@@ -182,21 +202,27 @@ async def _process(document_id: UUID, processing_job_id: UUID | None = None) -> 
 
                     if row["doc_type"] == "notice":
                         first = next((line.strip() for page in pages for line in page.splitlines() if line.strip()), row["filename"])
-                        dates = _date_matches("\n".join(pages))
+                        candidates = _notice_candidates(pages)
+                        action_candidates = candidates["action_candidates"]
+                        # Preserve extracted dates as candidates. Their position in a document
+                        # does not establish whether they are issue, effective, or expiry dates.
+                        await session.execute(text("""
+                            UPDATE documents SET metadata=jsonb_set(COALESCE(metadata,'{}'::jsonb),
+                              '{unverified_extractions}',CAST(:candidates AS jsonb),true) WHERE id=:doc
+                        """), {"doc": document_id, "candidates": json.dumps(candidates)})
                         await session.execute(text("""
                             INSERT INTO notices(id,document_id,title,issue_date,effective_date,audience_scope)
                             VALUES(:id,:doc,:title,:issue,:effective,CAST(:audience AS jsonb)) ON CONFLICT(document_id) DO NOTHING
                         """), {"id": uuid4(), "doc": document_id, "title": first[:500],
-                              "issue": dates[0] if dates else None, "effective": dates[1] if len(dates) > 1 else None,
+                              "issue": None, "effective": None,
                               "audience": json.dumps(metadata.get("audience_scope", {}))})
                         notice_id = (await session.execute(text("SELECT id FROM notices WHERE document_id=:doc"), {"doc": document_id})).scalar_one()
-                        for line in "\n".join(pages).splitlines():
-                            if re.search(r"\b(submit|register|apply|pay|attend|bring|upload|complete|report)\b", line, re.I):
-                                await session.execute(text("""
-                                    INSERT INTO notice_actions(id,notice_id,action_description,deadline_verified)
-                                    SELECT :id,:notice,:description,false WHERE NOT EXISTS(
-                                      SELECT 1 FROM notice_actions WHERE notice_id=:notice AND action_description=:description)
-                                """), {"id": uuid4(), "notice": notice_id, "description": line.strip()[:2000]})
+                        for candidate in action_candidates:
+                            await session.execute(text("""
+                                INSERT INTO notice_actions(id,notice_id,action_description,deadline_verified)
+                                SELECT :id,:notice,:description,false WHERE NOT EXISTS(
+                                  SELECT 1 FROM notice_actions WHERE notice_id=:notice AND action_description=:description)
+                            """), {"id": uuid4(), "notice": notice_id, "description": candidate})
                     elif row["doc_type"] == "pyq":
                         await session.execute(text("""
                             INSERT INTO pyq_papers(id,document_id,subject_code,subject_name,branch,regulation_year,academic_year,exam_type,semester)
@@ -211,25 +237,53 @@ async def _process(document_id: UUID, processing_job_id: UUID | None = None) -> 
                         if extracted:
                             try:
                                 question_vectors = await embed_texts([question["question_text"] for question in extracted])
-                            except (httpx.HTTPError, ValueError):
+                                if question_vectors is None or len(question_vectors) != len(extracted):
+                                    semantic_indexed = False
+                                    embedding_error = embedding_error or "Embedding provider returned no complete PYQ vectors"
+                            except (httpx.HTTPError, ValueError) as exc:
                                 question_vectors = None
+                                semantic_indexed = False
+                                embedding_error = str(exc)[:1000]
                         for index, question in enumerate(extracted):
-                            vector = "[" + ",".join(str(float(value)) for value in question_vectors[index]) + "]" if question_vectors else None
+                            vector = "[" + ",".join(str(float(value)) for value in question_vectors[index]) + "]" if question_vectors and index < len(question_vectors) else None
                             await session.execute(text("""
                                 INSERT INTO pyq_questions(id,paper_id,question_number,question_text,marks,page_number,topic_tag,unit_number,is_or_alternative,embedding,embedding_model)
                                 VALUES(:id,:paper,:number,:content,:marks,:page,:topic,:unit,:or_alt,CAST(:embedding AS vector),:model)
-                                ON CONFLICT DO NOTHING
+                                ON CONFLICT (paper_id,(COALESCE(question_number,'')),(COALESCE(sub_question,'')),
+                                            (COALESCE(page_number,0)),(md5(question_text)))
+                                DO UPDATE SET embedding=COALESCE(EXCLUDED.embedding,pyq_questions.embedding),
+                                              embedding_model=COALESCE(EXCLUDED.embedding_model,pyq_questions.embedding_model)
                             """), {"id": uuid4(), "paper": paper_id, "number": question["question_number"],
                                   "content": question["question_text"], "marks": question["marks"], "page": question["page_number"],
                                   "topic": question["topic_tag"], "unit": question["unit_number"],
                                   "or_alt": question["is_or_alternative"], "embedding": vector,
                                   "model": settings.embedding_model if vector else None})
 
-                    await session.execute(text("UPDATE documents SET status='indexed',error_code=NULL,error_message=NULL,updated_at=now() WHERE id=:id"), {"id": document_id})
-                    await session.execute(text("UPDATE processing_jobs SET status='completed',stage='complete',finished_at=now() WHERE id=:job"), {"job": processing_job_id})
-                    await session.execute(text("INSERT INTO audit_log(id,action,entity_type,entity_id,context) VALUES(:id,'document.ingested','document',:doc,CAST(:context AS jsonb))"), {"id": uuid4(), "doc": document_id, "context": json.dumps({"pages": len(pages), "chunks": len(chunks), "processing_job_id": str(processing_job_id)})})
+                    chunk_vectors_complete = (await session.execute(text("""
+                        SELECT count(*) > 0 AND bool_and(embedding IS NOT NULL)
+                        FROM chunks WHERE version_id=:version
+                    """), {"version": row["version_id"]})).scalar_one()
+                    questions_vectors_complete = True
+                    if row["doc_type"] == "pyq":
+                        questions_vectors_complete = (await session.execute(text("""
+                            SELECT count(*) = 0 OR bool_and(embedding IS NOT NULL)
+                            FROM pyq_questions q JOIN pyq_papers p ON p.id=q.paper_id
+                            WHERE p.document_id=:document
+                        """), {"document": document_id})).scalar_one()
+                    semantic_indexed = bool(chunk_vectors_complete and questions_vectors_complete)
+                    final_status = "indexed" if semantic_indexed else "text_extracted"
+                    final_error_code = None if semantic_indexed else "EMBEDDING_FAILED"
+                    final_error = None if semantic_indexed else (embedding_error or "Semantic indexing did not produce embeddings")
+                    await session.execute(text("UPDATE documents SET status=:status,error_code=:code,error_message=:error,updated_at=now() WHERE id=:id"),
+                        {"status": final_status, "code": final_error_code, "error": final_error, "id": document_id})
+                    await session.execute(text("UPDATE processing_jobs SET status=:job_status,stage=:stage,error_code=:code,error_message=:error,finished_at=now() WHERE id=:job"),
+                        {"job_status": "completed" if semantic_indexed else "failed",
+                         "stage": "complete" if semantic_indexed else "embedding", "code": final_error_code,
+                         "error": final_error, "job": processing_job_id})
+                    await session.execute(text("INSERT INTO audit_log(id,action,entity_type,entity_id,context) VALUES(:id,'document.ingested','document',:doc,CAST(:context AS jsonb))"), {"id": uuid4(), "doc": document_id, "context": json.dumps({"pages": len(pages), "chunks": len(chunks), "processing_job_id": str(processing_job_id), "text_extracted": True, "semantic_indexed": semantic_indexed})})
                     await session.commit()
-                    return {"status": "indexed", "pages": len(pages), "chunks": len(chunks), "processing_job_id": str(processing_job_id)}
+                    return {"status": final_status, "pages": len(pages), "chunks": len(chunks),
+                            "semantic_indexed": semantic_indexed, "processing_job_id": str(processing_job_id)}
                 except Exception as exc:
                     await session.rollback()
                     message = str(exc)[:2000]

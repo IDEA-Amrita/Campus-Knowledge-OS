@@ -2422,6 +2422,10 @@ button:disabled {
   background: #eef8f2;
   color: #499975;
 }
+.status-pill.text_extracted {
+  background: #fff7e9;
+  color: #ad874a;
+}
 .status-pill.failed {
   background: #fff2ee;
   color: #b96b57;

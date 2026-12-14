@@ -154,6 +154,39 @@ def _scope(user: dict) -> tuple[str, dict]:
             {"role": user["role"], "department": user.get("department_code") or ""})
 
 
+def _curriculum_chunk_filters(user: dict, filters: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if user["role"] in ("student", "faculty"):
+        if user.get("department_code"):
+            clauses.append("(c.metadata->>'department_code' IS NULL OR c.metadata->>'department_code'=:scope_department)")
+            params["scope_department"] = user["department_code"]
+        if user.get("regulation_year"):
+            clauses.append("(c.metadata->>'regulation_year' IS NULL OR c.metadata->>'regulation_year'=:scope_regulation)")
+            params["scope_regulation"] = user["regulation_year"]
+    for key, column in (("department_code", "c.metadata->>'department_code'"),
+                        ("regulation_year", "c.metadata->>'regulation_year'"),
+                        ("semester", "c.metadata->>'semester'")):
+        if filters.get(key) is not None:
+            clauses.append(f"{column}=:filter_{key}")
+            params[f"filter_{key}"] = str(filters[key])
+    return clauses, params
+
+
+def _notice_visibility_clause() -> str:
+    return """(d.doc_type <> 'notice' OR EXISTS (
+        SELECT 1 FROM notices n WHERE n.document_id=d.id AND n.is_active
+          AND (n.expiry_date IS NULL OR n.expiry_date>=current_date)
+          AND (n.audience_scope->'roles' IS NULL OR n.audience_scope->'roles' ? :role)
+          AND (n.audience_scope->'departments' IS NULL OR n.audience_scope->'departments' ? :department)
+          AND (n.audience_scope->'years' IS NULL OR n.audience_scope->'years' ? :regulation_year)))"""
+
+
+def _authorized_citations(sources: list[dict], citation_chunk_ids: list[str]) -> list[dict]:
+    allowed = {str(source["chunk_id"]): source for source in sources}
+    return [allowed[item] for item in citation_chunk_ids if item in allowed]
+
+
 def _ensure_department_document(document: dict, user: dict) -> None:
     if user["role"] == "department_admin":
         allowed = document.get("permitted_departments")
@@ -208,19 +241,30 @@ async def store_chunks(document_id: UUID, body: ChunkBatch, request: Request,
                 "ordinal": chunk.ordinal, "kind": chunk.chunk_type, "content": chunk.content,
                 "page": chunk.page_number, "section": chunk.section, "metadata": json.dumps(chunk.metadata),
                 "embedding": embedding, "model": chunk.embedding_model})
-    await session.execute(text("UPDATE documents SET status='indexed',updated_at=now(),error_code=NULL,error_message=NULL WHERE id=:id"), {"id": document_id})
+    semantic_ready = (await session.execute(text("""
+        SELECT count(*) > 0 AND bool_and(embedding IS NOT NULL)
+        FROM chunks WHERE document_id=:id AND version_id=:version
+    """), {"id": document_id, "version": body.version_id})).scalar_one()
+    final_status = "indexed" if semantic_ready else "text_extracted"
+    await session.execute(text("UPDATE documents SET status=:status,updated_at=now(),error_code=:code,error_message=:error WHERE id=:id"),
+        {"status": final_status, "code": None if semantic_ready else "EMBEDDING_FAILED",
+         "error": None if semantic_ready else "One or more chunks do not have embeddings", "id": document_id})
     await session.execute(text("""
         UPDATE processing_jobs
-        SET status='completed', stage='complete', error_code=NULL, error_message=NULL,
+        SET status=:job_status, stage=:stage, error_code=:code, error_message=:error,
             finished_at=now()
         WHERE id=(SELECT id FROM processing_jobs WHERE document_id=:id ORDER BY created_at DESC LIMIT 1)
-    """), {"id": document_id})
+    """), {"id": document_id, "job_status": "completed" if semantic_ready else "failed",
+          "stage": "complete" if semantic_ready else "embedding", "code": None if semantic_ready else "EMBEDDING_FAILED",
+          "error": None if semantic_ready else "One or more chunks do not have embeddings"})
     await session.execute(text("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,context,request_id) VALUES(:id,:user,'document.chunks_stored','document',:entity,CAST(:context AS jsonb),:request)"),
                           {"id": uuid4(), "user": user["id"], "entity": document_id,
-                           "context": json.dumps({"count": len(body.chunks), "version_id": str(body.version_id)}),
+                           "context": json.dumps({"count": len(body.chunks), "version_id": str(body.version_id),
+                                                  "semantic_indexed": semantic_ready}),
                            "request": getattr(request.state, "request_id", None)})
     await session.commit()
-    return {"stored": len(body.chunks), "status": "indexed", "request_id": str(request.state.request_id)}
+    return {"stored": len(body.chunks), "status": final_status, "semantic_indexed": semantic_ready,
+            "request_id": str(request.state.request_id)}
 
 
 @router.post("/search")
@@ -238,26 +282,18 @@ async def search(body: SearchRequest, request: Request, user: dict = Depends(cur
     if body.query_embedding is not None and not all(math.isfinite(value) for value in body.query_embedding):
         raise HTTPException(422,detail={"code":"INVALID_EMBEDDING","message":"Query vector values must be finite"})
     scope, params = _scope(user)
-    where = [scope, "d.status='indexed'"]
+    where = [scope, "d.status IN ('indexed','text_extracted')"]
     params["query"] = body.query
     if body.module != "auto":
         where.append("d.doc_type=:doc_type")
         params["doc_type"] = body.module
-    if body.module == "notice":
-        where.append("EXISTS (SELECT 1 FROM notices n WHERE n.document_id=d.id AND n.is_active AND (n.expiry_date IS NULL OR n.expiry_date>=current_date) AND (n.audience_scope->'roles' IS NULL OR n.audience_scope->'roles' ? :role) AND (n.audience_scope->'departments' IS NULL OR n.audience_scope->'departments' ? :department))")
-    if user["role"] in ("student", "faculty"):
-        if user.get("department_code"):
-            where.append("(c.metadata->>'department_code' IS NULL OR c.metadata->>'department_code'=:scope_department)")
-            params["scope_department"] = user["department_code"]
-        if user.get("regulation_year"):
-            where.append("(c.metadata->>'regulation_year' IS NULL OR c.metadata->>'regulation_year'=:scope_regulation)")
-            params["scope_regulation"] = user["regulation_year"]
-    for key, column in (("department_code", "c.metadata->>'department_code'"),
-                        ("regulation_year", "c.metadata->>'regulation_year'"),
-                        ("semester", "c.metadata->>'semester'")):
-        if body.filters.get(key) is not None:
-            where.append(f"{column}=:filter_{key}")
-            params[f"filter_{key}"] = str(body.filters[key])
+    params["regulation_year"] = user.get("regulation_year") or ""
+    # Notice audience rules apply to every retrieval mode, including module=auto.
+    # Document permissions are a separate outer scope and do not replace notice audience.
+    where.append(_notice_visibility_clause())
+    curriculum_clauses, curriculum_params = _curriculum_chunk_filters(user, body.filters)
+    where.extend(curriculum_clauses)
+    params.update(curriculum_params)
     params["limit"] = body.limit
     if body.query_embedding is not None:
         params["query_embedding"] = "[" + ",".join(str(float(v)) for v in body.query_embedding) + "]"
@@ -323,7 +359,7 @@ async def curriculum_query(body: CurriculumQuery, request: Request,
         selected=list(allowed)
         answer=None; abstained=True; confidence=None
     else:
-        selected=[item for item in generated.get("citation_chunk_ids",[]) if item in allowed]
+        selected=[str(item["chunk_id"]) for item in _authorized_citations(sources, generated.get("citation_chunk_ids",[]))]
         abstained=bool(generated.get("abstained",True)) or not selected
         answer=generated.get("answer") if not abstained else None
         reason=generated.get("abstention_reason") if abstained else None
@@ -816,7 +852,7 @@ async def calendar_events(request: Request, from_date: date, to_date: date,
       WHERE e.verified=true AND e.starts_at < :to_exclusive AND COALESCE(e.ends_at,e.starts_at)>=:from_inclusive
         AND (e.audience_scope->'roles' IS NULL OR e.audience_scope->'roles' ? :role)
         AND (e.audience_scope->'departments' IS NULL OR e.audience_scope->'departments' ? :department)
-        AND (e.document_id IS NULL OR EXISTS (SELECT 1 FROM documents d WHERE d.id=e.document_id AND d.status='indexed' AND d.permitted_roles ? :role AND (d.permitted_departments IS NULL OR d.permitted_departments ? :department)))
+        AND (e.document_id IS NULL OR EXISTS (SELECT 1 FROM documents d WHERE d.id=e.document_id AND d.status IN ('indexed','text_extracted') AND d.permitted_roles ? :role AND (d.permitted_departments IS NULL OR d.permitted_departments ? :department)))
       ORDER BY e.starts_at
     """),{"to_exclusive":to_exclusive,"from_inclusive":from_inclusive,"role":user["role"],"department":user.get("department_code") or ""})).mappings().all()
     return {"events":[dict(r) for r in rows],"total":len(rows),"request_id":str(request.state.request_id)}

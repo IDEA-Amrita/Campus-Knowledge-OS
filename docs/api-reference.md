@@ -296,6 +296,8 @@ Upload a document for ingestion. Returns the document ID and status polling URL.
 
 Poll document ingestion status.
 
+Document status values are `pending`, `processing`, `text_extracted`, `indexed`, `failed`, or `discarded`. `text_extracted` means text and chunks were stored, but semantic embeddings are missing or incomplete; lexical search can still return the content. The response includes `error_code: "EMBEDDING_FAILED"` and an error message, and administrators can retry the document.
+
 ### GET `/admin/documents` [proposed]
 
 List all documents with status. Supports filters: `doc_type`, `status`.

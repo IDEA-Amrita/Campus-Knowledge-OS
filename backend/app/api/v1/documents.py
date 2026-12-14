@@ -170,6 +170,7 @@ async def upload_document(
 async def get_document(document_id: UUID, session: AsyncSession = Depends(get_session), user: dict = Depends(admin_user)):
     row = (await session.execute(text("""
       SELECT d.id,d.filename,d.doc_type,d.status,d.sha256_hash,d.file_size_bytes,d.error_code,d.error_message,d.created_at,
+        d.metadata->'unverified_extractions' AS unverified_extractions,
         j.stage AS processing_stage,COALESCE(j.attempts,0) AS attempts,d.permitted_departments
       FROM documents d LEFT JOIN LATERAL
         (SELECT stage,attempts FROM processing_jobs WHERE document_id=d.id ORDER BY created_at DESC LIMIT 1) j ON true
@@ -192,7 +193,7 @@ async def list_documents(request: Request, doc_type: DocumentType | None = None,
     if doc_type:
         where.append("doc_type=:doc_type");params["doc_type"]=doc_type
     if status_filter:
-        if status_filter not in {"pending","processing","indexed","failed","discarded"}:
+        if status_filter not in {"pending","processing","text_extracted","indexed","failed","discarded"}:
             raise HTTPException(422,detail={"code":"INVALID_STATUS","message":"Unknown document status"})
         where.append("status=:status");params["status"]=status_filter
     clause=(" WHERE "+" AND ".join(where)) if where else ""

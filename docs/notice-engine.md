@@ -86,6 +86,8 @@ Flagged notices enter the administrator verification queue with a side-by-side c
 
 ## Metadata Extraction
 
+The current backend only applies text extraction and simple candidate matching. Scanned-PDF OCR is **pending**. Extracted dates are retained as unverified candidates; their order in the document is not used to infer issue, effective, or expiry dates. Candidate actions remain unverified and do not produce reminders until administrator review. These are implementation limits; the richer extraction steps below describe the target design.
+
 Extracted fields per notice:
 
 | Field | Extraction Method | Verification Required |
