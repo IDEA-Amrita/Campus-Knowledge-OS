@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: campusos
+      POSTGRES_USER: campusos_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-campusos-local-only}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-campusos-local-app-only}
+    ports:
+      - "5432:5432"
+    volumes:
+      - campusos_pgdata:/var/lib/postgresql/data
+      - ./backend/migrations/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+      - ./backend/migrations/000_create_app_role.sh:/docker-entrypoint-initdb.d/000_create_app_role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U campusos_owner -d campusos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - campusos_redisdata:/data
+volumes:
+  campusos_pgdata:
+  campusos_redisdata:

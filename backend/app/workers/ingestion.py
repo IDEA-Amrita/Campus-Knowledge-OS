@@ -1,0 +1,250 @@
+"""RQ ingestion job for text extraction, chunking, and basic domain records."""
+import asyncio
+import hashlib
+import json
+import re
+from datetime import date
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import httpx
+import pymupdf
+from sqlalchemy import text
+
+from app.core.config import get_settings
+from app.core.database import SessionLocal, engine
+from app.services.ai import embed_texts
+
+
+def _extract_pages(path: Path, content_type: str) -> list[str]:
+    if content_type == "text/plain" or path.suffix.lower() in {".txt", ".md"}:
+        return [path.read_text(encoding="utf-8", errors="replace")]
+    with pymupdf.open(path) as pdf:
+        return [page.get_text("text") for page in pdf]
+
+
+def _structural_chunks(pages: list[str]) -> list[dict]:
+    chunks: list[dict] = []
+    for page_number, page in enumerate(pages, 1):
+        section = ""
+        current: list[str] = []
+        char_count = 0
+
+        def flush() -> None:
+            nonlocal current, char_count
+            content = "\n".join(current).strip()
+            if content:
+                kind = "syllabus_unit" if re.search(r"\b(unit|chapter|module)\s+[ivx\d]+", section, re.I) else "general"
+                chunks.append({"content": content, "page_number": page_number,
+                               "section": section or None, "chunk_type": kind})
+            current, char_count = [], 0
+
+        for raw_line in page.splitlines():
+            line = raw_line.strip()
+            if not line:
+                if current and char_count < 5500:
+                    current.append("")
+                continue
+            heading = len(line) <= 120 and (
+                line.isupper() or re.match(r"^(unit|chapter|semester|module|course\s+outcomes?)\b", line, re.I)
+            )
+            if heading:
+                flush()
+                section, current, char_count = line, [line], len(line)
+                continue
+            if char_count + len(line) > 6000:
+                flush()
+            while len(line) > 6000:
+                split_at = line.rfind(" ", 0, 6000)
+                if split_at < 1000:
+                    split_at = 6000
+                current.append(line[:split_at])
+                char_count += split_at
+                flush()
+                line = line[split_at:].lstrip()
+            current.append(line)
+            char_count += len(line)
+        flush()
+    return [{**chunk, "ordinal": ordinal} for ordinal, chunk in enumerate(chunks)]
+
+
+def _date_matches(value: str) -> list[date]:
+    found = []
+    pattern = r"\b(\d{4})-(\d{2})-(\d{2})\b|\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b"
+    for match in re.finditer(pattern, value):
+        try:
+            if match.group(1):
+                found.append(date(int(match.group(1)), int(match.group(2)), int(match.group(3))))
+            else:
+                found.append(date(int(match.group(6)), int(match.group(5)), int(match.group(4))))
+        except ValueError:
+            continue
+    return found
+
+
+def _questions(pages: list[str]) -> list[dict]:
+    questions: list[dict] = []
+    pattern = re.compile(r"(?m)^\s*(?:Q(?:uestion)?\s*)?(\d{1,2})[.) :]\s*(.*)$", re.I)
+    for page_number, page in enumerate(pages, 1):
+        matches = list(pattern.finditer(page))
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(page)
+            body = (match.group(2) + page[match.end():end]).strip()
+            body = re.sub(r"\n\s*OR\s*\n", " [OR] ", body, flags=re.I)
+            marks_match = re.search(r"(?:\[(\d+)\s*M\]|\((\d+)\s*marks?\))\s*$", body, re.I)
+            marks = int(next(value for value in marks_match.groups() if value)) if marks_match else None
+            if marks_match:
+                body = body[:marks_match.start()].strip()
+            if body:
+                questions.append({"question_number": match.group(1), "question_text": body,
+                                  "marks": marks, "page_number": page_number,
+                                  "is_or_alternative": "[OR]" in body, "topic_tag": None, "unit_number": None})
+    return questions
+
+
+async def _process(document_id: UUID, processing_job_id: UUID | None = None) -> dict:
+    settings = get_settings()
+    if processing_job_id is None:
+        # Compatibility for jobs queued by older versions, which passed only a document ID.
+        async with SessionLocal() as lookup_session:
+            processing_job_id = await lookup_session.scalar(text("""
+                SELECT id FROM processing_jobs WHERE document_id=:document AND status='pending'
+                ORDER BY created_at DESC LIMIT 1
+            """), {"document": document_id})
+        if processing_job_id is None:
+            return {"status": "no_pending_job"}
+    lock_key = int.from_bytes(hashlib.blake2b(processing_job_id.bytes, digest_size=8).digest(), "big", signed=True)
+    async with engine.connect() as lock_connection:
+        acquired = await lock_connection.scalar(text("SELECT pg_try_advisory_lock(CAST(:key AS bigint))"), {"key": lock_key})
+        await lock_connection.commit()
+        if not acquired:
+            return {"status": "already_running", "processing_job_id": str(processing_job_id)}
+        try:
+            async with SessionLocal() as session:
+                job = (await session.execute(text("""
+                    SELECT id,status FROM processing_jobs
+                    WHERE id=:job AND document_id=:document FOR UPDATE
+                """), {"job": processing_job_id, "document": document_id})).mappings().first()
+                if job is None:
+                    return {"status": "missing_job", "processing_job_id": str(processing_job_id)}
+                if job["status"] not in {"pending", "processing"}:
+                    return {"status": job["status"], "processing_job_id": str(processing_job_id)}
+                row = (await session.execute(text("""
+                    SELECT d.*,v.id AS version_id FROM processing_jobs j
+                    JOIN documents d ON d.id=j.document_id
+                    JOIN document_versions v ON v.id=j.version_id
+                    WHERE j.id=:job AND j.document_id=:document
+                """), {"job": processing_job_id, "document": document_id})).mappings().first()
+                if row is None:
+                    return {"status": "missing_document_or_version", "processing_job_id": str(processing_job_id)}
+                await session.execute(text("UPDATE documents SET status='processing',error_code=NULL,error_message=NULL,updated_at=now() WHERE id=:id"), {"id": document_id})
+                await session.execute(text("""
+                    UPDATE processing_jobs SET status='processing',stage='extracting',attempts=attempts+1,started_at=now(),
+                        finished_at=NULL,error_code=NULL,error_message=NULL
+                    WHERE id=:job
+                """), {"job": processing_job_id})
+                await session.commit()
+                try:
+                    file_path = Path(settings.storage_dir).resolve() / row["storage_key"]
+                    pages = _extract_pages(file_path, row["content_type"])
+                    if not any(page.strip() for page in pages):
+                        raise ValueError("No text could be extracted; scanned PDF OCR is not configured")
+                    chunks = _structural_chunks(pages)
+                    vectors = None
+                    try:
+                        for start in range(0, len(chunks), 100):
+                            batch = chunks[start:start + 100]
+                            batch_vectors = await embed_texts([chunk["content"] for chunk in batch])
+                            if batch_vectors is None:
+                                vectors = None
+                                break
+                            if vectors is None:
+                                vectors = []
+                            vectors.extend(batch_vectors)
+                    except (httpx.HTTPError, ValueError):
+                        vectors = None
+
+                    metadata = row["metadata"] or {}
+                    for index, chunk in enumerate(chunks):
+                        vector = "[" + ",".join(str(float(value)) for value in vectors[index]) + "]" if vectors else None
+                        filters = metadata.get("filters", {})
+                        chunk_metadata = {**metadata, **(filters if isinstance(filters, dict) else {})}
+                        await session.execute(text("""
+                            INSERT INTO chunks(id,document_id,version_id,ordinal,chunk_type,content,page_number,section,metadata,embedding,embedding_model)
+                            VALUES(:id,:doc,:version,:ordinal,:kind,:content,:page,:section,CAST(:metadata AS jsonb),CAST(:embedding AS vector),:model)
+                            ON CONFLICT(version_id,ordinal) DO UPDATE SET content=EXCLUDED.content,page_number=EXCLUDED.page_number,
+                              section=EXCLUDED.section,metadata=EXCLUDED.metadata,embedding=EXCLUDED.embedding,embedding_model=EXCLUDED.embedding_model
+                        """), {"id": uuid4(), "doc": document_id, "version": row["version_id"], "ordinal": chunk["ordinal"],
+                              "kind": chunk["chunk_type"], "content": chunk["content"], "page": chunk["page_number"],
+                              "section": chunk["section"], "metadata": json.dumps(chunk_metadata), "embedding": vector,
+                              "model": settings.embedding_model if vector else None})
+                    await session.execute(text("UPDATE processing_jobs SET stage='structuring' WHERE id=:job"), {"job": processing_job_id})
+
+                    if row["doc_type"] == "notice":
+                        first = next((line.strip() for page in pages for line in page.splitlines() if line.strip()), row["filename"])
+                        dates = _date_matches("\n".join(pages))
+                        await session.execute(text("""
+                            INSERT INTO notices(id,document_id,title,issue_date,effective_date,audience_scope)
+                            VALUES(:id,:doc,:title,:issue,:effective,CAST(:audience AS jsonb)) ON CONFLICT(document_id) DO NOTHING
+                        """), {"id": uuid4(), "doc": document_id, "title": first[:500],
+                              "issue": dates[0] if dates else None, "effective": dates[1] if len(dates) > 1 else None,
+                              "audience": json.dumps(metadata.get("audience_scope", {}))})
+                        notice_id = (await session.execute(text("SELECT id FROM notices WHERE document_id=:doc"), {"doc": document_id})).scalar_one()
+                        for line in "\n".join(pages).splitlines():
+                            if re.search(r"\b(submit|register|apply|pay|attend|bring|upload|complete|report)\b", line, re.I):
+                                await session.execute(text("""
+                                    INSERT INTO notice_actions(id,notice_id,action_description,deadline_verified)
+                                    SELECT :id,:notice,:description,false WHERE NOT EXISTS(
+                                      SELECT 1 FROM notice_actions WHERE notice_id=:notice AND action_description=:description)
+                                """), {"id": uuid4(), "notice": notice_id, "description": line.strip()[:2000]})
+                    elif row["doc_type"] == "pyq":
+                        await session.execute(text("""
+                            INSERT INTO pyq_papers(id,document_id,subject_code,subject_name,branch,regulation_year,academic_year,exam_type,semester)
+                            VALUES(:id,:doc,:code,:name,:branch,:regulation,:year,:exam,:semester) ON CONFLICT(document_id) DO NOTHING
+                        """), {"id": uuid4(), "doc": document_id, "code": metadata.get("subject_code"),
+                              "name": metadata.get("subject_name"), "branch": metadata.get("branch"),
+                              "regulation": metadata.get("regulation_year"), "year": metadata.get("academic_year"),
+                              "exam": metadata.get("exam_type"), "semester": metadata.get("semester")})
+                        paper_id = (await session.execute(text("SELECT id FROM pyq_papers WHERE document_id=:doc"), {"doc": document_id})).scalar_one()
+                        extracted = _questions(pages)
+                        question_vectors = None
+                        if extracted:
+                            try:
+                                question_vectors = await embed_texts([question["question_text"] for question in extracted])
+                            except (httpx.HTTPError, ValueError):
+                                question_vectors = None
+                        for index, question in enumerate(extracted):
+                            vector = "[" + ",".join(str(float(value)) for value in question_vectors[index]) + "]" if question_vectors else None
+                            await session.execute(text("""
+                                INSERT INTO pyq_questions(id,paper_id,question_number,question_text,marks,page_number,topic_tag,unit_number,is_or_alternative,embedding,embedding_model)
+                                VALUES(:id,:paper,:number,:content,:marks,:page,:topic,:unit,:or_alt,CAST(:embedding AS vector),:model)
+                                ON CONFLICT DO NOTHING
+                            """), {"id": uuid4(), "paper": paper_id, "number": question["question_number"],
+                                  "content": question["question_text"], "marks": question["marks"], "page": question["page_number"],
+                                  "topic": question["topic_tag"], "unit": question["unit_number"],
+                                  "or_alt": question["is_or_alternative"], "embedding": vector,
+                                  "model": settings.embedding_model if vector else None})
+
+                    await session.execute(text("UPDATE documents SET status='indexed',error_code=NULL,error_message=NULL,updated_at=now() WHERE id=:id"), {"id": document_id})
+                    await session.execute(text("UPDATE processing_jobs SET status='completed',stage='complete',finished_at=now() WHERE id=:job"), {"job": processing_job_id})
+                    await session.execute(text("INSERT INTO audit_log(id,action,entity_type,entity_id,context) VALUES(:id,'document.ingested','document',:doc,CAST(:context AS jsonb))"), {"id": uuid4(), "doc": document_id, "context": json.dumps({"pages": len(pages), "chunks": len(chunks), "processing_job_id": str(processing_job_id)})})
+                    await session.commit()
+                    return {"status": "indexed", "pages": len(pages), "chunks": len(chunks), "processing_job_id": str(processing_job_id)}
+                except Exception as exc:
+                    await session.rollback()
+                    message = str(exc)[:2000]
+                    await session.execute(text("UPDATE documents SET status='failed',error_code='INGESTION_FAILED',error_message=:error,updated_at=now() WHERE id=:id"), {"error": message, "id": document_id})
+                    await session.execute(text("UPDATE processing_jobs SET status='failed',stage='failed',error_code='INGESTION_FAILED',error_message=:error,finished_at=now() WHERE id=:job"), {"error": message, "job": processing_job_id})
+                    await session.commit()
+                    return {"status": "failed", "error": message[:500], "processing_job_id": str(processing_job_id)}
+        finally:
+            try:
+                await lock_connection.execute(text("SELECT pg_advisory_unlock(CAST(:key AS bigint))"), {"key": lock_key})
+                await lock_connection.commit()
+            except Exception:
+                await lock_connection.invalidate()
+
+
+def process_document(document_id: str, processing_job_id: str | None = None) -> dict:
+    job_uuid = UUID(processing_job_id) if processing_job_id else None
+    return asyncio.run(_process(UUID(document_id), job_uuid))
