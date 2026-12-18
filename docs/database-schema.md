@@ -78,7 +78,7 @@ CREATE TABLE documents (
     sha256_hash          VARCHAR(64)  NOT NULL UNIQUE,
     doc_type             VARCHAR(50)  NOT NULL CHECK (doc_type IN ('curriculum', 'notice', 'pyq')),
     status               VARCHAR(50)  NOT NULL DEFAULT 'pending'
-                           CHECK (status IN ('pending', 'processing', 'indexed', 'failed', 'discarded')),
+                           CHECK (status IN ('pending', 'processing', 'text_extracted', 'indexed', 'failed', 'discarded')),
     file_size_bytes      BIGINT,
     page_count           INT,
     uploaded_by          UUID REFERENCES users(id),

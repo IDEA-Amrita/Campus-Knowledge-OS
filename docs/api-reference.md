@@ -1,8 +1,8 @@
 # API Reference
 
-> **Document Status:** Proposed API design — not yet implemented.
+> **Document Status:** Route and contract reference, checked against the current FastAPI code. The FastAPI routes and `/openapi.json` are authoritative if a response shape changes. Some older examples below may lag the implementation.
 >
-> This document describes the planned REST API for Campus Knowledge OS. All endpoints are under `/api/v1/`. Endpoints marked **[proposed]** do not exist yet.
+> All application endpoints are under `/api/v1/`, except the public `/health` endpoint. Response fields vary by endpoint.
 
 ---
 
@@ -10,22 +10,15 @@
 
 | Property | Value |
 |---|---|
-| Base URL (development) | `http://localhost:8000/api/v1` |
-| Base URL (production) | To be determined |
+| Base URL (development) | `http://localhost:8001/api/v1` |
+| Base URL (shared deployment) | Use the deployed API domain followed by `/api/v1` |
 | Authentication | Bearer JWT in `Authorization` header |
 | Content Type | `application/json` |
 | API versioning | URL path: `/api/v1/` |
 
-### Common Response Fields
+### Common response behavior
 
-Every response includes:
-
-```json
-{
-  "request_id": "uuid",
-  "timestamp": "ISO 8601"
-}
-```
+Many success and error responses include `request_id`; there is no guaranteed common `timestamp` field. Check the endpoint response itself for its fields.
 
 ### Standard Error Schema
 
@@ -42,7 +35,7 @@ Every response includes:
 
 ## Authentication Endpoints
 
-### POST `/auth/login` [proposed]
+### POST `/auth/login`
 
 Authenticate with email and password. Returns a JWT access token.
 
@@ -79,19 +72,30 @@ Authenticate with email and password. Returns a JWT access token.
 }
 ```
 
-### POST `/auth/refresh` [proposed]
+### POST `/auth/refresh`
 
-Exchange a valid access token for a new one.
+Send the current valid bearer access token in `Authorization`; no request body is required. The backend revokes that session token and returns a replacement:
 
-### POST `/auth/logout` [proposed]
+```json
+{
+  "access_token": "eyJ...",
+  "token_type": "bearer",
+  "expires_in": 3600,
+  "request_id": "uuid"
+}
+```
 
-Invalidate the current session.
+Refresh is a rotation operation, so concurrent attempts using the same token race and only one can succeed. The frontend attempts refresh shortly before expiry. An expired or revoked token cannot be refreshed and requires signing in again.
+
+### POST `/auth/logout`
+
+Send a valid bearer token with no body. Returns `{"message":"Session revoked","request_id":"uuid"}`.
 
 ---
 
 ## Curriculum Endpoints
 
-### POST `/curriculum/query` [proposed]
+### POST `/curriculum/query`
 
 Natural language query over curriculum content.
 
@@ -137,7 +141,7 @@ Natural language query over curriculum content.
 }
 ```
 
-### GET `/curriculum/courses` [proposed]
+### GET `/curriculum/courses`
 
 List courses with optional filters.
 
@@ -167,11 +171,11 @@ List courses with optional filters.
 }
 ```
 
-### GET `/curriculum/courses/{code}` [proposed]
+### GET `/curriculum/courses/{code}`
 
 Retrieve a specific course record.
 
-### GET `/curriculum/electives` [proposed]
+### GET `/curriculum/electives`
 
 List elective groups.
 
@@ -181,7 +185,7 @@ List elective groups.
 
 ## Notice Endpoints
 
-### GET `/notices` [proposed]
+### GET `/notices`
 
 List active notices filtered by the authenticated user's scope.
 
@@ -204,15 +208,15 @@ List active notices filtered by the authenticated user's scope.
 }
 ```
 
-### GET `/notices/{id}` [proposed]
+### GET `/notices/{id}`
 
 Retrieve a full notice with verified action items.
 
-### GET `/notices/{id}/history` [proposed]
+### GET `/notices/{id}/history`
 
 Retrieve the full version chain for a notice. Administrator only.
 
-### POST `/notices/query` [proposed]
+### POST `/notices/query`
 
 Natural language search over notice content.
 
@@ -220,7 +224,7 @@ Natural language search over notice content.
 
 ## PYQ Endpoints
 
-### POST `/pyq/search` [proposed]
+### POST `/pyq/search`
 
 Semantic topic-based question retrieval.
 
@@ -265,13 +269,51 @@ Semantic topic-based question retrieval.
 }
 ```
 
-### GET `/pyq/papers` [proposed]
+### GET `/pyq/papers`
 
 List available question papers. Filters: `branch`, `subject_code`, `academic_year`, `exam_type`.
 
-### GET `/pyq/questions/{id}` [proposed]
+### GET `/pyq/questions/{id}`
 
 Retrieve a single question with full metadata and source reference.
+
+---
+
+## Timetable, Calendar, and Campus Information
+
+These routes are implemented in the current backend. JSON examples are omitted where the endpoint only uses query parameters.
+
+### GET `/timetable`
+
+Requires a bearer token. Optional query parameters: `department_code`, `cohort`, and `term_date` (`YYYY-MM-DD`). Department scope is enforced by the backend. Returns `{"entries": [...], "total": number, "request_id": "uuid"}`.
+
+### POST `/admin/timetable`
+
+Requires an administrator bearer token. JSON body requires `title`, `weekday` (0–6), `starts_at` and `ends_at` (local time strings). Optional fields include `course_code`, `department_code`, `cohort`, `semester`, `timezone`, `room`, `term_start`, `term_end`, `document_id`, and `visibility`. Returns the new entry `id` and `request_id`.
+
+### GET `/calendar/events`
+
+Requires a bearer token. Required query parameters: `from_date` and `to_date` (`YYYY-MM-DD`, inclusive). Returns `{"events": [...], "total": number, "request_id": "uuid"}`. The server interprets the date range in `Asia/Kolkata` when filtering timestamped events.
+
+### POST `/admin/calendar/events`
+
+Requires an administrator bearer token. JSON body requires `title`, `event_type`, and timezone-qualified `starts_at`; `ends_at` is optional. Optional fields include `description`, `timezone`, `audience_scope`, `document_id`, `notice_id`, and `notice_action_id`. Newly created events are unverified. Returns `id`, `verified`, and `request_id`.
+
+### PATCH `/admin/calendar/events/{event_id}/verify`
+
+Requires an administrator bearer token. Pass required query parameter `verified=true|false`; no JSON body. Returns `id`, `verified`, and `request_id`.
+
+### GET `/campus/info`
+
+Optional bearer token. Optional query parameter: `category`. Returns `{"items": [...], "total": number, "request_id": "uuid"}` with visibility filtering applied.
+
+### GET `/campus/info/{key}`
+
+Optional bearer token. Returns one visible item with `category`, `info_key`, `title`, `content`, `data`, validity dates, and `updated_at`; otherwise returns `404`.
+
+### PUT `/admin/campus/info/{key}`
+
+Requires an administrator bearer token. JSON body requires `category` and `title`; optional fields include `content`, `data`, `document_id`, `visibility`, `valid_from`, and `valid_until`. Returns `key`, `status: "saved"`, and `request_id`.
 
 ---
 
@@ -279,7 +321,7 @@ Retrieve a single question with full metadata and source reference.
 
 All administration endpoints require `role: department_admin` or `role: platform_admin`.
 
-### POST `/admin/documents/upload` [proposed]
+### POST `/admin/documents/upload`
 
 Upload a document for ingestion. Returns the document ID and status polling URL.
 
@@ -292,15 +334,17 @@ Upload a document for ingestion. Returns the document ID and status polling URL.
 }
 ```
 
-### GET `/admin/documents/{id}` [proposed]
+### GET `/admin/documents/{id}`
 
 Poll document ingestion status.
 
-### GET `/admin/documents` [proposed]
+Document status values are `pending`, `processing`, `text_extracted`, `indexed`, `failed`, or `discarded`. `text_extracted` means text and chunks were stored, but semantic embeddings are missing or incomplete; lexical search can still return the content. The response includes `error_code: "EMBEDDING_FAILED"` and an error message, and administrators can retry the document.
+
+### GET `/admin/documents`
 
 List all documents with status. Supports filters: `doc_type`, `status`.
 
-### POST `/admin/notices/{id}/verify` [proposed]
+### POST `/admin/notices/{id}/verify`
 
 Confirm or reject a notice pending administrator verification.
 
@@ -315,6 +359,6 @@ Confirm or reject a notice pending administrator verification.
 }
 ```
 
-### GET `/admin/audit-log` [proposed]
+### GET `/admin/audit-log`
 
 Query the audit log. Filters: `user_id`, `action`, `entity_type`, `from`, `to`. Platform admin only.

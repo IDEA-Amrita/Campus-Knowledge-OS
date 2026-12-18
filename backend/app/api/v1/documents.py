@@ -15,15 +15,18 @@ from app.core.database import get_session
 from app.core.auth import require_roles
 from app.models.document import Document, DocumentVersion
 from app.schemas.documents import DocumentAccepted, DocumentStatus, DocumentType
+from app.services.document_storage import DocumentStorage
 
 router = APIRouter(prefix="/admin/documents", tags=["documents"])
 
 admin_user = require_roles("department_admin", "platform_admin")
 
 
-async def _stage_upload(file: UploadFile, storage: Path, max_bytes: int, suffix: str) -> tuple[Path, str, int]:
-    storage.mkdir(parents=True, exist_ok=True)
-    descriptor, staged_name = tempfile.mkstemp(prefix=".upload-", dir=storage)
+async def _stage_upload(file: UploadFile, storage: Path | None, max_bytes: int, suffix: str) -> tuple[Path, str, int]:
+    if storage is not None:
+        storage.mkdir(parents=True, exist_ok=True)
+    descriptor, staged_name = tempfile.mkstemp(prefix=".upload-", suffix=suffix,
+                                               dir=storage if storage is not None else None)
     staged_path = Path(staged_name)
     digest = hashlib.sha256()
     size = 0
@@ -48,7 +51,7 @@ async def _stage_upload(file: UploadFile, storage: Path, max_bytes: int, suffix:
         raise
 
 
-async def _cleanup_new_file(session: AsyncSession, sha256: str, target: Path, lock_key: int,
+async def _cleanup_new_file(session: AsyncSession, storage: DocumentStorage, sha256: str, lock_key: int,
                             created_permanent_file: bool) -> None:
     if not created_permanent_file:
         return
@@ -58,7 +61,7 @@ async def _cleanup_new_file(session: AsyncSession, sha256: str, target: Path, lo
         await session.execute(text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"), {"key": lock_key})
         referenced = await session.scalar(select(Document.id).where(Document.sha256_hash == sha256))
         if referenced is None:
-            target.unlink(missing_ok=True)
+            await storage.delete_file(sha256)
         await session.commit()
     except Exception:
         await session.rollback()
@@ -105,8 +108,9 @@ async def upload_document(
     if not safe_name or suffix not in supported_types:
         raise HTTPException(415, detail={"code": "UNSUPPORTED_FILE_TYPE", "message": "Only PDF, TXT, and Markdown files are supported"})
 
-    storage = Path(settings.storage_dir).resolve()
-    staged_path, sha256, file_size = await _stage_upload(file, storage, settings.max_upload_bytes, suffix)
+    storage = DocumentStorage(settings)
+    staged_path, sha256, file_size = await _stage_upload(file, storage.staging_directory,
+                                                         settings.max_upload_bytes, suffix)
     lock_key = int.from_bytes(bytes.fromhex(sha256)[:8], "big", signed=True)
     try:
         await session.execute(text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"), {"key": lock_key})
@@ -119,14 +123,14 @@ async def upload_document(
 
     document_id, version_id = uuid4(), uuid4()
     content_type = supported_types[suffix]
-    target = storage / sha256
     created_permanent_file = False
     try:
-        os.link(staged_path, target)
-        created_permanent_file = True
-    except FileExistsError:
-        # A prior upload may have left or committed the same content-addressed file.
-        pass
+        created_permanent_file = await storage.store_staged_file(staged_path, sha256, content_type)
+    except Exception:
+        await session.rollback()
+        # The remote upload might have succeeded even if the HTTP response was lost.
+        await _cleanup_new_file(session, storage, sha256, lock_key, True)
+        raise
     finally:
         staged_path.unlink(missing_ok=True)
     document = Document(id=document_id, filename=safe_name, sha256_hash=sha256, doc_type=doc_type,
@@ -155,11 +159,11 @@ async def upload_document(
         if duplicate:
             raise HTTPException(409, detail={"code": "DUPLICATE_DOCUMENT", "message": "File content already exists",
                                              "document_id": str(duplicate.id)}) from exc
-        await _cleanup_new_file(session, sha256, target, lock_key, created_permanent_file)
+        await _cleanup_new_file(session, storage, sha256, lock_key, created_permanent_file)
         raise
     except Exception:
         await session.rollback()
-        await _cleanup_new_file(session, sha256, target, lock_key, created_permanent_file)
+        await _cleanup_new_file(session, storage, sha256, lock_key, created_permanent_file)
         raise
     request_id = getattr(request.state, "request_id", uuid4())
     return DocumentAccepted(document_id=document_id, version_id=version_id, status="pending",
@@ -170,6 +174,7 @@ async def upload_document(
 async def get_document(document_id: UUID, session: AsyncSession = Depends(get_session), user: dict = Depends(admin_user)):
     row = (await session.execute(text("""
       SELECT d.id,d.filename,d.doc_type,d.status,d.sha256_hash,d.file_size_bytes,d.error_code,d.error_message,d.created_at,
+        d.metadata->'unverified_extractions' AS unverified_extractions,
         j.stage AS processing_stage,COALESCE(j.attempts,0) AS attempts,d.permitted_departments
       FROM documents d LEFT JOIN LATERAL
         (SELECT stage,attempts FROM processing_jobs WHERE document_id=d.id ORDER BY created_at DESC LIMIT 1) j ON true
@@ -192,7 +197,7 @@ async def list_documents(request: Request, doc_type: DocumentType | None = None,
     if doc_type:
         where.append("doc_type=:doc_type");params["doc_type"]=doc_type
     if status_filter:
-        if status_filter not in {"pending","processing","indexed","failed","discarded"}:
+        if status_filter not in {"pending","processing","text_extracted","indexed","failed","discarded"}:
             raise HTTPException(422,detail={"code":"INVALID_STATUS","message":"Unknown document status"})
         where.append("status=:status");params["status"]=status_filter
     clause=(" WHERE "+" AND ".join(where)) if where else ""

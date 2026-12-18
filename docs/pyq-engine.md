@@ -4,6 +4,8 @@
 
 This document describes the design of the PYQ (Previous-Year Question Paper) Intelligence Engine: how question papers are ingested, segmented, tagged, and retrieved.
 
+**Current implementation limits:** basic digital-PDF text extraction and question-boundary parsing exist. Scanned-PDF OCR, advanced table/layout extraction, and robust nested sub-question reconstruction are pending; the pipeline below is the target design.
+
 ---
 
 ## Table of Contents
