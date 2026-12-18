@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     migration_database_url: str = ""
     redis_url: str = "redis://localhost:6379/0"
     storage_dir: str = "./data/documents"
+    document_storage_backend: Literal["local", "supabase"] = "local"
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_storage_bucket: str = "campus-documents"
     max_upload_bytes: int = Field(default=50 * 1024 * 1024, ge=1, le=500 * 1024 * 1024)
     jwt_secret_key: str = ""
     jwt_access_token_expire_minutes: int = Field(default=60, ge=5, le=1440)
@@ -44,6 +48,17 @@ class Settings(BaseSettings):
     def validate_origins(self):
         if "*" in self.cors_origins:
             raise ValueError("ALLOWED_ORIGINS cannot contain '*' while credentialed CORS is enabled")
+        return self
+
+    @model_validator(mode="after")
+    def validate_document_storage(self):
+        if self.document_storage_backend == "supabase":
+            if not self.supabase_url.startswith("https://"):
+                raise ValueError("SUPABASE_URL must be an https URL when DOCUMENT_STORAGE_BACKEND=supabase")
+            if not self.supabase_service_role_key:
+                raise ValueError("SUPABASE_SERVICE_ROLE_KEY is required for Supabase document storage")
+            if not self.supabase_storage_bucket.strip():
+                raise ValueError("SUPABASE_STORAGE_BUCKET cannot be empty")
         return self
 
     @property

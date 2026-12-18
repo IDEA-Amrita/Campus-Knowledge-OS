@@ -150,14 +150,21 @@ class NoticeImport(BaseModel):
 
 
 def _scope(user: dict) -> tuple[str, dict]:
-    return ("(d.permitted_roles ? :role) AND (d.permitted_departments IS NULL OR d.permitted_departments ? :department)",
+    return ("(d.permitted_roles ? :role) AND (d.permitted_departments IS NULL OR d.permitted_departments ? :department) "
+            "AND (:role <> 'department_admin' OR :department <> '')",
             {"role": user["role"], "department": user.get("department_code") or ""})
 
 
 def _curriculum_chunk_filters(user: dict, filters: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
     clauses: list[str] = []
     params: dict[str, Any] = {}
-    if user["role"] in ("student", "faculty"):
+    if user["role"] == "department_admin":
+        if user.get("department_code"):
+            clauses.append("c.metadata->>'department_code'=:scope_department")
+            params["scope_department"] = user["department_code"]
+        else:
+            clauses.append("1=0")
+    elif user["role"] in ("student", "faculty"):
         if user.get("department_code"):
             clauses.append("(c.metadata->>'department_code' IS NULL OR c.metadata->>'department_code'=:scope_department)")
             params["scope_department"] = user["department_code"]
@@ -378,12 +385,15 @@ async def list_courses(request: Request, regulation_year: str | None = None, dep
                        semester: int | None = None, course_type: str | None = None, course_code: str | None = None,
                        page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=100),
                        user: dict = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    where = ["(d.permitted_roles ? :role)", "(d.permitted_departments IS NULL OR d.permitted_departments ? :department)"]
+    where = ["(d.permitted_roles ? :role)", "(d.permitted_departments IS NULL OR d.permitted_departments ? :department)",
+             "d.status IN ('indexed','text_extracted')"]
     params: dict[str, Any] = {"role": user["role"], "department": user.get("department_code") or ""}
     if user["role"] in ("student", "faculty", "department_admin"):
         if user.get("department_code"):
             where.append("c.department_code=:user_department")
             params["user_department"] = user["department_code"]
+        elif user["role"] == "department_admin":
+            where.append("1=0")
         if user.get("regulation_year") and user["role"] in ("student", "faculty"):
             where.append("c.regulation_year=:user_regulation")
             params["user_regulation"] = user["regulation_year"]
@@ -530,7 +540,7 @@ async def course_detail(code: str, regulation_year: str | None = None, departmen
                         user: dict = Depends(current_user), session: AsyncSession = Depends(get_session)):
     scope, params = _scope(user)
     params["code"] = code
-    where = [scope, "c.course_code=:code"]
+    where = [scope, "c.course_code=:code", "d.status IN ('indexed','text_extracted')"]
     if regulation_year:
         where.append("c.regulation_year=:regulation_year"); params["regulation_year"] = regulation_year
     if user["role"] == "department_admin":
@@ -551,10 +561,13 @@ async def course_detail(code: str, regulation_year: str | None = None, departmen
 async def list_electives(request: Request, regulation_year: str | None = None, department_code: str | None = None,
                          semester: int | None = None, group_type: Literal["PE","NPE"] | None = None,
                          user: dict = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    where=["c.course_type IN ('PE','NPE')","d.permitted_roles ? :role","(d.permitted_departments IS NULL OR d.permitted_departments ? :department)"]
+    where=["c.course_type IN ('PE','NPE')","d.permitted_roles ? :role","(d.permitted_departments IS NULL OR d.permitted_departments ? :department)",
+           "d.status IN ('indexed','text_extracted')"]
     params:dict[str,Any]={"role":user["role"],"department":user.get("department_code") or ""}
     if user.get("department_code") and user["role"]!="platform_admin":
         where.append("c.department_code=:own_department");params["own_department"]=user["department_code"]
+    elif user["role"] == "department_admin":
+        where.append("1=0")
     if user.get("regulation_year") and user["role"] in ("student","faculty"):
         where.append("c.regulation_year=:user_regulation");params["user_regulation"]=user["regulation_year"]
     for key,column,value in (("regulation_year","c.regulation_year",regulation_year),("department_code","c.department_code",department_code),
@@ -582,7 +595,7 @@ async def pyq_search(body: PYQSearchRequest, request: Request, user: dict = Depe
     except (httpx.HTTPError,ValueError) as exc:
         raise HTTPException(502,detail={"code":"EMBEDDING_PROVIDER_ERROR","message":"Could not generate query embedding"}) from exc
     scope, params = _scope(user)
-    where = [scope]
+    where = [scope, "d.status IN ('indexed','text_extracted')"]
     params["query"] = body.query
     filters = (("subject_code", "p.subject_code", body.subject_code), ("academic_year_from", "p.academic_year >=", body.academic_year_from),
                ("academic_year_to", "p.academic_year <=", body.academic_year_to), ("exam_type", "p.exam_type", body.exam_type),
@@ -634,7 +647,7 @@ async def pyq_papers(request: Request, branch: str | None = None, subject_code: 
                      academic_year: int | None = None, exam_type: str | None = None,
                      user: dict = Depends(current_user), session: AsyncSession = Depends(get_session)):
     scope, params = _scope(user)
-    where = [scope]
+    where = [scope, "d.status IN ('indexed','text_extracted')"]
     if user.get("department_code") and user["role"] == "department_admin":
         where.append("p.branch=:own_branch");params["own_branch"]=user["department_code"]
     for key, col, value in (("branch", "p.branch", branch), ("subject_code", "p.subject_code", subject_code),
@@ -653,7 +666,7 @@ async def pyq_question(question_id: UUID, user: dict = Depends(current_user), se
     row = (await session.execute(text("""
       SELECT q.*,p.subject_code,p.subject_name,p.branch,p.academic_year,p.exam_type,d.id AS document_id,d.filename AS document_name
       FROM pyq_questions q JOIN pyq_papers p ON p.id=q.paper_id JOIN documents d ON d.id=p.document_id
-      WHERE q.id=:id AND """ + scope + branch_scope), params)).mappings().first()
+       WHERE q.id=:id AND """ + scope + branch_scope + " AND d.status IN ('indexed','text_extracted')"), params)).mappings().first()
     if row is None: raise HTTPException(404, detail={"code":"QUESTION_NOT_FOUND","message":"Question not found"})
     return dict(row)
 
@@ -663,6 +676,7 @@ async def list_notices(request: Request, page: int = Query(1, ge=1), limit: int 
                        from_date: date | None = None, to_date: date | None = None,
                        user: dict = Depends(current_user), session: AsyncSession = Depends(get_session)):
     where = ["n.is_active=true", "(d.permitted_roles ? :role)", "(d.permitted_departments IS NULL OR d.permitted_departments ? :department)",
+             "(:role <> 'department_admin' OR :department <> '')",
              "(n.expiry_date IS NULL OR n.expiry_date>=current_date)",
              "(n.audience_scope->'roles' IS NULL OR n.audience_scope->'roles' ? :role)",
              "(n.audience_scope->'departments' IS NULL OR n.audience_scope->'departments' ? :department)",
@@ -790,6 +804,8 @@ async def timetable(request: Request, department_code: str | None = None, cohort
         where.append("department_code=:requested_department");params["requested_department"]=department_code
     elif user.get("department_code") and user["role"] in ("student","faculty","department_admin"):
         where.append("department_code=:department");params["department"]=user["department_code"]
+    elif user["role"] == "department_admin":
+        where.append("1=0")
     if cohort: where.append("cohort=:cohort");params["cohort"]=cohort
     if term_date: where.append("(term_start IS NULL OR term_start<=:term_date) AND (term_end IS NULL OR term_end>=:term_date)");params["term_date"]=term_date
     rows=(await session.execute(text("SELECT * FROM timetable_entries WHERE " + " AND ".join(where) + " ORDER BY weekday,starts_at"),params)).mappings().all()
@@ -852,9 +868,11 @@ async def calendar_events(request: Request, from_date: date, to_date: date,
       WHERE e.verified=true AND e.starts_at < :to_exclusive AND COALESCE(e.ends_at,e.starts_at)>=:from_inclusive
         AND (e.audience_scope->'roles' IS NULL OR e.audience_scope->'roles' ? :role)
         AND (e.audience_scope->'departments' IS NULL OR e.audience_scope->'departments' ? :department)
+        AND (e.audience_scope->'years' IS NULL OR e.audience_scope->'years' ? :regulation_year)
         AND (e.document_id IS NULL OR EXISTS (SELECT 1 FROM documents d WHERE d.id=e.document_id AND d.status IN ('indexed','text_extracted') AND d.permitted_roles ? :role AND (d.permitted_departments IS NULL OR d.permitted_departments ? :department)))
       ORDER BY e.starts_at
-    """),{"to_exclusive":to_exclusive,"from_inclusive":from_inclusive,"role":user["role"],"department":user.get("department_code") or ""})).mappings().all()
+    """),{"to_exclusive":to_exclusive,"from_inclusive":from_inclusive,"role":user["role"],"department":user.get("department_code") or "",
+          "regulation_year":user.get("regulation_year") or ""})).mappings().all()
     return {"events":[dict(r) for r in rows],"total":len(rows),"request_id":str(request.state.request_id)}
 
 

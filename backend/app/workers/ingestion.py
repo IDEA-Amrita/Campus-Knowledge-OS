@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.core.config import get_settings
 from app.core.database import SessionLocal, engine
 from app.services.ai import embed_texts
+from app.services.document_storage import DocumentStorage
 
 
 def _extract_pages(path: Path, content_type: str) -> list[str]:
@@ -157,8 +158,13 @@ async def _process(document_id: UUID, processing_job_id: UUID | None = None) -> 
                 """), {"job": processing_job_id})
                 await session.commit()
                 try:
-                    file_path = Path(settings.storage_dir).resolve() / row["storage_key"]
-                    pages = _extract_pages(file_path, row["content_type"])
+                    storage = DocumentStorage(settings)
+                    file_path, temporary_file = await storage.download_to_temp(row["storage_key"], row["filename"])
+                    try:
+                        pages = _extract_pages(file_path, row["content_type"])
+                    finally:
+                        if temporary_file:
+                            file_path.unlink(missing_ok=True)
                     if not any(page.strip() for page in pages):
                         raise ValueError("No text could be extracted; scanned PDF OCR is not configured")
                     chunks = _structural_chunks(pages)
