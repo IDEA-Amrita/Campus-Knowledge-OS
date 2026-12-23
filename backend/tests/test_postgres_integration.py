@@ -81,7 +81,7 @@ class PostgreSQLIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     with patch("app.api.v1.data.embed_texts", new=AsyncMock(return_value=None)):
                         result = await search(
                             SearchRequest(query="quartzscope", module="auto"), request,
-                            {"role": "student", "department_code": "CSE", "regulation_year": None},
+                            {"id": uuid4(), "role": "student", "department_code": "CSE", "regulation_year": None},
                             session,
                         )
                 self.assertEqual([item["document_name"] for item in result["results"]], ["allowed.txt"])
