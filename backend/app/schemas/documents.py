@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 from typing import Literal
 from uuid import UUID
 
@@ -26,6 +27,7 @@ class DocumentStatus(BaseModel):
     file_size_bytes: int
     error_code: str | None
     error_message: str | None
+    unverified_extractions: dict[str, Any] | None = None
     created_at: datetime
     processing_stage: str | None = None
     attempts: int = 0

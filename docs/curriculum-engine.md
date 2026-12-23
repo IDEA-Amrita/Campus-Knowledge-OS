@@ -4,6 +4,8 @@
 
 This document describes the design of the Curriculum Intelligence Engine: how curriculum PDFs are ingested, structured, stored, and queried.
 
+**Current implementation limits:** backend ingestion uses PyMuPDF text extraction and basic heading/paragraph chunking. Scanned-PDF OCR and robust complex-table/cell extraction are pending; course rows can currently be imported through the admin API. The detailed layout and table pipeline below is the target design.
+
 ---
 
 ## Table of Contents

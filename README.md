@@ -184,6 +184,8 @@ graph TD
 
 ### 4.2 Document Ingestion Pipeline
 
+The diagram describes the planned end-state. Current backend support is limited to digital PDF/text extraction, structural chunking, and optional embedding calls; scanned-PDF OCR is pending. A document whose text is extracted but whose embeddings are missing is labeled `text_extracted` rather than `indexed`.
+
 ```mermaid
 sequenceDiagram
     participant FS as File System<br/>(Authorised Source)
@@ -911,6 +913,8 @@ The following capabilities are outside the current approved scope but represent 
 
 The backend and frontend can run locally. Scanned-PDF OCR, full query-understanding/RAG behavior, corpus evaluation, and production deployment remain incomplete; see [backend/README.md](backend/README.md) for detailed limits.
 
+For a shared development deployment using Railway, Supabase, and Upstash, follow the [deployment guide](deploy/railway-supabase-upstash.md). It describes the current hosted service configuration; it is not a production-readiness claim.
+
 ### Prerequisites
 
 | Tool | Version | Purpose |
@@ -1016,6 +1020,8 @@ Use GitHub Issues with the following labels:
 |---|---|---|
 | Scanned-PDF OCR | Current | Image-only PDFs fail with an explicit processing error because OCR is not configured |
 | Curriculum table extraction | Current | Course rows can be imported through the admin API; complex PDF table parsing remains incomplete |
+| Semantic indexing after embedding failure | Current | Extracted content is marked `text_extracted` and remains available to lexical search; it is not labeled fully `indexed` |
+| Notice date/action extraction | Current | Dates and action lines are unverified candidates; date order does not assign issue/effective dates or create reminders |
 | No live deployment | Current | Local development only; production deployment is Phase 6 |
 
 | Retrieval and answer quality evaluation | Current | A basic optional OpenAI-compatible provider adapter exists; benchmark validation and full query understanding/RAG remain incomplete |

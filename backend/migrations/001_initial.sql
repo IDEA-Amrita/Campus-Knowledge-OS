@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS documents (
   filename varchar(500) NOT NULL,
   sha256_hash char(64) NOT NULL UNIQUE,
   doc_type varchar(32) NOT NULL CHECK (doc_type IN ('curriculum','notice','pyq','campus','other')),
-  status varchar(24) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','indexed','failed','discarded')),
+  status varchar(24) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','text_extracted','indexed','failed','discarded')),
   content_type varchar(255) NOT NULL,
   file_size_bytes bigint NOT NULL CHECK (file_size_bytes >= 0),
   storage_key text NOT NULL,

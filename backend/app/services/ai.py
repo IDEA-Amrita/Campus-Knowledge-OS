@@ -7,6 +7,29 @@ import httpx
 from app.core.config import get_settings
 
 
+def _validate_citation_ids(citations: list[str], evidence: list[dict[str, Any]]) -> list[str]:
+    if not isinstance(citations, list) or not all(isinstance(item, str) for item in citations):
+        raise ValueError("Answer provider returned invalid citation IDs")
+    valid_source_ids = {str(source["chunk_id"]) for source in evidence}
+    if len(citations) != len(set(citations)) or any(item not in valid_source_ids for item in citations):
+        raise ValueError("Answer provider cited a source that was not supplied")
+    return citations
+
+
+def _validate_answer_result(result: Any, evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        raise ValueError("Answer provider response must be a JSON object")
+    _validate_citation_ids(result.get("citation_chunk_ids", []), evidence)
+    if not isinstance(result.get("abstained", True), bool):
+        raise ValueError("Answer provider returned an invalid abstention flag")
+    if result.get("answer") is not None and not isinstance(result["answer"], str):
+        raise ValueError("Answer provider returned an invalid answer")
+    confidence = result.get("confidence")
+    if confidence is not None and (not isinstance(confidence, str) or confidence not in ("high", "medium", "low")):
+        raise ValueError("Answer provider returned an invalid confidence value")
+    return result
+
+
 async def embed_texts(texts: list[str]) -> list[list[float]] | None:
     settings = get_settings()
     if not settings.openai_api_key:
@@ -59,13 +82,4 @@ async def answer_from_evidence(query: str, evidence: list[dict[str, Any]]) -> di
         result = json.loads(response.json()["choices"][0]["message"]["content"])
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Answer provider returned an invalid response") from exc
-    if not isinstance(result, dict):
-        raise ValueError("Answer provider response must be a JSON object")
-    citations = result.get("citation_chunk_ids", [])
-    if not isinstance(citations, list) or not all(isinstance(item, str) for item in citations):
-        raise ValueError("Answer provider returned invalid citation IDs")
-    if not isinstance(result.get("abstained", True), bool):
-        raise ValueError("Answer provider returned an invalid abstention flag")
-    if result.get("answer") is not None and not isinstance(result["answer"], str):
-        raise ValueError("Answer provider returned an invalid answer")
-    return result
+    return _validate_answer_result(result, evidence)
