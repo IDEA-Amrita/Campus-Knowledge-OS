@@ -44,7 +44,11 @@ def do_run_migrations(connection):
             "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL PRIMARY KEY)"
         )
         connection.exec_driver_sql(f"INSERT INTO alembic_version(version_num) VALUES ('{BASELINE_REVISION}')")
-        connection.commit()
+    # The schema inspection above implicitly begins a SQLAlchemy transaction.
+    # Close it before Alembic configures its migration transaction, otherwise
+    # Alembic sees an existing transaction and the migration DDL is rolled
+    # back when the connection closes.
+    connection.commit()
     context.configure(connection=connection,target_metadata=target_metadata,compare_type=True)
     with context.begin_transaction(): context.run_migrations()
 
