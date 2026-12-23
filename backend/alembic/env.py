@@ -1,4 +1,5 @@
 import asyncio
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -14,7 +15,13 @@ config=context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 settings=get_settings()
-config.set_main_option("sqlalchemy.url",sqlalchemy_config_url(settings.migration_database_url or settings.postgres_url))
+migration_url = (
+    os.environ.get("MIGRATION_DATABASE_URL")
+    or os.environ.get("POSTGRES_URL")
+    or settings.migration_database_url
+    or settings.postgres_url
+)
+config.set_main_option("sqlalchemy.url",sqlalchemy_config_url(migration_url))
 target_metadata=Base.metadata
 
 
@@ -25,6 +32,8 @@ def run_migrations_offline():
 
 
 def do_run_migrations(connection):
+    database_name = connection.exec_driver_sql("SELECT current_database()").scalar_one()
+    print(f"Applying Alembic migrations to database: {database_name}")
     # Some existing databases were bootstrapped directly from
     # migrations/001_initial.sql before Alembic was introduced. Mark only a
     # complete baseline as revision 0001, so later data-preserving migrations
