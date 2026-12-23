@@ -6,7 +6,8 @@ import asyncpg
 
 
 async def main() -> None:
-    connection = await asyncpg.connect(os.environ["TEST_DATABASE_URL"])
+    database_url = os.environ["TEST_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    connection = await asyncpg.connect(database_url)
     try:
         database = await connection.fetchval("SELECT current_database()")
         revision = await connection.fetchval("SELECT version_num FROM alembic_version")
