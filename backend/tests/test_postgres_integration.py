@@ -51,10 +51,15 @@ class PostgreSQLIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                                  {"id": uuid4(), "notice": notice_id})
 
     async def test_search_enforces_document_role_and_department_scope_in_sql(self):
+        user_id = uuid4()
         user_department_document = uuid4()
         outside_department_document = uuid4()
         async with self.engine.connect() as connection:
             async with connection.begin():
+                await connection.execute(text("""
+                  INSERT INTO users(id,email,hashed_password,role,department_code,is_active)
+                  VALUES(:id,:email,'test-hash','student','CSE',true)
+                """), {"id": user_id, "email": f"scope-{user_id}@example.test"})
                 for document_id, filename, department, suffix in (
                     (user_department_document, "allowed.txt", "CSE", "a"),
                     (outside_department_document, "outside.txt", "EEE", "b"),
@@ -81,7 +86,7 @@ class PostgreSQLIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     with patch("app.api.v1.data.embed_texts", new=AsyncMock(return_value=None)):
                         result = await search(
                             SearchRequest(query="quartzscope", module="auto"), request,
-                            {"id": uuid4(), "role": "student", "department_code": "CSE", "regulation_year": None},
+                            {"id": user_id, "role": "student", "department_code": "CSE", "regulation_year": None},
                             session,
                         )
                 self.assertEqual([item["document_name"] for item in result["results"]], ["allowed.txt"])
