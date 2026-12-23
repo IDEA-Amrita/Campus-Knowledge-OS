@@ -59,6 +59,8 @@ jobs:
       - name: Apply migrations to a fresh database
         working-directory: backend
         run: JWT_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" python -m alembic upgrade head
+      - name: Verify fresh database migration using the integration-test URL
+        run: python backend/scripts/ci_verify_fresh_db.py
       - name: Apply migrations to SQL-bootstrapped legacy database
         working-directory: backend
         env:
