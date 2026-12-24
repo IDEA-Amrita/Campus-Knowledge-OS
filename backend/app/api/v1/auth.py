@@ -107,6 +107,8 @@ async def create_user(body: UserCreate, request: Request, actor: dict = Depends(
     allowed={"student","faculty","department_admin","platform_admin"}
     if body.role not in allowed: raise HTTPException(422,detail={"code":"INVALID_ROLE","message":"Unknown role"})
     department=body.department_code or actor.get("department_code")
+    if body.role == "department_admin" and not department:
+        raise HTTPException(422,detail={"code":"DEPARTMENT_REQUIRED","message":"Department administrators must be assigned to a department"})
     if actor["role"]=="department_admin":
         if body.role=="platform_admin" or not actor.get("department_code") or department!=actor["department_code"]:
             raise HTTPException(403,detail={"code":"FORBIDDEN","message":"Department administrators can create accounts only in their department"})

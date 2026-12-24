@@ -2352,7 +2352,7 @@ function Documents({
                       <i className="status-dot" />
                       {cap(d.status)}
                     </span>
-                    {d.status === "failed" && d.error_message && (
+                    {(d.status === "failed" || d.status === "text_extracted") && d.error_message && (
                       <span className="doc-error" title={d.error_message}>
                         <AlertCircle size={14} />
                       </span>

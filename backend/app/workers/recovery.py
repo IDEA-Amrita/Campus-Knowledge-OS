@@ -11,12 +11,12 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.database import engine
+from app.services.document_storage import DocumentStorage
+from app.workers.retry_policy import MAX_PROCESSING_ATTEMPTS, retry_delay
 
 logger = logging.getLogger("campus_os.ingestion_recovery")
 QUEUE_NAME = "campus-os-ingestion"
 POLL_SECONDS = 2
-RETRY_BASE_SECONDS = 2
-RETRY_MAX_SECONDS = 300
 PENDING_RECHECK_SECONDS = 120
 PROCESSING_STALE_SECONDS = 900
 
@@ -73,6 +73,22 @@ async def dispatch_once() -> int:
     dispatched = 0
     try:
         async with engine.begin() as db:
+            # A worker can disappear while a job is marked processing. Once
+            # its attempt budget is exhausted, close the database state instead
+            # of endlessly re-enqueueing the same lost job.
+            await db.execute(text("""
+                UPDATE processing_jobs j
+                SET status='failed',stage='failed',error_code='RETRY_EXHAUSTED',
+                    error_message='Ingestion retry limit reached',finished_at=now()
+                WHERE j.status='processing' AND j.attempts>=:max_attempts
+                  AND j.started_at<=now()-make_interval(secs=>:stale_after)
+            """), {"max_attempts": MAX_PROCESSING_ATTEMPTS, "stale_after": PROCESSING_STALE_SECONDS})
+            await db.execute(text("""
+                UPDATE documents d SET status='failed',error_code='RETRY_EXHAUSTED',
+                  error_message='Ingestion retry limit reached',updated_at=now()
+                FROM processing_jobs j WHERE d.id=j.document_id
+                  AND j.status='failed' AND j.error_code='RETRY_EXHAUSTED'
+            """))
             rows = (await db.execute(text("""
                 SELECT o.processing_job_id, j.document_id, o.attempts
                 FROM ingestion_outbox o
@@ -106,7 +122,7 @@ async def dispatch_once() -> int:
                     """), {"job": row["processing_job_id"]})
                     dispatched += 1
                 except Exception as exc:
-                    delay = min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS ** min(row["attempts"] + 1, 8))
+                    delay = retry_delay(row["attempts"] + 1)
                     await db.execute(text("""
                         UPDATE ingestion_outbox
                         SET attempts=attempts+1,
@@ -122,9 +138,51 @@ async def dispatch_once() -> int:
     return dispatched
 
 
+async def cleanup_storage_once() -> int:
+    """Retry unreferenced storage deletes queued after failed upload commits."""
+    settings = get_settings()
+    storage = DocumentStorage(settings)
+    cleaned = 0
+    async with engine.begin() as db:
+        rows = (await db.execute(text("""
+            SELECT storage_key,attempts FROM storage_cleanup_outbox
+            WHERE available_at<=now()
+            ORDER BY available_at,created_at
+            LIMIT 50 FOR UPDATE SKIP LOCKED
+        """))).mappings().all()
+        for row in rows:
+            key = row["storage_key"].strip()
+            lock_key = int.from_bytes(bytes.fromhex(key)[:8], "big", signed=True)
+            await db.execute(text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"), {"key": lock_key})
+            referenced = await db.scalar(text("SELECT EXISTS(SELECT 1 FROM documents WHERE storage_key=:key)"), {"key": key})
+            if referenced:
+                await db.execute(text("DELETE FROM storage_cleanup_outbox WHERE storage_key=:key"), {"key": key})
+                continue
+            try:
+                await storage.delete_file(key)
+                await db.execute(text("DELETE FROM storage_cleanup_outbox WHERE storage_key=:key"), {"key": key})
+                cleaned += 1
+            except Exception:
+                delay = retry_delay(row["attempts"] + 1)
+                await db.execute(text("""
+                    UPDATE storage_cleanup_outbox
+                    SET attempts=attempts+1,available_at=now()+make_interval(secs=>:delay),
+                        last_error='Storage deletion failed; retry scheduled'
+                    WHERE storage_key=:key
+                """), {"key": key, "delay": delay})
+                logger.exception("Could not delete unreferenced document object %s", key)
+    return cleaned
+
+
 async def run_recovery_loop(stop_event: asyncio.Event) -> None:
     """Run until the application lifespan asks the dispatcher to stop."""
     while not stop_event.is_set():
+        try:
+            await cleanup_storage_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Storage cleanup recovery cycle failed")
         try:
             await dispatch_once()
         except asyncio.CancelledError:
