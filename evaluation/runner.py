@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).parent
+QUICK_PAUSE = 5.1
 
 
 def judge(item: dict, reply: dict) -> list[str]:
@@ -41,6 +42,7 @@ def judge(item: dict, reply: dict) -> list[str]:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")  # Answers hold characters that a Windows console may not know.
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api", default="http://127.0.0.1:8000")
     parser.add_argument("--dataset", type=Path, default=ROOT / "datasets" / "m1_benchmark.json")
@@ -79,7 +81,8 @@ def main() -> int:
                 problems = [f"HTTP {response.status_code}: {reply.get('message')}"]
             results.append({**item, "seconds": seconds, "retries": attempt, "problems": problems, "reply": reply})
             print(f"{'FAIL' if problems else 'ok  '} {seconds:5}s {item['query']}", *problems, sep="  ", flush=True)
-            time.sleep(options.pause)
+            # Answers from the records use no language model, but the limit on questions a minute still holds.
+            time.sleep(options.pause if seconds > 1 else QUICK_PAUSE)
     passed = sum(not result["problems"] for result in results)
     times = sorted(result["seconds"] for result in results)
     print(f"\n{passed} of {len(results)} passed; half of the answers took {times[len(times) // 2]} s or less")

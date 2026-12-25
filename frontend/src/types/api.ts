@@ -101,14 +101,23 @@ export interface CourseItem {
   regulation_year: string;
   department_code: string;
   ltpc_anomaly: boolean;
+  other_load: string | null;
+  other_load_page: number | null;
   source_page: number | null;
+}
+
+export interface CoursePart {
+  title: string;
+  content: string;
+  page: number;
 }
 
 export interface CourseDetail extends CourseItem {
   document_name: string;
   prerequisites_raw: string | null;
   prerequisites: { code: string; name: string | null }[];
-  units: { title: string; content: string; page: number }[];
+  units: CoursePart[];
+  sections: CoursePart[];
 }
 
 export interface ElectiveGroup {

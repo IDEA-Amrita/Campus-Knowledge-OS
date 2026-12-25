@@ -8,7 +8,7 @@ import pytest
 
 from app.ai.grounded_generator import check
 from app.processing.campus.exams import parse_exam_schedule
-from app.processing.pipeline import _repeats, _words, is_lab
+from app.processing.pipeline import is_lab
 from app.schemas.chat import Lookup
 from app.services import quick_plan
 from app.services.lookup_service import current_semester
@@ -39,12 +39,6 @@ EXAMS = source("17.08.2026 Monday 23CSE201", page=2)
 )
 def test_the_same_fact_in_another_form_is_accepted(answer):
     assert check(answer, "", [WEEK, EXAMS]).problem is None
-
-
-def test_only_passages_that_repeat_the_units_are_left_out():
-    units = _words("Greedy method and dynamic programming\nAsymptotic notation and recurrences")
-    assert _repeats("Unit 2\nGreedy method and dynamic\nprogramming\nAsymptotic notation and recurrences", units)
-    assert not _repeats("Greedy method and dynamic programming\nTextbook: Introduction to Algorithms, Cormen", units)
 
 
 def test_unusual_brackets_and_spaces_are_tidied():
@@ -188,8 +182,8 @@ def test_a_plain_question_needs_no_language_model(message, previous, lookup):
 
 @pytest.mark.parametrize(
     "message",
-    ["what is cse", "is cse a good branch", "wifi password", "mess timings on monday", "os exam", "toc syllabus",
-     "which bus goes to Gandhipuram?", "labs on monday", "credits"],
+    ["what is cse", "is cse a good branch", "wifi password", "mess timings on monday", "os exam",
+     "which bus goes to Gandhipuram?", "mtech ai 2026 machine learning books", "final year project credits", "labs on monday", "credits"],
 )  # fmt: skip
 def test_anything_else_goes_to_the_language_model(message):
     assert quick_plan.read(message, None) is None
@@ -244,3 +238,32 @@ def test_exam_rows_need_a_title_that_names_one_batch():
     assert row["session"] == "Slot 3, 02.00 PM to 04.00 PM"
     assert row["from_scan"]
     assert parse_exam_schedule([page], "Exam Schedule 2026-2027") == []
+
+
+@pytest.mark.parametrize(
+    ("message", "lookup"),
+    [
+        ("toc syllabus", {"tool": "courses", "course": "toc", "about": "syllabus"}),
+        ("os textbook for cse 2023",
+         {"tool": "courses", "course": "os", "programme": "CSE", "regulation_year": 2023, "about": "textbooks"}),
+        ("unit 3 of machine learning", {"tool": "courses", "course": "machine learning", "unit": 3, "about": "syllabus"}),
+        ("evaluation pattern of 23cse301", {"tool": "courses", "course": "23CSE301", "about": "evaluation"}),
+        ("daa textbook mechanical 2023",
+         {"tool": "courses", "course": "daa", "programme": "MEE", "regulation_year": 2023, "about": "textbooks"}),
+        ("professional electives in cse 2023",
+         {"tool": "courses", "programme": "CSE", "regulation_year": 2023, "course_type": "PE"}),
+        ("which sem is dbms in", {"tool": "courses", "course": "dbms"}),
+        ("total credits in sem 5 cse", {"tool": "courses", "programme": "CSE", "semester": 5}),
+    ],
+)  # fmt: skip
+def test_curriculum_questions_need_no_language_model(message, lookup):
+    assert quick_plan.read(message, None).model_dump(exclude_defaults=True) == lookup
+
+
+@pytest.mark.parametrize(
+    ("asked", "name"),
+    [("microcontroller", "Microcontrollers & Interfacing"), ("blockchain", "Block Chain and its Applications")],
+)
+def test_word_forms_still_find_the_course(asked, name):
+    assert 0.7 <= course_score(asked, None, name) < 0.95
+    assert course_score(asked, None, "Software Project Management") == 0

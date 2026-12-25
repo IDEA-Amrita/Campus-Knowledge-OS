@@ -9,8 +9,10 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models import CurriculumChunk, CurriculumCourse, Document, ExamEntry
+from app.processing.curriculum.syllabus import NONE_STATED
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
 from app.services.programmes import course_score, degree_of, match_programme
@@ -20,6 +22,7 @@ from app.services.search_service import Evidence
 DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 EXAM_NAMES = {"midterm": "Midterm", "end_semester": "End semester", "missed_midterm": "Missed midterm"}
 MIN_COURSE_SCORE = 0.7
+SURE_COURSE_SCORE = 0.85
 
 
 @dataclass
@@ -214,8 +217,15 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         # The code says which course is meant, whatever programme was guessed.
         programme = None
         rows = list((await db.execute(query)).all())
+    unsure = False
     if wanted.course and not code:
-        rows = best(rows, lambda row: course_score(wanted.course or "", row[0].course_code, row[0].course_name))
+        scored = [(course_score(wanted.course, None, row[0].course_name), row) for row in rows]
+        rows = best(rows, lambda row: course_score(wanted.course or "", None, row[0].course_name))
+        unsure = bool(rows) and max(score for score, _ in scored) < SURE_COURSE_SCORE
+        if unsure:
+            # Part of a name can fit several courses. Those of the semester asked about come first, electives last.
+            rows = [row for score, row in scored if score >= MIN_COURSE_SCORE]
+            rows.sort(key=lambda row: (wanted.semester not in (None, row[0].semester), row[0].semester is None))
     # A batch follows the regulation in force when it was admitted.
     in_force = wanted.regulation_year or wanted.batch_year
     regulation = str(in_force) if in_force else None
@@ -233,9 +243,24 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         regulation = next((year for year in years if year <= regulation), years[0])
     rows = [row for row in rows if row[0].regulation_year == regulation]
     if wanted.course:
-        return await _course_details(db, user, rows, titles, wanted.about)
+        # The reader's own programme first, then the department that the code is named after.
+        rows.sort(
+            key=lambda row: (
+                row[0].department_code != user.department_code,
+                row[0].department_code != re.sub(r"[^A-Z]", "", row[0].course_code[:-1]),
+            )
+        )
+        found = await _course_details(db, user, rows, titles, wanted)
+        # Part of a name fits many courses: "project" is not Project Management.
+        found.unsure = unsure
+        return found
+    if wanted.semester and wanted.course_type in ("PE", "NPE"):
+        wanted = wanted.model_copy(update={"semester": None})  # Elective lists belong to no semester.
     if wanted.semester:
+        last = max((row[0].semester or 0 for row in rows), default=0)
         rows = [row for row in rows if row[0].semester == wanted.semester]
+        if not rows and wanted.semester > last > 0:
+            return Found(missing=f"The {programme} {regulation} curriculum ends with semester {last}", final=True)
     if wanted.course_type:
         of_type = [row for row in rows if row[0].course_type == wanted.course_type]
         if len(of_type) == len(rows):
@@ -254,8 +279,25 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     for (_, page), (document, items) in pages.items():
         heading = f"{document.title or document.filename}, {regulation} regulation: courses listed on page {page}"
         evidence.append(evidence_from(document, page, "Course list", "\n".join([heading, *map(_course_line, items)])))
+    evidence = evidence[:8]
     listed = [(number, item) for number, (_, items) in enumerate(list(pages.values())[:8], 1) for item in items]
-    return Found(evidence[:8], direct=_say_courses(listed, f"{programme} {regulation}", wanted))
+    others: list[dict[str, Any]] = []
+    total = None
+    if wanted.semester and not wanted.course_type and not wanted.labs_only:
+        # Rows of the semester's table without a course code, such as elective slots, and its printed total.
+        document = rows[0][1]
+        about = document.metadata_json.get("extraction", {}).get("semesters", {}).get(str(wanted.semester), {})
+        others, total = about.get("others", []), about.get("total")
+        lines = [f"{row['name']}; {row['credits']} credits; no course code, the student chooses" for row in others]
+        if total:
+            lines.append(f"Total printed for semester {wanted.semester}: {total} credits")
+        for source in evidence:
+            if lines and source.document_id == document.id and source.page == about["page"]:
+                source.content += "\n" + "\n".join(lines)
+                break
+        else:
+            others, total = [], None
+    return Found(evidence, direct=_say_courses(listed, f"{programme} {regulation}", wanted, others, total))
 
 
 def _hours(course: CurriculumCourse) -> str:
@@ -268,14 +310,38 @@ def _credits(course: CurriculumCourse) -> str:
     return f"{course.credits.normalize():f}" if course.credits is not None else ""
 
 
-def _say_courses(rows: list[tuple[int, CurriculumCourse]], programme: str, wanted: Lookup) -> str:
+def _say_courses(
+    rows: list[tuple[int, CurriculumCourse]],
+    programme: str,
+    wanted: Lookup,
+    others: list[dict[str, Any]],
+    total: int | None,
+) -> str:
     kinds = {"PE": "professional electives", "NPE": "open and free electives", "core": "core courses"}
     kind = kinds.get(wanted.course_type or "", "courses")
     where = f"Semester {wanted.semester} of {programme}" if wanted.semester else f"The {programme} curriculum"
     sources = "".join(f"[{number}]" for number in sorted({number for number, _ in rows}))
-    table = ["| Code | Course | L-T-P | Credits |", "|---|---|---|---|"]
-    table += [f"| {c.course_code} | {c.course_name} | {_hours(c)} | {_credits(c)} |" for _, c in rows]
-    return "\n".join([f"{where} has {len(rows)} {kind}: {sources}", "", *table])
+    heads = ["| Code | Course | L-T-P | Credits |", "|---|---|---|---|"]
+    if wanted.course_type in ("PE", "NPE"):
+        groups: dict[str, list[tuple[int, CurriculumCourse]]] = {}
+        for number, course in rows:
+            groups.setdefault(course.elective_group_id or "Others", []).append((number, course))
+        said = [f"{where} lists {len(rows)} {kind}, in the groups printed there:"]
+        for group, members in groups.items():
+            marks = "".join(f"[{number}]" for number in sorted({number for number, _ in members}))
+            lines = [f"| {c.course_code} | {c.course_name} | {_hours(c)} | {_credits(c)} |" for _, c in members]
+            said += ["", f"**{group}** {marks}", "", *heads, *lines]
+        return "\n".join(said)
+    table = [*heads, *(f"| {c.course_code} | {c.course_name} | {_hours(c)} | {_credits(c)} |" for _, c in rows)]
+    table += [f"| \u2013 | {row['name']} | {row['hours'] or ''} | {row['credits']} |" for row in others]
+    worth = f" and **{total} credits**" if total else ""
+    # Live-in-Labs is optional, so some programmes leave it out of the total.
+    added = sum(c.credits or 0 for _, c in rows) + sum(row["credits"] for row in others)
+    optional = [c.course_name for _, c in rows if "LIV" in c.course_code] if total and added > total else []
+    said = [f"{where} has {len(rows) + len(others)} {kind}{worth}: {sources}", "", *table]
+    if optional:
+        said += ["", f"The printed total leaves out {listed(optional)}."]
+    return "\n".join(said)
 
 
 def _course_line(course: CurriculumCourse) -> str:
@@ -288,14 +354,116 @@ def _course_line(course: CurriculumCourse) -> str:
     parts.append(f"{course.credits.normalize():f} credits" if course.credits is not None else "credits not stated")
     if course.course_type != "core":
         parts.append(f"type {course.course_type}")
+    if course.other_load:
+        parts.append(f"but page {course.other_load_page} prints L-T-P-C {course.other_load}")
     if course.ltpc_anomaly:
         parts.append("the printed hours and credits do not add up")
     return "; ".join(parts)
 
 
-async def _course_details(
-    db: AsyncSession, user: CurrentUser, rows: list[Any], titles: dict[str, dict[str, str]], about: str | None
+# What a question can be about, with the parts of a course description that answer it.
+_PARTS = {
+    "syllabus": ("unit", "syllabus", "intro"),
+    "textbooks": ("textbooks", "references", "books"),
+    "objectives": ("objectives",),
+    "outcomes": ("outcomes",),
+    "evaluation": ("evaluation",),
+}
+_OPENINGS = {
+    "syllabus": "This is the syllabus",
+    "textbooks": "These are the books",
+    "objectives": "These are the objectives",
+    "outcomes": "These are the outcomes",
+    "evaluation": "This is the evaluation pattern",
+}
+_NEW_ITEM = re.compile(r"^\s*(?:\[?\d{1,2}[.)\]]|[^\w\s(\"'\u201c\u2018\[*]|CO\s*-?\s*\d)")
+
+
+def _items(text: str) -> list[str]:
+    """The entries of a printed list, with entries that wrap over several lines joined again."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    marked = bool(lines) and bool(_NEW_ITEM.match(lines[0]))
+    items: list[str] = []
+    for number, line in enumerate(lines):
+        # Without numbers or bullets, a short line or a full stop ends an entry.
+        starts = (
+            _NEW_ITEM.match(line)
+            if marked
+            else not number or len(lines[number - 1]) < 75 or lines[number - 1][-1] == "."
+        )
+        if starts or not items:
+            items.append(re.sub(r"^\s*(?:\[?\d{1,2}[.)\]]|[^\w\s(\"'\u201c\u2018\[*])\s*", "", line))
+        else:
+            items[-1] += f" {line}"
+    return [item for item in items if item]
+
+
+async def course_passages(db: AsyncSession, course_id: UUID) -> list[CurriculumChunk]:
+    """The description of one course, in printed order."""
+    order = CurriculumChunk.metadata_json["order"].as_integer()
+    query = select(CurriculumChunk).where(
+        CurriculumChunk.course_id == course_id, CurriculumChunk.chunk_type.in_(("syllabus_unit", "general"))
+    )
+    return list(await db.scalars(query.order_by(order).options(defer(CurriculumChunk.embedding))))
+
+
+async def _course_part(
+    db: AsyncSession, user: CurrentUser, rows: list[Any], titles: dict[str, dict[str, str]], wanted: Lookup
 ) -> Found:
+    """The textbooks, units or another part of one course, as printed."""
+    about = wanted.about or "syllabus"
+    for item, document in rows:
+        chunks = [chunk for chunk in await course_passages(db, item.id) if chunk.metadata_json["part"] in _PARTS[about]]
+        if wanted.unit:
+            chunks = [chunk for chunk in chunks if chunk.metadata_json.get("unit_number") == wanted.unit]
+        if not chunks:
+            continue
+        pages: dict[int, list[str]] = {}
+        for chunk in chunks:
+            pages.setdefault(chunk.page_number, []).append(chunk.content)
+        numbers = {page: number for number, page in enumerate(pages, 1)}
+        evidence = [
+            evidence_from(document, page, f"{item.course_code} {item.course_name}", "\n\n".join(texts))
+            for page, texts in pages.items()
+        ]
+        opening = f"This is unit {wanted.unit}" if wanted.unit else _OPENINGS[about]
+        said = [
+            f"{opening} of {item.course_name} ({item.course_code}) in "
+            f"{titles[item.department_code][item.regulation_year]}, {item.regulation_year} regulation:"
+        ]
+        heading = ""
+        for chunk in chunks:
+            _, title, body = [*chunk.content.split("\n", 2), "", ""][:3]
+            mark = f"[{numbers[chunk.page_number]}]"
+            if title != heading:
+                said.append(f"**{title}** {mark}")
+                heading = title
+            elif body:
+                said[-1] += mark if mark not in said[-1] else ""
+            if about == "syllabus" and body:
+                said.append(" ".join(body.split()))
+            elif about == "evaluation" and body:
+                said.append("  \n".join(line.strip() for line in body.splitlines()))
+            elif body:
+                said.append("\n".join(f"- {entry}" for entry in _items(body)))
+        return Found(evidence[:8], direct="\n\n".join(said))
+    item, _ = rows[0]
+    part = f"unit {wanted.unit}" if wanted.unit else about
+    return Found(
+        missing=f"I couldn't find {part} for {item.course_name} ({item.course_code}) in the curriculum", final=True
+    )
+
+
+# So that a missing entry is not taken for a permission.
+NOT_STATED = "Prerequisites: the document states none, and it does not say whether other courses are expected first"
+
+
+async def _course_details(
+    db: AsyncSession, user: CurrentUser, rows: list[Any], titles: dict[str, dict[str, str]], wanted: Lookup
+) -> Found:
+    about = wanted.about
+    if wanted.unit or about in _PARTS:
+        return await _course_part(db, user, rows, titles, wanted)
     said: list[str] = []
     evidence: list[Evidence] = []
     seen: set[str] = set()
@@ -307,7 +475,8 @@ async def _course_details(
         programme = titles[item.department_code][item.regulation_year]
         stated = item.prerequisites_raw
         about_course = f"{programme}, {item.regulation_year} regulation\n{line}"
-        text = about_course if stated else f"{about_course}\nPrerequisites: none are stated in the document"
+        none_needed = stated == NONE_STATED
+        text = about_course if stated else f"{about_course}\n{NOT_STATED}"
         evidence.append(evidence_from(document, item.source_page or 1, "Course list", text))
         mark = f"[{len(evidence)}]"
         if stated:
@@ -317,24 +486,31 @@ async def _course_details(
         name = f"{item.course_name} ({item.course_code})"
         of = "" if item.department_code == user.department_code else f" of {programme}"
         if about == "prerequisites":
-            said.append(
-                f"{name} needs: {stated} [{len(evidence)}]."
-                if stated
-                else f"The curriculum states no prerequisites for {name} {mark}."
-            )
+            if none_needed:
+                said.append(f"{name} has no prerequisites [{len(evidence)}].")
+            elif stated:
+                said.append(f"{name} needs: {stated.rstrip('.')} [{len(evidence)}].")
+            else:
+                said.append(f"The curriculum doesn't state any prerequisites for {name} {mark}.")
         elif about is None and item.credits is not None:
             hours = f" (L-T-P {_hours(item)})" if _hours(item) else ""
+            if item.practical_hours:
+                hours = f" (L-T-P {_hours(item)}, so {item.practical_hours} practical hours a week)"
             when = f" and is in semester {item.semester}" if item.semester else ""
+            if not when and item.elective_group_id:
+                when = f" and is listed under {item.elective_group_id}"
             amount = f"**{_credits(item)} credit{'' if item.credits == 1 else 's'}**"
             said.append(f"{name} has {amount}{hours}{when}, in the {item.regulation_year} regulation{of} {mark}.")
-        units = await db.scalars(
-            select(CurriculumChunk)
-            .where(CurriculumChunk.course_id == item.id, CurriculumChunk.chunk_type == "syllabus_unit")
-            .order_by(CurriculumChunk.metadata_json["unit_number"].as_integer())
-        )
+            if item.other_load and item.other_load_page:
+                text = f"{about_course}\nPage {item.other_load_page} prints L-T-P-C {item.other_load}"
+                evidence.append(evidence_from(document, item.other_load_page, f"{item.course_code} heading", text))
+                said[-1] += (
+                    f" But the same document prints L-T-P-C {item.other_load} on page {item.other_load_page} "
+                    f"[{len(evidence)}], so confirm it with your department."
+                )
         by_page: dict[int, list[str]] = {}
-        for unit in units:
-            by_page.setdefault(unit.page_number, []).append(unit.content)
+        for chunk in await course_passages(db, item.id):
+            by_page.setdefault(chunk.page_number, []).append(chunk.content)
         evidence += [
             evidence_from(document, page, f"{item.course_code} syllabus", "\n".join(contents))
             for page, contents in by_page.items()

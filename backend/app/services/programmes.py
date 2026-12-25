@@ -2,6 +2,7 @@
 
 import re
 from difflib import SequenceMatcher
+from itertools import pairwise
 
 # Common names for the codes on the timetables and curricula.
 ALIASES = {
@@ -113,7 +114,10 @@ def course_score(wanted: str, code: str | None, name: str) -> float:
     if re.fullmatch(r"[a-z&]{2,6}", plain) and plain.replace("&", "") in initials(name):
         return 0.95
     asked, words = _words(plain) - {"lab", "laboratory"}, _words(title)
-    if asked and asked <= words:
+    written = title.split()
+    # "microcontroller" is in Microcontrollers & Interfacing, and "blockchain" in Block Chain.
+    forms = words | {word.removesuffix("s") for word in words} | {f"{a}{b}" for a, b in pairwise(written)}
+    if asked and all(word in forms or word.removesuffix("s") in forms for word in asked):
         return 0.7 + 0.25 * len(asked) / len(words)
     ratio = SequenceMatcher(None, plain, title).ratio()
     return ratio if ratio >= 0.85 else 0

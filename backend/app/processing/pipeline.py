@@ -10,7 +10,8 @@ from app.processing.campus.exams import parse_exam_schedule
 from app.processing.campus.timetable import Week, advisors, describe_timetable, parse_week
 from app.processing.common.pdf_reader import ExtractionError, extract_document
 from app.processing.curriculum.chunker import chunk_pages
-from app.processing.curriculum.parser import OTHER_BRANCHES, parse_curriculum
+from app.processing.curriculum.parser import OTHER_BRANCHES, ParsedCurriculum, parse_curriculum
+from app.processing.curriculum.syllabus import NO_PREREQUISITES, CourseText, prerequisites, read_syllabus
 
 # The embedding model reads about 2,000 characters; a little less leaves room for the title.
 PASSAGE_CHARACTERS = 1700
@@ -65,50 +66,100 @@ def _anomaly(course: dict[str, Any]) -> bool:
     return credits not in {lecture + tutorial + practical // 2, lecture + tutorial + (practical + 1) // 2}
 
 
-def _words(text: str) -> str:
-    return re.sub(r"\W+", " ", text).lower().strip()
+# The parts of a course description that are kept as passages. CO-PO tables hold only numbers.
+PARTS = {
+    "unit": "Unit",
+    "syllabus": "Syllabus",
+    "intro": "About the course",
+    "objectives": "Course objectives",
+    "outcomes": "Course outcomes",
+    "skills": "Skills",
+    "prerequisites": "Prerequisites",
+    "textbooks": "Textbooks",
+    "references": "Reference books",
+    "books": "Textbooks and references",
+    "evaluation": "Evaluation pattern",
+}
 
 
-def _repeats(passage: str, units_text: str) -> bool:
-    """Whether a page passage says little beyond the units, which are kept with their course's name."""
-    lines = [_words(line) for line in passage.splitlines()]
-    repeated = sum(len(line) for line in lines if len(line) >= 8 and line in units_text)
-    return repeated >= 0.8 * sum(map(len, lines))
+def _course_passages(text: CourseText, programme: str) -> list[dict]:
+    """Every passage names its course and the page it stands on."""
+    chunks = []
+    for section in text.sections:
+        if section.part not in PARTS or not (section.lines or section.title):
+            continue
+        heading = PARTS[section.part]
+        if section.unit is not None:
+            heading = f"Unit {section.unit}" + (f": {section.title}" if section.title else "")
+        pages: dict[int, list[str]] = {}
+        for page, line in section.lines:
+            pages.setdefault(page, []).append(line)
+        for page, lines in (pages or {text.page: []}).items():
+            for start, body in enumerate(_split("\n".join(lines))):
+                chunks.append(
+                    {
+                        "content": f"{text.code} {text.name} ({programme})\n{heading[:500]}\n{body}".strip(),
+                        "chunk_type": "syllabus_unit" if section.part in ("unit", "syllabus") else "general",
+                        "page_number": page,
+                        "section": f"{text.code} {text.name}, {heading}"[:255],
+                        "metadata": {
+                            "course_code": text.code,
+                            "part": section.part,
+                            "order": len(chunks),
+                            "continues": start > 0,
+                            **({"unit_number": section.unit} if section.unit is not None else {}),
+                        },
+                    }
+                )
+    return chunks
 
 
-def _curriculum(rows: list[str], tables: list[Any], programme: str) -> tuple[list[dict], list[dict], int]:
+def _split(body: str) -> list[str]:
+    parts = [""]
+    for line in body.splitlines():
+        if parts[-1] and len(parts[-1]) + len(line) > PASSAGE_CHARACTERS:
+            parts.append("")
+        parts[-1] = f"{parts[-1]}\n{line}".strip()
+    return parts
+
+
+def _semesters(parsed: ParsedCurriculum) -> dict[int, dict[str, Any]]:
+    """Keeps a printed total only when the rows that were read add up to it, so a misread total is never stated."""
+    kept = {}
+    for number, about in parsed.semesters.items():
+        listed = [course for course in parsed.courses.values() if course["semester"] == number]
+        credits = sum(course["credits"] or 0 for course in listed) + sum(row["credits"] for row in about["others"])
+        optional = sum(course["credits"] or 0 for course in listed if "LIV" in course["course_code"])
+        printed = int(about["total"].split("+")[0]) if about["total"] else None
+        kept[number] = {**about, "total": printed if printed in (credits, credits - optional) else None}
+    return kept
+
+
+def _curriculum(rows: list[str], tables: list[Any], programme: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
     parsed = parse_curriculum(rows, tables)
+    syllabus = read_syllabus(rows, {code: course["course_name"] for code, course in parsed.courses.items()})
     courses, chunks, groups = [], [], defaultdict(list)
-    for course in parsed.courses.values():
-        units = course.pop("units")
+    for code, course in parsed.courses.items():
+        text = syllabus.courses.get(code)
+        course |= prerequisites(text) if text else NO_PREREQUISITES
         group = course["elective_group_id"]
         # Electives offered to other branches are open electives for the students who take them.
         course["course_type"] = course["course_type"] or ("NPE" if group == OTHER_BRANCHES else "core")
         course["ltpc_anomaly"] = _anomaly(course)
         courses.append(course)
-        code, name = course["course_code"], course["course_name"]
         chunks.append(
             {
                 "content": describe_course(course, programme),
                 "chunk_type": "course_summary",
                 "page_number": course["source_page"],
-                "section": f"{code} {name}",
+                "section": f"{code} {course['course_name']}",
                 "metadata": {"course_code": code},
             }
         )
         if group:
             groups[group].append(course)
-        for unit in units:
-            heading = f"Unit {unit['unit_number']}" + (f": {unit['title']}" if unit["title"] else "")
-            chunks.append(
-                {
-                    "content": f"{code} {name} ({programme})\n{heading}\n{unit['content']}".strip(),
-                    "chunk_type": "syllabus_unit",
-                    "page_number": unit["source_page"],
-                    "section": f"{code} {name}, {heading}"[:255],
-                    "metadata": {"course_code": code, "unit_number": unit["unit_number"]},
-                }
-            )
+    for text in syllabus.courses.values():
+        chunks += _course_passages(text, programme)
     for group, members in groups.items():
         listed = "; ".join(f"{course['course_code']} {course['course_name']}" for course in members)
         chunks.append(
@@ -120,10 +171,7 @@ def _curriculum(rows: list[str], tables: list[Any], programme: str) -> tuple[lis
                 "metadata": {},
             }
         )
-    units_text = _words(" ".join(chunk["content"] for chunk in chunks if chunk["chunk_type"] == "syllabus_unit"))
-    for chunk in chunk_pages(rows, PASSAGE_CHARACTERS):
-        if _repeats(chunk["content"], units_text):
-            continue
+    for chunk in chunk_pages(syllabus.rest, PASSAGE_CHARACTERS):
         chunks.append(
             {
                 "content": f"{programme}\n{chunk['content']}",
@@ -133,7 +181,13 @@ def _curriculum(rows: list[str], tables: list[Any], programme: str) -> tuple[lis
                 "metadata": {},
             }
         )
-    return courses, chunks, parsed.skipped_rows
+    report = {
+        "courses": len(courses),
+        "described": len(syllabus.courses),
+        "skipped_rows": parsed.skipped_rows,
+        "semesters": _semesters(parsed),
+    }
+    return courses, chunks, report
 
 
 def _classes(entries: list[dict], metadata: dict[str, Any]) -> list[dict]:
@@ -165,9 +219,8 @@ def parse_file(
     }
     if curriculum:
         programme = f"{title}, {metadata['regulation_year']} regulation"
-        courses, chunks, skipped = _curriculum(document.rows, document.tables, programme)
-        report |= {"courses": len(courses), "skipped_rows": skipped}
-        return Parsed(len(document.pages), chunks, courses=courses, report=report)
+        courses, chunks, counts = _curriculum(document.rows, document.tables, programme)
+        return Parsed(len(document.pages), chunks, courses=courses, report=report | counts)
 
     week = parse_week(document.layout_tables, document.layout_table_pages) if timetable else Week()
     entries = week.entries

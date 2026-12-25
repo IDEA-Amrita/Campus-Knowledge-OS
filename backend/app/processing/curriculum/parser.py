@@ -1,4 +1,4 @@
-"""Deterministic course-row and syllabus extraction from page text and tables.
+"""Deterministic course-row extraction from page text and tables.
 
 A row is kept only when its code, name, L-T-P and credits all read cleanly.
 Anything else is counted as skipped so an administrator can see the gap;
@@ -41,23 +41,38 @@ _BASKET = re.compile(r"^\s*(electives\s+in\s+[A-Z].{2,60}|electives\s+general|ge
 # Lists that are neither a semester nor an elective section, and the start of the syllabus part.
 _OTHER_LIST = re.compile(r"^\s*(?:list\s+of\s+courses\b.*|syllabus\s+20\d{2}.*|(?P<bare>syllabus))\s*$", re.I)
 OTHER_BRANCHES = "Electives for Other Branches"
+_UNIT = re.compile(r"^\s*unit\s*[-:]?\s*(?:\d{1,2}|[IVX]+)\b", re.I)
 # "Professional Elective II* 3 0 0 3" is one slot inside a semester, not a section heading.
 _ELECTIVE_SLOT = re.compile(r"\belectives?\s*[-\u2013]?\s*(?:[IVX]+|\d)\b|\d\s*$", re.I)
-_UNIT = re.compile(r"^\s*unit\s*[-:]?\s*(\d{1,2}|[IVX]+)\b\s*[-:.]?\s*(.*)$", re.I)
-_PREREQUISITE = re.compile(r"^\s*pre[- ]?requisites?(?:\(s\))?\s*[:\-]\s*(.+)$", re.I)
-_PAGE_NUMBER = re.compile(r"^\s*(?:page\s+)?\d+(?:\s*(?:of|/)\s*\d+)?\s*$", re.I)
-_SECTION_END = re.compile(r"^\s*(text\s*books?|references?|course\s+outcomes?|evaluation|semester)\b", re.I)
 
 
 @dataclass
 class ParsedCurriculum:
     courses: dict[str, dict] = field(default_factory=dict)
     skipped_rows: int = 0
+    # Per semester: the total as printed, and the rows that have no course code, such as elective slots.
+    semesters: dict[int, dict] = field(default_factory=dict)
 
 
 def _number(value: str) -> int | None:
     value = value.strip().upper()
     return int(value) if value.isdigit() else _ROMAN.get(value)
+
+
+_PRINTED_TOTAL = re.compile(r"^\s*(?:total\b|credits?\s+total\b).*?(?<![\d.])(\d{1,2}(?:\s*\+\s*\[\d{1,2}\])?)\s*$", re.I)
+_UNCODED = re.compile(
+    r"^\s*(?:\d{1,2}\.\s+)?(?:(?:[A-Z]{2,5}(?:/[A-Z]{2,5})?|E)\.?\s+)?(?P<name>[A-Z].*?[A-Za-z*IVX\d)])\s+"
+    r"(?:(?P<l>\d)[\s-]+(?P<t>\d)[\s-]+(?P<p>\d{1,2})[\s-]+)?(?P<c>\d{1,2})(?:\s+\d{2}\s*:\s*\d{2})?\s*$")
+_SLOT_NAME = re.compile(r"\b(?:electives?|amrita\s+values?|soft\s*core|language|micro\s+credential|SC-\d)\b", re.I)
+
+
+def _uncoded_row(line: str) -> dict | None:
+    """A row for a choice the student makes, such as "Professional Elective I 3 0 0 3"."""
+    found = _UNCODED.match(_tidy(line))
+    if not found or _CODE.search(line) or not _SLOT_NAME.search(found["name"]) or int(found["c"]) > 6:
+        return None
+    hours = "-".join((found["l"], found["t"], found["p"])) if found["l"] else None
+    return {"name": " ".join(found["name"].split()).strip(" *")[:120], "hours": hours, "credits": int(found["c"])}
 
 
 def _course_type(line_category: str | None, elective_section: str | None) -> str | None:
@@ -84,6 +99,8 @@ def _side_by_side(line: str) -> list[str]:
 def _tidy(line: str) -> str:
     """Write every style of L-T-P and credits (3 \u2013 0 \u2013 2 4, 3-0-2-4, 302 4) as separate numbers."""
     line = re.sub(rf"^(.{{0,12}}?\b{CODE})\s?[*@#$]+", r"\1", line)
+    # "19CSE495/ Project - Phase 1 / Seminar", whose second code is on the next line.
+    line = re.sub(rf"({CODE})\s?/\s*(?=Project\b)", r"\1 ", line)
     if (first := _CREDITS_FIRST.search(line)) and _adds_up(*map(int, (first[2], first[3], first[4], first[1]))):
         return _CREDITS_FIRST.sub(r" \2 \3 \4 \1", line)
     line = _DASHED_LOAD.sub(r" \1 \2 \3 \4", line)
@@ -97,7 +114,7 @@ def _tidy(line: str) -> str:
 def _course_row(line: str, credits_only: bool = False) -> re.Match | None:
     """A row needs L-T-P and credits. Pass/fail courses, dissertations and tables without L-T-P columns may leave L-T-P out."""
     match = _LINE.match(_tidy(line))
-    if match and _FOREIGN.search(match["name"]):
+    if match and (_FOREIGN.search(match["name"]) or not re.search(r"[A-Za-z]{2}", match["name"])):
         return None
     if match and match["l"] is None and match["c"].isdigit() and not (
             int(match["c"]) <= 20 and (credits_only or _DISSERTATION.search(match["name"]))):
@@ -113,7 +130,7 @@ def _load(match: re.Match) -> dict:
 
 def _complete(course: dict, match: re.Match, name: str) -> None:
     """Replace a name cut by a line wrap when a later row for the same load holds all of it."""
-    name = " ".join(name.split())[:255]
+    name = " ".join(name.split()).rstrip(" *")[:255]
     load = _load(match)
     if course["lecture_hours"] is None and load["lecture_hours"] is not None and load["credits"] == course["credits"]:
         course.update(load)
@@ -121,14 +138,24 @@ def _complete(course: dict, match: re.Match, name: str) -> None:
         course["course_name"] = name
 
 
+def _compare(course: dict, match: re.Match, page: int) -> None:
+    """Notes hours and credits printed differently in a second place, which no reader should have to discover."""
+    load, one, other = _load(match), course["course_name"].lower(), match["name"].lower()
+    if None in load.values() or None in (course["lecture_hours"], course["credits"]) or load["credits"] > 20:
+        return
+    alike = set(re.findall(r"[a-z]{4,}", one)) & set(re.findall(r"[a-z]{4,}", other)) or one == other
+    if alike and any(course[key] != value for key, value in load.items()) and not course["other_load"]:
+        course["other_load"] = "-".join(str(value) for value in load.values())
+        course["other_load_page"] = page
+
+
 def _record(match: re.Match, name: str, page: int, semester: int | None, elective: str | None,
             basket: str | None = None) -> dict:
-    return {"course_code": match["code"], "course_name": " ".join(name.split())[:255],
+    return {"course_code": match["code"], "course_name": " ".join(name.split()).rstrip(" *")[:255],
             **_load(match),
             "semester": None if elective else semester, "course_type": _course_type(match["category"], elective),
-            "elective_group_id": basket or elective, "prerequisites_raw": None, "prerequisites": [],
-            "prerequisites_page": None,
-            "source_page": page, "units": []}
+            "elective_group_id": basket or elective, "source_page": page,
+            "other_load": None, "other_load_page": None}
 
 
 def _running_lines(pages: list[str]) -> set[str]:
@@ -172,7 +199,6 @@ def parse_curriculum(pages: list[str], tables: list[list[list[str | None]]] | No
     elective: str | None = None
     basket: str | None = None
     current: dict | None = None
-    unit: dict | None = None
     credits_only = False
     pair: tuple[int | None, int | None] | None = None
     # Where a code first stands in a semester's list, for layouts whose names and hours are on other lines.
@@ -196,43 +222,49 @@ def parse_curriculum(pages: list[str], tables: list[list[list[str | None]]] | No
                 placed.setdefault(code[0], pair[side])
             if found := _TWO_SEMESTERS.match(line):
                 pair = _number(found[1]), _number(found[2])
-                semester = elective = basket = current = unit = None
+                semester = elective = basket = current = None
                 continue
             if found := _YEAR_AND_SEMESTER.match(line):
                 # Semesters are counted within the year (1st, 2nd) or through the programme (3rd to 8th).
                 number = int(found[2])
                 semester = number if number > 2 else ((_number(found[1]) or 1) - 1) * 2 + number
-                elective = basket = current = unit = None
+                elective = basket = current = None
                 continue
             heading = _SEMESTER.match(line)
             if heading:
                 pair = None
-                semester, elective, basket, current, unit = _number(heading[1] or heading[2]), None, None, None, None
+                semester, elective, basket, current = _number(heading[1] or heading[2]), None, None, None
                 continue
             if semester and _ANY_SEMESTER.match(line) and not _CODE.search(line):
-                semester = elective = basket = current = unit = None
+                semester = elective = basket = current = None
                 continue
             if _HEADINGS.search(line) and not _CODE.search(line):
                 credits_only = bool(_CREDITS_ONLY.search(line)) and not _HOURS_HEADING.search(line)
+            if semester and not elective:
+                about = result.semesters.setdefault(semester, {"page": page_number, "total": None, "others": []})
+                if about["total"] is None and (printed := _PRINTED_TOTAL.match(line)):
+                    about["total"] = "".join(printed[1].split())
+                elif about["total"] is None and (row := _uncoded_row(line)):
+                    about["others"].append({**row, "page": page_number})
             if semester and (total := _TOTAL.match(line)) and ("credit" in line.lower() or int(total[1]) <= _LARGEST_SEMESTER):
-                semester = current = unit = None
+                semester = current = None
                 continue
             if _BARE_ELECTIVES.match(line):
-                semester, elective, basket, current, unit = None, "Professional Electives", None, None, None
+                semester, elective, basket, current = None, "Professional Electives", None, None
                 continue
             if (found := _ELECTIVES.search(line)) and len(line.strip()) <= 60 and not _CODE.search(line) \
                     and not _ELECTIVE_SLOT.search(line):
                 elective = "Professional Electives" if found[1].lower().startswith("pro") else "Open Electives"
                 if re.search(r"\bother\s+branches\b", line, re.I):
                     elective = OTHER_BRANCHES
-                basket = current = unit = None
+                basket = current = None
                 continue
             if elective == "Professional Electives" and (found := _BASKET.match(line)):
-                basket, current, unit = " ".join(found[1].split()), None, None
+                basket, current = " ".join(found[1].split()), None
                 continue
             # A bare "Syllabus" inside a course only introduces its units.
             if (found := _OTHER_LIST.match(line)) and not (found["bare"] and current):
-                semester = elective = basket = current = unit = None
+                semester = elective = basket = current = None
                 continue
             if row_start := re.match(rf"^\s*(?:\d{{1,2}}\.?\s+)?(?:[A-Z]{{1,5}}\s+){{0,2}}({CODE})\b", line):
                 page_codes.add(row_start[1])
@@ -243,35 +275,15 @@ def parse_curriculum(pages: list[str], tables: list[list[list[str | None]]] | No
                 name = table[code]["name"] if code in table else match["name"]
                 current = result.courses.setdefault(code, _record(match, name, page_number, placed.get(code, semester), elective, basket))
                 _complete(current, match, name)
-                unit = None
+                _compare(current, match, page_number)
                 continue
             code_start = re.match(rf"^\s*({CODE})\s*$", line)
             if code_start and code_start[1] in result.courses:
-                current, unit = result.courses[code_start[1]], None
+                current = result.courses[code_start[1]]
                 continue
-            if current is None:
-                continue
-            if prerequisite := _PREREQUISITE.match(line):
-                raw = prerequisite[1].strip()
-                if raw.lower().rstrip(".") not in {"nil", "none", "-"}:
-                    current["prerequisites_raw"] = raw[:2000]
-                    current["prerequisites_page"] = page_number
-                    current["prerequisites"] = list(dict.fromkeys(_CODE.findall(raw)))
-                unit = None
-            elif (heading := _UNIT.match(line)) and (number := _number(heading[1])):
-                unit = {"unit_number": number, "title": heading[2].strip()[:500] or None,
-                        "content": "", "source_page": page_number}
-                if number not in {item["unit_number"] for item in current["units"]}:
-                    current["units"].append(unit)
-            elif _SECTION_END.match(line):
-                unit = None
-            elif unit is not None and line.strip() and not _PAGE_NUMBER.match(line):
-                unit["content"] = f"{unit['content']} {line.strip()}".strip()
         for code, match in table.items():
             page_codes.add(code)
             _complete(result.courses.setdefault(code, _record(match, match["name"], page_number, placed.get(code), elective, basket)),
                       match, match["name"])
         result.skipped_rows += len(page_codes - set(result.courses))
-    for course in result.courses.values():
-        course["units"] = [item for item in course["units"] if item["content"] or item["title"]]
     return result

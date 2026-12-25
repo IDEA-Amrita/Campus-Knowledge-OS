@@ -53,6 +53,9 @@ class CurriculumCourse(Identified, Base):
     prerequisites_page: Mapped[int | None]
     ltpc_anomaly: Mapped[bool] = mapped_column(server_default=false())
     source_page: Mapped[int | None]
+    # L-T-P-C as printed in a second place, when the document contradicts itself.
+    other_load: Mapped[str | None] = mapped_column(String(20))
+    other_load_page: Mapped[int | None]
 
 
 class CurriculumPrerequisite(Identified, Base):

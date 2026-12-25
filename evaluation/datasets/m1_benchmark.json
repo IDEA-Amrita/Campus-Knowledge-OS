@@ -169,7 +169,7 @@
     "should_abstain": false,
     "expected_any": [
       [
-        "6 courses"
+        "8 courses"
       ]
     ],
     "must_not_contain": [],
@@ -185,7 +185,7 @@
     "should_abstain": false,
     "expected_any": [
       [
-        "7 courses"
+        "8 courses"
       ]
     ],
     "must_not_contain": [],

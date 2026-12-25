@@ -25,9 +25,11 @@ class Lookup(BaseModel):
     weekdays: list[Weekday] = Field(default_factory=list)
     labs_only: bool = False
     exam_type: Literal["midterm", "end_semester", "missed_midterm"] | None = None
-    about: Literal["prerequisites", "syllabus", "faculty", "contact"] | None = Field(
-        default=None, description="What is asked about a course; faculty and contact go with the timetable tool"
-    )
+    about: (
+        Literal["prerequisites", "syllabus", "textbooks", "objectives", "outcomes", "evaluation", "faculty", "contact"]
+        | None
+    ) = Field(default=None, description="What is asked about a course; faculty and contact go with the timetable tool")
+    unit: int | None = Field(default=None, description="Unit number of a syllabus, when one is named")
     free: bool = Field(default=False, description="Asks when there is no class")
     all_sections: bool = Field(default=False, description="Asks which sections, instead of about one section")
     slot: int | None = Field(default=None, description="Slot number, when one is named")

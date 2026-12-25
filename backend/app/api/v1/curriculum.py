@@ -6,7 +6,7 @@ from sqlalchemy import Select, func, or_, select
 from app.api.deps import DB, User
 from app.api.v1.chat import chat
 from app.core.exceptions import AppError
-from app.models import CurriculumChunk, CurriculumCourse, CurriculumPrerequisite, Document
+from app.models import CurriculumCourse, CurriculumPrerequisite, Document
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.curriculum import (
@@ -20,7 +20,7 @@ from app.schemas.curriculum import (
     ProgrammeList,
     Unit,
 )
-from app.services.lookup_service import programme_titles
+from app.services.lookup_service import course_passages, programme_titles
 from app.services.rbac import reader_scope
 
 router = APIRouter(prefix="/curriculum", tags=["curriculum"])
@@ -124,20 +124,26 @@ async def course_detail(
         .outerjoin(course, course.id == CurriculumPrerequisite.prerequisite_id)
         .where(CurriculumPrerequisite.course_id == found.id)
     )
-    units = await db.scalars(
-        select(CurriculumChunk)
-        .where(CurriculumChunk.course_id == found.id, CurriculumChunk.chunk_type == "syllabus_unit")
-        .order_by(CurriculumChunk.metadata_json["unit_number"].as_integer())
-    )
-    # The first line repeats the course; the second is the unit's heading.
-    parts = [(unit.page_number, [*unit.content.split("\n", 2), "", ""]) for unit in units]
+    units: list[Unit] = []
+    sections: list[Unit] = []
+    for chunk in await course_passages(db, found.id):
+        # The first line repeats the course; the second is the heading.
+        _, title, content = [*chunk.content.split("\n", 2), "", ""][:3]
+        parts = units if chunk.chunk_type == "syllabus_unit" else sections
+        if chunk.metadata_json["part"] == "prerequisites":
+            continue
+        if parts and parts[-1].title == title:  # It goes on over the next page.
+            parts[-1].content = f"{parts[-1].content}\n{content}".strip()
+        else:
+            parts.append(Unit(title=title, content=content, page=chunk.page_number))
     return CourseDetail(
         **_item(found).model_dump(),
         document_name=document.title or document.filename,
         source_url=document.source_url,
         prerequisites_raw=found.prerequisites_raw,
         prerequisites=[Prerequisite(code=item, name=name) for item, name in links],
-        units=[Unit(title=lines[1], content=lines[2], page=page) for page, lines in parts],
+        units=units,
+        sections=sections,
         request_id=request.state.request_id,
     )
 

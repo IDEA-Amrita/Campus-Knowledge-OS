@@ -20,6 +20,8 @@ class CourseItem(BaseModel):
     department_code: str
     elective_group_id: str | None
     ltpc_anomaly: bool
+    other_load: str | None
+    other_load_page: int | None
     source_page: int | None
 
 
@@ -45,6 +47,8 @@ class CourseDetail(CourseItem, Envelope):
     prerequisites_raw: str | None
     prerequisites: list[Prerequisite]
     units: list[Unit]
+    # Objectives, outcomes, books and evaluation pattern, in printed order.
+    sections: list[Unit]
 
 
 class ElectiveGroup(BaseModel):

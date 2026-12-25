@@ -315,25 +315,6 @@ class CurriculumParserTests(unittest.TestCase):
         self.assertEqual(parsed.courses["19CSE301"]["course_name"], "Object Oriented Software Engineering")
         self.assertEqual(parsed.courses["19CSE301"]["semester"], 5)
 
-    def test_syllabus_units_and_prerequisites(self):
-        parsed = parse_curriculum([
-            "SEMESTER III\n19CSE201 Advanced Programming 2 0 3 3",
-            "19CSE201 Advanced Programming 2-0-3-3\nPre-Requisite(s): 19CSE100 Problem Solving\nUnit 1 Foundations\n"
-            "Pointers and structures.\nUnit II\nLinked lists.\nText Books\nA Book"])
-        course = parsed.courses["19CSE201"]
-        self.assertEqual(course["semester"], 3)
-        self.assertEqual(course["prerequisites"], ["19CSE100"])
-        self.assertEqual((course["source_page"], course["prerequisites_page"]), (1, 2))
-        self.assertEqual([(u["unit_number"], u["title"], u["content"], u["source_page"]) for u in course["units"]],
-                         [(1, "Foundations", "Pointers and structures.", 2), (2, None, "Linked lists.", 2)])
-
-    def test_running_headers_and_page_numbers_stay_out_of_the_syllabus(self):
-        parsed = parse_curriculum([
-            f"University Curriculum 2019\n{body}\nPage {number} of 3" for number, body in enumerate((
-                "SEMESTER III\n19CSE201 Advanced Programming 2 0 3 3",
-                "19CSE201 Advanced Programming 2-0-3-3\nUnit 1 Basics\nPointers.", "More on pointers."), 1)])
-        self.assertEqual(parsed.courses["19CSE201"]["units"][0]["content"], "Pointers. More on pointers.")
-
     def test_real_layouts_from_the_2023_curriculum(self):
         # Row shapes copied from the published CSE 2023 curriculum.
         parsed = parse_curriculum([

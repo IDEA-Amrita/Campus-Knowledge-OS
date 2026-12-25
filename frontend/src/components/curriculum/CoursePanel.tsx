@@ -1,11 +1,11 @@
 "use client";
 
 import { ChevronDown, FileText, LoaderCircle, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Source } from "@/components/chat/PagePreview";
 import { hours } from "@/components/curriculum/CourseTable";
 import { api } from "@/lib/api";
-import type { CourseDetail, CourseItem } from "@/types/api";
+import type { CourseDetail, CourseItem, CoursePart } from "@/types/api";
 
 const types: Partial<Record<CourseItem["course_type"], string>> = {
   PE: "Professional elective",
@@ -14,6 +14,31 @@ const types: Partial<Record<CourseItem["course_type"], string>> = {
   mandatory: "Mandatory course",
   project: "Project",
 };
+
+interface PartsProps {
+  parts: CoursePart[];
+  openFirst?: boolean;
+  pageLink: (page: number) => ReactNode;
+}
+
+function Parts({ parts, openFirst = false, pageLink }: PartsProps) {
+  return (
+    <div className="mt-1.5">
+      {parts.map((part, index) => (
+        <details key={`${part.title}-${index}`} open={openFirst && index === 0} className="group border-b border-line py-2.5">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[15px] font-medium [&::-webkit-details-marker]:hidden">
+            {part.title}
+            <ChevronDown size={16} className="shrink-0 transition-transform duration-200 group-open:rotate-180" />
+          </summary>
+          <p className={`rise mt-2 text-[15px] leading-relaxed ${openFirst ? "" : "whitespace-pre-line"}`}>
+            {part.content}
+          </p>
+          <p className="mt-2">{pageLink(part.page)}</p>
+        </details>
+      ))}
+    </div>
+  );
+}
 
 interface Props {
   course: CourseItem;
@@ -80,6 +105,12 @@ export function CoursePanel({ course, onClose, onOpenPage }: Props) {
           </div>
         ))}
       </dl>
+      {course.other_load && (
+        <p className="mt-3 text-sm text-warn">
+          Page {course.other_load_page} of the same document prints L-T-P-C {course.other_load}. Confirm it with your
+          department.
+        </p>
+      )}
       {course.ltpc_anomaly && (
         <p className="mt-3 text-sm text-warn">
           The printed hours and credits don&apos;t add up. Check the original page.
@@ -95,35 +126,22 @@ export function CoursePanel({ course, onClose, onOpenPage }: Props) {
         <div className="rise">
           {course.source_page && <p className="mt-3">{pageLink(course.source_page)}</p>}
           <h3 className="mt-6 text-sm font-semibold">Prerequisites</h3>
-          {detail.prerequisites.length ? (
-            <ul className="mt-1.5 space-y-1 text-[15px]">
-              {detail.prerequisites.map((item) => (
-                <li key={item.code}>
-                  {item.code} {item.name}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-1.5 text-[15px] text-soft">
-              {detail.prerequisites_raw ?? "None are stated in this curriculum."}
-            </p>
-          )}
+          <p className="mt-1.5 text-[15px] text-soft">
+            {detail.prerequisites_raw === "Nil"
+              ? "None are needed."
+              : (detail.prerequisites_raw ?? "None are stated in this curriculum.")}
+          </p>
           <h3 className="mt-6 text-sm font-semibold">Syllabus</h3>
           {detail.units.length === 0 && (
             <p className="mt-1.5 text-[15px] text-soft">The units of this course could not be read separately.</p>
           )}
-          <div className="mt-1.5">
-            {detail.units.map((unit, index) => (
-              <details key={unit.title} open={index === 0} className="group border-b border-line py-2.5">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[15px] font-medium [&::-webkit-details-marker]:hidden">
-                  {unit.title}
-                  <ChevronDown size={16} className="shrink-0 transition-transform duration-200 group-open:rotate-180" />
-                </summary>
-                <p className="rise mt-2 text-[15px] leading-relaxed">{unit.content}</p>
-                <p className="mt-2">{pageLink(unit.page)}</p>
-              </details>
-            ))}
-          </div>
+          <Parts parts={detail.units} openFirst pageLink={pageLink} />
+          {detail.sections.length > 0 && (
+            <>
+              <h3 className="mt-6 text-sm font-semibold">More about this course</h3>
+              <Parts parts={detail.sections} pageLink={pageLink} />
+            </>
+          )}
         </div>
       )}
     </aside>
