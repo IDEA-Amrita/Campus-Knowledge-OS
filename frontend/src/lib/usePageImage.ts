@@ -7,28 +7,28 @@ interface Loaded {
   error?: string;
 }
 
-/** One original page as a picture. The address needs a sign-in, so it can't be used in an img tag directly. */
-export function usePageImage(documentId: string, page: number) {
-  const key = `${documentId}/${page}`;
+/** One original page, or a region of it ("x0,y0,x1,y1"), as a picture. The address needs a sign-in, so it can't be used in an img tag directly. */
+export function usePageImage(documentId: string, page: number, region?: string) {
+  const path = `/documents/${documentId}/page/${page}${region ? `?scale=3&bbox=${region}` : ""}`;
   const [loaded, setLoaded] = useState<Loaded | null>(null);
 
   useEffect(() => {
     const loading = new AbortController();
     let url: string | null = null;
-    request(`/documents/${documentId}/page/${page}`, { signal: loading.signal })
+    request(path, { signal: loading.signal })
       .then((response) => response.blob())
       .then((picture) => {
         if (loading.signal.aborted) return;
         url = URL.createObjectURL(picture);
-        setLoaded({ key, image: url });
+        setLoaded({ key: path, image: url });
       })
-      .catch((problem: Error) => !loading.signal.aborted && setLoaded({ key, error: problem.message }));
+      .catch((problem: Error) => !loading.signal.aborted && setLoaded({ key: path, error: problem.message }));
     return () => {
       loading.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [documentId, page, key]);
+  }, [path]);
 
   // The page before stays out of sight while the next one loads.
-  return loaded?.key === key ? { image: loaded.image, error: loaded.error } : {};
+  return loaded?.key === path ? { image: loaded.image, error: loaded.error } : {};
 }

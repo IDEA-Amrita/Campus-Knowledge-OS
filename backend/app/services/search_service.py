@@ -76,7 +76,35 @@ async def search(
     if max((similarity for _, _, similarity in found.values()), default=0) < min_similarity:
         return []
     best = sorted(scores, key=lambda key: scores[key], reverse=True)[:limit]
-    return [passage(*found[key]) for key in best]
+    passages = [passage(*found[key]) for key in best]
+    if "campus" in areas:
+        await _add_table_notes(db, passages)
+    return passages
+
+
+def _above_table(content: str) -> str:
+    """The words between the title and the first table row. Rows are written as "Route: Hopes | Start: ..."."""
+    lines = content.splitlines()[1:]
+    row = next((index for index, line in enumerate(lines) if " | " in line), None)
+    return "\n".join(lines[:row])[:400] if row else ""
+
+
+async def _add_table_notes(db: AsyncSession, passages: list[Evidence]) -> None:
+    """A long table is cut into several passages, but what is printed above it, such as "all buses start at 7.15",
+    holds for every row. The reader was already allowed to open these documents."""
+    cut = [item for item in passages if " | " in "".join(item.content.splitlines()[1:2])]
+    if not cut:
+        return
+    rows = await db.execute(
+        select(CampusChunk.document_id, CampusChunk.page_number, CampusChunk.content).where(
+            CampusChunk.document_id.in_({item.document_id for item in cut})
+        )
+    )
+    notes = {(document_id, page): above for document_id, page, content in rows if (above := _above_table(content))}
+    for item in cut:
+        if note := notes.get((item.document_id, item.page)):
+            title, _, body = item.content.partition("\n")
+            item.content = f"{title}\n{note}\n{body}"
 
 
 def passage(chunk: Any, document: Document, similarity: float | None = None) -> Evidence:

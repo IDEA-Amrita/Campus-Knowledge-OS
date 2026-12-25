@@ -14,9 +14,10 @@ from app.ai import embeddings
 from app.ai.llm import LLMProvider, LLMUnavailable
 from app.core.config import get_settings
 from app.core.storage import get_storage
-from app.models import AuditLog, ChatMessage, Document, ExamEntry, TimetableEntry
+from app.models import AuditLog, CampusChunk, ChatMessage, Document, ExamEntry, TimetableEntry
+from app.schemas.auth import CurrentUser
 from app.schemas.chat import Plan
-from app.services import chat_service, document_service
+from app.services import chat_service, document_service, search_service
 
 CSE, ECE, FACULTY = "student.cse@amrita.edu", "student.ece@amrita.edu", "faculty.cse@amrita.edu"
 CSE_ADMIN, ADMIN = "deptadmin.cse@amrita.edu", "admin@amrita.edu"
@@ -461,6 +462,53 @@ async def test_a_code_is_read_from_the_department_it_is_named_after(client, sign
     assert "Original text" in reply["answer"]
 
 
+async def test_a_course_of_another_programme_is_named(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+    other = "SEMESTER III\n23EEE201 Signals and Systems 3 1 0 4\n23EEE202 Electrical Machines 3 1 0 4\n23EEE203 Blockchain Technology 3 0 0 3"
+    await ready(client, admin, pdf([other]), title="B.Tech EEE", department_code="EEE")
+    llm.plan = None  # No language model is asked.
+    reply = await ask(client, await sign_in(CSE), "can i take electrical machines without circuits")
+    assert "no course called electrical machines in the CSE curriculum" in reply["answer"]
+    assert "Electrical Machines (23EEE202); B.Tech EEE" in reply["answer"]
+    assert "no prerequisites are stated" in reply["answer"] and len(reply["citations"]) == 1
+    own = "SEMESTER V\n23CSE335 Block Chain and its Applications 3 0 0 3\n23CSE336 Secure Networks 3 0 0 3"
+    await ready(client, admin, pdf([own]), title="B.Tech CSE new", regulation_year="2024")
+    reply = await ask(client, await sign_in(CSE), "can i take blockchain technology without cryptography")
+    assert "closest one there is" in reply["answer"] and "23CSE335" in reply["answer"]
+
+
+async def test_a_note_above_a_table_reaches_every_part_of_it(client, sign_in, db):
+    document_id = await ready(
+        client,
+        await sign_in(ADMIN),
+        pdf(["Buses"]),
+        doc_type="campus",
+        title="Buses",
+        department_code="",
+        regulation_year="",
+    )
+    await db.execute(delete(CampusChunk).where(CampusChunk.document_id == document_id))
+    vector = WordVectors()._vector("palakkad olavakkode")
+    for content in (
+        "Buses\nAll buses start @ 07.15AM.\nRoute: Hopes | Start: Hopes",
+        "Buses\nRoute: Palakkad | Start: Olavakkode",
+    ):
+        db.add(CampusChunk(document_id=document_id, content=content, page_number=1, embedding=vector))
+    await db.commit()
+    reader = CurrentUser(
+        id=uuid4(),
+        email="r@test",
+        full_name="R",
+        role="student",
+        department_code="CSE",
+        regulation_year="2023",
+        batch_year=2023,
+    )
+    found = await search_service.search(db, reader, "palakkad", ["campus"], limit=5, min_similarity=0.1)
+    assert all("07.15AM" in item.content for item in found) and len(found) == 2
+
+
 async def test_a_semester_beyond_the_last_is_said_plainly(client, sign_in, llm):
     await ready(client, await sign_in(ADMIN), pdf(SYLLABUS), title="B.Tech CSE")
     llm.plan = {"question": "q", "lookups": [{"tool": "courses", "programme": "CSE", "semester": 11}]}
@@ -617,6 +665,35 @@ async def test_part_of_a_name_prefers_the_semester_asked_about(client, sign_in, 
     assert "Project Phase One" in every["answer"] and "Management" not in every["answer"]
     reply = await ask(client, student, "how many credits is the project worth in my seventh term")
     assert reply["answer"].startswith("Project Phase Two (23CSE498) has **6 credits**")
+
+
+async def test_electives_of_a_field_and_of_a_semester(client, sign_in, llm):
+    page = (
+        "SEMESTER V\n23CSE301 Machine Learning 3 0 2 4\nPE Professional Elective I 3 0 0 3\nProfessional Electives\n"
+        "Electives in Computer Networks\n23CSE341 Wireless Sensor Networks 3 0 0 3\n23CSE344 Modern Cellular Systems 3 0 0 3\n"
+        "Electives in Computer Vision\n23CSE371 Digital Image Processing 3 0 0 3\n"
+        "Electives in Cyber Security\n23CSE331 Cryptography 3 0 0 3"
+    )
+    await ready(client, await sign_in(ADMIN), pdf([page]), title="B.Tech CSE")
+    student = await sign_in(CSE)
+    wanted = {"tool": "courses", "programme": "CSE", "course_type": "PE"}
+    fields = [{**wanted, "topic": "computer networking"}, {**wanted, "topic": "computer vision"}]
+    llm.plan = {"question": "q", "lookups": fields}
+    answer = (await ask(client, student, "which electives are related to comp networking and computer visin"))["answer"]
+    assert all(name in answer for name in ("Wireless Sensor", "Modern Cellular", "Digital Image"))
+    assert "Cryptography" not in answer
+    llm.plan = None
+    answer = (await ask(client, student, "electives related to networking and vision"))["answer"]
+    assert all(name in answer for name in ("Wireless Sensor", "Digital Image")) and "Cryptography" not in answer
+    # The model words it plainly but picks the general search.
+    llm.plan = {"question": "Which electives are related to networking?", "lookups": [{"tool": "search", "query": "x"}]}
+    answer = (await ask(client, student, "pls say the elctvs that r in netwrk stuff"))["answer"]
+    assert "Wireless Sensor" in answer and "Digital Image" not in answer
+    llm.plan = {"question": "q", "lookups": [{**wanted, "semester": 5}], "needs_reasoning": False}
+    answer = (await ask(client, student, "which electives are there in sem 5"))["answer"]
+    assert (
+        "Semester 5 has one elective slot: Professional Elective I (3 credits)" in answer and "Cryptography" in answer
+    )
 
 
 async def test_electives_are_listed_in_their_printed_groups(client, sign_in, llm):

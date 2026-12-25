@@ -23,7 +23,7 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", type=Path, nargs="?")
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--doc-type", choices=("curriculum", "campus", "notice"))
+    parser.add_argument("--doc-type", choices=("curriculum", "campus", "notice", "pyq"))
     parser.add_argument("--title")
     parser.add_argument("--department")
     parser.add_argument("--regulation")

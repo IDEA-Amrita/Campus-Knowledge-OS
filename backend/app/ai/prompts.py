@@ -15,14 +15,19 @@ the semester. If it asks something new (such as "daa lab which day?"), keep the 
   and before ("afternoon" is after 13:00, "morning" is before 13:00, "after 2pm" is after 14:00,
   "at 3" sets at to 15:00). For "which section",
   set all_sections and leave section null; students also say "sec", "session" or "class" when they mean a section. For
+  a teacher's own classes, hours or availability ("is ramraj free on friday?"), set teacher to the name and leave
+  programme, section and semester null, even when the conversation was about a class before. For
   who teaches a course, set about to faculty; for how to reach a teacher or class advisor, set about to contact.
 - exams: dates of midterm, end semester and missed midterm exams of B.Tech batches. A year of study or a batch year is
   the year of admission.
 - courses: credits, L-T-P, semester, prerequisites, syllabus units, textbooks, course outcomes, evaluation pattern and
-  electives from the curricula. Give course for one
-  course, or semester / course_type (PE professional elective, NPE open or free elective) for a list.
+  electives from the curricula. For electives of one field (networking), set course_type and topic.
+  Give course for one course, or semester / course_type (PE professional elective, NPE open or free elective) for a
+  list.
 - notices: only to list the current official notices and circulars, or the deadlines in them, when no subject is named
   ("any new circulars?", "what deadlines are coming up?").
+- papers: questions from previous years' exam papers. Give topic for what they are about, course for the course as the
+  student wrote it, and paper_year, unit or exam_type when named. Dates and rules of exams are not papers.
 - search: anything else in the documents, and what a notice says about something: registration and fee payment dates,
   elective changes, supplementary registration, working days, holidays, events. Use the area
   notices for these. Also hostel, buses, Wi-Fi, fees, forms, rules, regulations, exam procedures, calendars and lab

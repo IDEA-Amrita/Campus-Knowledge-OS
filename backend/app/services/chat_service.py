@@ -23,7 +23,17 @@ from app.core.redis import get_redis
 from app.models import ChatMessage, Conversation
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Answer, ChatResponse, Lookup, Plan
-from app.services import audit, lookup_service, notice_service, quick_plan, timetable_service
+from app.services import (
+    audit,
+    calendar_service,
+    directory_service,
+    lookup_service,
+    notice_service,
+    pyq_service,
+    quick_plan,
+    teacher_service,
+    timetable_service,
+)
 from app.services.lookup_service import Found
 from app.services.search_service import Area, Evidence, search
 
@@ -108,6 +118,8 @@ def _status(lookup: Lookup) -> str:
         return f"Reading the {named} timetable" if named else "Reading the timetable"
     if lookup.tool == "exams":
         return "Checking the exam schedules"
+    if lookup.tool == "papers":
+        return "Looking through question papers"
     if lookup.tool == "notices":
         return "Reading the notices"
     if lookup.tool == "courses":
@@ -119,11 +131,24 @@ async def _look_up(
     db: AsyncSession, user: CurrentUser, lookup: Lookup, question: str, today: date, message: str
 ) -> Found:
     if lookup.tool == "timetable":
-        return await timetable_service.timetable(db, user, lookup, today, message)
+        named = calendar_service.day_named(message, today)
+        if named and not lookup.weekdays:
+            lookup = lookup.model_copy(update={"weekdays": [f"{named:%A}".lower()]})
+        special = await calendar_service.for_class(db, user, message, today) if lookup.about != "contact" else None
+        if special and (follows := special[1].days[special[0]]["follows"]):
+            lookup = lookup.model_copy(update={"weekdays": [follows.lower()]})
+        if lookup.teacher and lookup.about != "contact":
+            found = await teacher_service.hours(db, user, lookup)
+        else:
+            found = await timetable_service.timetable(db, user, lookup, today, message)
+        return calendar_service.add_to(found, *special) if special else found
     if lookup.tool == "exams":
-        return await lookup_service.exams(db, user, lookup, today)
+        found = await lookup_service.exams(db, user, lookup, today)
+        return found if lookup.course else await calendar_service.after_exams(db, user, found, lookup.exam_type, today)
     if lookup.tool == "courses":
         return await lookup_service.courses(db, user, lookup)
+    if lookup.tool == "papers":
+        return await pyq_service.listing(db, user, lookup)
     if lookup.tool == "notices":
         return await notice_service.listing(db, user)
     areas = EVERYWHERE
@@ -147,11 +172,26 @@ async def _answer(
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
-    if only is None and (quick := quick_plan.read(message, previous)):
-        quick = timetable_service.settle(quick, message, today, previous)
+    off = await calendar_service.asked_about(db, user, message, today) if only is None else None
+    if off is None and only is None:
+        off = await directory_service.asked_about(db, user, message)
+    if off and (ready := _from_records(off.direct, off.evidence, "campus", [])):
+        yield "answer", (ready, off.evidence)
+        return
+    plain = calendar_service.with_weekday(message, today)
+    quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
+    if previous and previous.get("teacher"):
+        previous = {key: value for key, value in previous.items() if key != "teacher"}
+    if quick is None and only is None and (quick := quick_plan.read(plain, previous)):
+        quick = timetable_service.settle(quick, plain, today, previous)
+    if quick:
         yield "status", {"text": _status(quick)}
         found = await _look_up(db, user, quick, message, today, message)
         noted = [quick.model_dump(exclude_defaults=True)]
+        if found.ask and quick.teacher:
+            reply = Answer(answer=found.ask, intent=quick.tool, suggestions=found.choices, lookups=noted)
+            yield "answer", (reply, [])
+            return
         if found.missing and found.final:
             reason = f"{found.missing}."
             missing_answer = Answer(
@@ -181,7 +221,17 @@ async def _answer(
         yield "answer", (Answer(answer=plan.reply if chatting else OFF_TOPIC, intent="conversation"), [])
         return
     lookups = plan.lookups[:3] or [Lookup(tool="search", query=question)]
+    if only is None and [lookup.tool for lookup in lookups] == ["search"]:
+        # The model often words a question plainly and still sends it to the search instead of the exact records.
+        # Only a course code or a list of electives leaves no doubt: "library books" are not textbooks.
+        exact = quick_plan.read(question, None)
+        if exact and (exact.course_type or re.search(r"\b\d{2}[A-Z]{2,4}\d{3}\b", exact.course or "")):
+            lookups = [exact]
     lookups = [timetable_service.settle(lookup, message, today, previous) for lookup in lookups]
+    if len(lookups) > 1 and all(item.tool == "courses" and item.course_type and item.topic for item in lookups):
+        # Electives of two fields are one list.
+        fields = " and ".join(item.topic or "" for item in lookups)
+        lookups = [lookups[0].model_copy(update={"topic": fields})]
     remembered = [lookup.model_dump(exclude_defaults=True) for lookup in lookups]
     intent = lookups[0].tool
 

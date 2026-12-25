@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import admin, auth, chat, curriculum, documents, health, notices
+from app.api.v1 import admin, auth, chat, curriculum, documents, health, notices, pyq, timetables
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(health.router)
@@ -10,3 +10,5 @@ router.include_router(chat.router)
 router.include_router(curriculum.router)
 router.include_router(documents.router)
 router.include_router(notices.router)
+router.include_router(pyq.router)
+router.include_router(timetables.router)

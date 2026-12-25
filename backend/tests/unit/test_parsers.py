@@ -8,7 +8,6 @@ import pymupdf
 from app.processing.common.pdf_reader import ExtractionError, _course_codes, _whitened, extract_document
 from app.processing.curriculum.parser import parse_curriculum
 from app.processing.notices.candidates import notice_candidates
-from app.processing.pyq.parser import parse_paper_metadata, parse_questions
 from app.processing.common.tables import _is_noise, _scan_grid, page_with_tables, scan_with_table, table_lines
 from app.processing.common.text_dates import check_dates, find_dates
 from app.processing.campus.timetable import advisors, parse_timetable, parse_week
@@ -372,30 +371,6 @@ class NoticeParserTests(unittest.TestCase):
                                    "Last date for hostel renewal: 9 January 2027\nStudents must complete the survey by\n"
                                    "10 January 2027.\nThe library opened on 1 January 2020."])
         self.assertEqual([a["deadline"] for a in found["actions"]], ["2027-01-08", "2027-01-09", "2027-01-10"])
-
-
-class QuestionParserTests(unittest.TestCase):
-    PAPER = ["AMRITA\nB.Tech End Semester Examination, December 2023\nThird Semester\n19CSE201 Advanced Programming\n"
-             "Answer all questions\n1. Define a pointer. [2]\n2. Consider these steps:\n1) push\n2) pop\nand explain a stack. (5 marks)\n"
-             "3. Compare the following\n",
-             "arrays and lists. [10 M]\nOR\n3. Explain trees. [10]\n4. For the graph G:\na) Run BFS. [4]\nb) Run DFS. [6]\nPage 2 of 2"]
-
-    def test_questions_continue_across_pages_and_ignore_inner_lists(self):
-        result = [(q["question_number"], q["sub_question"], q["question_text"], q["marks"], q["page_number"], q["is_or_alternative"])
-                  for q in parse_questions(self.PAPER)]
-        self.assertEqual(result, [
-            ("1", None, "Define a pointer.", 2, 1, False),
-            ("2", None, "Consider these steps: 1) push 2) pop and explain a stack.", 5, 1, False),
-            ("3", None, "Compare the following arrays and lists.", 10, 1, False),
-            ("3", None, "Explain trees.", 10, 2, True),
-            ("4", "a", "For the graph G: Run BFS.", 4, 2, False),
-            ("4", "b", "For the graph G: Run DFS.", 6, 2, False)])
-
-    def test_metadata_reads_only_what_is_printed(self):
-        self.assertEqual(parse_paper_metadata(self.PAPER)["subject_code"], "19CSE201")
-        self.assertEqual(parse_paper_metadata(self.PAPER)["academic_year"], 2023)
-        self.assertEqual(parse_paper_metadata(self.PAPER)["exam_type"], "end_semester")
-        self.assertEqual(set(parse_paper_metadata(["1. Define a pointer."]).values()), {None})
 
 
 if __name__ == "__main__":

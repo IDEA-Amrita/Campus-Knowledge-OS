@@ -225,3 +225,72 @@ export interface Reminder {
   notice_changed: boolean;
   replaced_by: NoticeLink | null;
 }
+
+export type ExamKind = "mid_semester" | "end_semester" | "supplementary" | "model" | "other";
+
+export interface PaperQuestion {
+  id: string;
+  document_id: string;
+  number: string;
+  text: string;
+  marks: number | null;
+  is_or_alternative: boolean;
+  has_diagram: boolean;
+  scanned: boolean;
+  topic: string | null;
+  unit_number: number | null;
+  page_number: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number } | null;
+  subject_code: string | null;
+  subject_name: string;
+  branches: string[];
+  academic_year: number;
+  exam_type: ExamKind;
+}
+
+export interface QuestionPage extends Page<PaperQuestion> {
+  subject: string | null;
+  topics: { topic: string; unit_number: number | null; questions: number; years: number[] }[];
+}
+
+export interface PaperQuestionDetail extends PaperQuestion {
+  title: string;
+  source_url: string | null;
+  units_from: string | null;
+}
+
+export interface PaperChoices {
+  subjects: { code: string | null; name: string; papers: number }[];
+  branches: string[];
+  years: number[];
+  papers: number;
+}
+
+export interface ClassChoice {
+  degree: string;
+  programme: string;
+  semester: number;
+  section: string;
+}
+
+export interface Lesson {
+  weekday: number;
+  starts: string;
+  ends: string;
+  title: string;
+  course_code: string | null;
+  room: string | null;
+  is_lab: boolean;
+  who: string | null;
+  assists: boolean;
+}
+
+export interface WeekView {
+  title: string;
+  academic_year: string | null;
+  slots: { number: number | null; starts: string; ends: string }[];
+  lessons: Lesson[];
+  document_id: string | null;
+  source_url: string | null;
+  advisors: string[];
+}

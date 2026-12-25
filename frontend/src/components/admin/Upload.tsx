@@ -4,6 +4,7 @@ import { FileUp, LoaderCircle } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { EXAMS } from "@/lib/papers";
 
 const field =
   "mt-1.5 h-10 w-full rounded-lg border border-line bg-raised px-3 text-sm focus:border-accent focus:outline-none";
@@ -16,6 +17,7 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ good: boolean; text: string } | null>(null);
   const everywhere = user?.role === "platform_admin";
+  const pictures = kind === "notice" || kind === "pyq";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -64,10 +66,10 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
         className={`press flex cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-dashed px-4 py-6 text-sm focus-within:border-accent ${over ? "border-accent bg-tint" : "border-line hover:border-soft"}`}
       >
         <FileUp size={18} className="shrink-0 text-accent" aria-hidden />
-        <span className="min-w-0 truncate">{file ? file.name : `Drop a PDF${kind === "notice" ? " or photo" : ""} here or choose one (up to 50 MB)`}</span>
+        <span className="min-w-0 truncate">{file ? file.name : `Drop a PDF${pictures ? " or photo" : ""} here or choose one (up to 50 MB)`}</span>
         <input
           type="file"
-          accept={kind === "notice" ? ".pdf,.jpg,.jpeg,.png,.txt,.md" : ".pdf,.txt,.md"}
+          accept={pictures ? ".pdf,.jpg,.jpeg,.png,.txt,.md" : ".pdf,.txt,.md"}
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className="sr-only"
         />
@@ -78,12 +80,13 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
           <select name="doc_type" value={kind} onChange={(event) => setKind(event.target.value)} className={field}>
             <option value="curriculum">Curriculum</option>
             <option value="notice">Notice or circular</option>
+            <option value="pyq">Question paper</option>
             <option value="campus">Campus information</option>
           </select>
         </label>
         <label className="lg:col-span-2">
           Title
-          <input name="title" maxLength={300} placeholder={kind === "notice" ? "Read from the notice when left empty" : "Shown with every answer"} className={field} />
+          <input name="title" maxLength={300} placeholder={pictures ? `Read from the ${kind === "notice" ? "notice" : "paper"} when left empty` : "Shown with every answer"} className={field} />
         </label>
         {kind === "curriculum" && (
           <>
@@ -108,6 +111,40 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
                 placeholder="2023"
                 className={field}
               />
+            </label>
+          </>
+        )}
+        {kind === "pyq" && (
+          <>
+            <p className="font-normal text-soft sm:col-span-2 lg:col-span-3">
+              These are read from the paper. Fill in only what it doesn&apos;t show.
+            </p>
+            <label>
+              Course code
+              <input name="subject_code" maxLength={30} placeholder="19CSE301" className={field} />
+            </label>
+            <label>
+              Course name
+              <input name="subject_name" maxLength={255} placeholder="Database Management Systems" className={field} />
+            </label>
+            <label>
+              Year of the exam
+              <input name="academic_year" type="number" min={1980} max={2100} placeholder="2023" className={field} />
+            </label>
+            <label>
+              Exam
+              <select name="exam_type" defaultValue="" className={field}>
+                <option value="">Read from the paper</option>
+                {Object.entries(EXAMS).map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Branches
+              <input name="branch" maxLength={50} pattern="[A-Za-z, ]+" placeholder="CSE, ECE" className={field} />
             </label>
           </>
         )}

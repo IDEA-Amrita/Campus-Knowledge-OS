@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.processing.campus.calendar import describe_calendar, read_calendar
 from app.processing.campus.exams import parse_exam_schedule
 from app.processing.campus.timetable import Week, advisors, describe_timetable, parse_week
 from app.processing.common.pdf_reader import ExtractionError, extract_document
@@ -13,6 +14,7 @@ from app.processing.curriculum.chunker import chunk_pages
 from app.processing.curriculum.parser import OTHER_BRANCHES, ParsedCurriculum, parse_curriculum
 from app.processing.curriculum.syllabus import NO_PREREQUISITES, CourseText, prerequisites, read_syllabus
 from app.processing.notices.metadata_extractor import read_notice
+from app.processing.pyq.pipeline import read_paper
 
 # The embedding model reads about 2,000 characters; a little less leaves room for the title.
 PASSAGE_CHARACTERS = 1700
@@ -38,6 +40,8 @@ class Parsed:
     report: dict[str, Any] = field(default_factory=dict)
     notice: dict[str, Any] | None = None
     pages: list[str] = field(default_factory=list)
+    paper: dict[str, Any] | None = None
+    questions: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _plain(number: float) -> str:
@@ -207,15 +211,27 @@ def _classes(entries: list[dict], metadata: dict[str, Any]) -> list[dict]:
     return [{**entry, **shared, "is_lab": is_lab(entry["title"])} for entry in entries]
 
 
+def _refuse_roll_numbers(text: str) -> None:
+    if len(set(_ROLL_NUMBER.findall(text))) > MAX_ROLL_NUMBERS:
+        raise ExtractionError("The file lists student roll numbers, so it was not added")
+
+
 def parse_file(
     path: Path, mime_type: str, doc_type: str, title: str, metadata: dict[str, Any], ocr_pages: int
 ) -> Parsed:
+    if doc_type == "pyq":
+        hints = f"{title} {metadata.get('collection') or ''}"
+        paper, questions, report, text = read_paper(path, mime_type, hints, metadata, ocr_pages)
+        _refuse_roll_numbers(text)
+        # The course name in front keeps questions on the same topic of different courses apart.
+        passages = [{"content": f"{paper['subject_name']}: {question['question_text']}"} for question in questions]
+        return Parsed(report.pop("pages"), passages, report=report, paper=paper, questions=questions)
+
     curriculum, timetable = doc_type == "curriculum", metadata.get("category") == "timetables"
     document = extract_document(
         path, mime_type, with_tables=curriculum, with_layout=not curriculum, ocr_max_pages=ocr_pages
     )
-    if len(set(_ROLL_NUMBER.findall(" ".join(document.pages)))) > MAX_ROLL_NUMBERS:
-        raise ExtractionError("The file lists student roll numbers, so it was not added")
+    _refuse_roll_numbers(" ".join(document.pages))
     report = {
         "ocr_pages": document.ocr_pages,
         "unreadable_pages": document.unreadable_pages,
@@ -244,6 +260,11 @@ def parse_file(
     if entries:
         report |= {"slots": week.slots, "advisors": advisors(document.layout_tables, "\n".join(document.pages))}
     pages = [describe_timetable(entries, document.layout_tables)] if entries else document.layout
+    if metadata.get("category") == "academic_calendar":
+        days = read_calendar(document.layout_tables, document.layout_table_pages)
+        if not days:
+            raise ExtractionError("No calendar table could be read in this file")
+        report["calendar"], pages = days, describe_calendar(days, len(document.pages))
     chunks = [
         {
             "content": f"{title}\n{chunk['content']}",

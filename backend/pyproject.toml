@@ -46,7 +46,6 @@ extend-exclude = [
     "app/processing/common/text_dates.py",
     "app/processing/curriculum",
     "app/processing/notices/candidates.py",
-    "app/processing/pyq",
     "tests/unit/test_parsers.py",
 ]
 
@@ -60,6 +59,8 @@ ignore = ["B008", "RUF012"]
 "tests/conftest.py" = ["E402", "S101"]
 # Fixtures shared between files are used by their name.
 "tests/integration/test_notices.py" = ["F811", "S101", "E501"]
+"tests/integration/test_papers.py" = ["F811", "S101", "E501"]
+"tests/integration/test_teachers.py" = ["F811", "S101", "E501"]
 "scripts/*" = ["E402", "T201"]
 "alembic/versions/*" = ["E501"]
 

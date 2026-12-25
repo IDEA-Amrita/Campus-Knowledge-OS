@@ -15,7 +15,8 @@ EXCERPT_LINES = 6
 MOST_WORDS = 0.6
 _MARKER = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
 _CODE = re.compile(r"\b\d{2}[A-Z]{2,4}\d{3}[A-Z]?\b")
-_TIME = re.compile(r"\b(\d{1,2})[:.](\d{2})\b")
+# Sheets also print 07.15AM without a space.
+_TIME = re.compile(r"(?<![\d.])(\d{1,2})[:.](\d{2})(?!\d)")
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
 _DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}\b", re.IGNORECASE)

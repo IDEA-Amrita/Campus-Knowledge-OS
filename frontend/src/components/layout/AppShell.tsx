@@ -37,8 +37,8 @@ const main: Item[] = [
   { label: "New chat", icon: SquarePen, href: "/assistant" },
   { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
   { label: "Notices", icon: Megaphone, href: "/notices", count: "due" },
-  { label: "Question papers", icon: FileQuestion },
-  { label: "Timetables", icon: CalendarDays },
+  { label: "Question papers", icon: FileQuestion, href: "/papers" },
+  { label: "Timetables", icon: CalendarDays, href: "/timetables" },
 ];
 const manage: Item[] = [
   { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["department_admin", "platform_admin"] },

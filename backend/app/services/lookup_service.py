@@ -233,10 +233,16 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         scored = [(course_score(wanted.course, None, row[0].course_name), row) for row in rows]
         rows = best(rows, lambda row: course_score(wanted.course or "", None, row[0].course_name))
         unsure = bool(rows) and max(score for score, _ in scored) < SURE_COURSE_SCORE
+        if not rows and programme and not wanted.programme and not wanted.topic:
+            everywhere = [row._tuple() for row in await db.execute(query)]
+            mine = [row for row in everywhere if row[0].department_code == programme]
+            if elsewhere := _in_other_programmes(everywhere, wanted, titles, programme, _closest(mine, wanted.course)):
+                return elsewhere
         if unsure:
             # Part of a name can fit several courses. Those of the semester asked about come first, electives last.
             rows = [row for score, row in scored if score >= MIN_COURSE_SCORE]
             rows.sort(key=lambda row: (wanted.semester not in (None, row[0].semester), row[0].semester is None))
+    about = ""
     # A batch follows the regulation in force when it was admitted.
     in_force = wanted.regulation_year or wanted.batch_year
     regulation = str(in_force) if in_force else None
@@ -253,6 +259,30 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         # A batch year is often given in place of the regulation, which stays in force until the next one.
         regulation = next((year for year in years if year <= regulation), years[0])
     rows = [row for row in rows if row[0].regulation_year == regulation]
+    if wanted.topic and wanted.course_type in ("PE", "NPE"):
+        # "electives in networking" asks for a printed group of electives.
+        parts = [part.strip() for part in re.split(r"\s+and\s+|[,/&]", wanted.topic) if part.strip()]
+        named = [row for row in rows if row[0].course_type == wanted.course_type]
+        groups = sorted({row[0].elective_group_id for row in named if row[0].elective_group_id})
+        fitting: set[str] = set()
+        for part in parts:
+            close = best(
+                groups,
+                lambda group, part=part: course_score(
+                    _root(part),
+                    None,
+                    _root(re.sub(r"(?i)\b(?:professional |open |free )?electives?(?: in)?\b", "", group).strip()),
+                ),
+            )
+            fitting |= set(close)
+            # A language model may still know what an unrecognised field means.
+            unsure = unsure or not close
+        if fitting:
+            rows = [row for row in named if row[0].elective_group_id in fitting]
+            wanted = wanted.model_copy(update={"topic": None})
+            about = f" about {listed(parts)}"
+        else:
+            rows, unsure = named or rows, False
     if wanted.topic:
         return await _teaching(db, rows, wanted.topic, f"{programme} {regulation}")
     if wanted.course:
@@ -267,6 +297,7 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         # Part of a name fits many courses: "project" is not Project Management.
         found.unsure = unsure
         return found
+    chosen_in = wanted.semester
     if wanted.semester and wanted.course_type in ("PE", "NPE"):
         wanted = wanted.model_copy(update={"semester": None})  # Elective lists belong to no semester.
     if wanted.semester:
@@ -276,7 +307,7 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
             return Found(missing=f"The {programme} {regulation} curriculum ends with semester {last}", final=True)
     if wanted.course_type:
         of_type = [row for row in rows if row[0].course_type == wanted.course_type]
-        if len(of_type) == len(rows):
+        if len(of_type) == len(rows) and not about:
             wanted = wanted.model_copy(update={"course_type": None})  # Nothing was left out, so nothing needs saying.
         rows = of_type
     if wanted.labs_only:
@@ -293,24 +324,40 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         heading = f"{document.title or document.filename}, {regulation} regulation: courses listed on page {page}"
         evidence.append(evidence_from(document, page, "Course list", "\n".join([heading, *map(_course_line, items)])))
     evidence = evidence[:8]
-    listed = [(number, item) for number, (_, items) in enumerate(list(pages.values())[:8], 1) for item in items]
+    numbered = [(number, item) for number, (_, items) in enumerate(list(pages.values())[:8], 1) for item in items]
     others: list[dict[str, Any]] = []
     total = None
     if wanted.semester and not wanted.course_type and not wanted.labs_only:
         # Rows of the semester's table without a course code, such as elective slots, and its printed total.
         document = rows[0][1]
-        about = document.metadata_json.get("extraction", {}).get("semesters", {}).get(str(wanted.semester), {})
-        others, total = about.get("others", []), about.get("total")
+        printed = document.metadata_json.get("extraction", {}).get("semesters", {}).get(str(wanted.semester), {})
+        others, total = printed.get("others", []), printed.get("total")
         lines = [f"{row['name']}; {row['credits']} credits; no course code, the student chooses" for row in others]
         if total:
             lines.append(f"Total printed for semester {wanted.semester}: {total} credits")
         for source in evidence:
-            if lines and source.document_id == document.id and source.page == about["page"]:
+            if lines and source.document_id == document.id and source.page == printed["page"]:
                 source.content += "\n" + "\n".join(lines)
                 break
         else:
             others, total = [], None
-    return Found(evidence, direct=_say_courses(listed, f"{programme} {regulation}", wanted, others, total))
+    direct = _say_courses(numbered, f"{programme} {regulation}", wanted, others, total, about)
+    if wanted.course_type and chosen_in and not about:
+        direct = f"{_elective_slots(rows[0][1], chosen_in, evidence)}\n\n{direct}"
+    return Found(evidence, direct=direct, settled=bool(about), unsure=unsure)
+
+
+def _elective_slots(document: Document, semester: int, evidence: list[Evidence]) -> str:
+    """How many electives the semester has room for, which is all that a curriculum fixes."""
+    printed = document.metadata_json.get("extraction", {}).get("semesters", {}).get(str(semester), {})
+    slots = [row for row in printed.get("others", []) if "elective" in row["name"].lower()]
+    rest = "The curriculum prints the electives in groups, not by semester, so your department decides which ones run."
+    if not slots:
+        return f"The curriculum names no elective slot in semester {semester}. {rest}"
+    names = [f"{row['name']} ({row['credits']} credits)" for row in slots]
+    evidence.append(evidence_from(document, printed["page"], f"Semester {semester}", "\n".join(names)))
+    count = "one elective slot" if len(slots) == 1 else f"{len(slots)} elective slots"
+    return f"Semester {semester} has {count}: {listed(names)} [{len(evidence)}]. {rest}"
 
 
 def _hours(course: CurriculumCourse) -> str:
@@ -329,6 +376,7 @@ def _say_courses(
     wanted: Lookup,
     others: list[dict[str, Any]],
     total: int | None,
+    about: str = "",
 ) -> str:
     kinds = {"PE": "professional electives", "NPE": "open and free electives", "core": "core courses"}
     kind = kinds.get(wanted.course_type or "", "courses")
@@ -339,7 +387,7 @@ def _say_courses(
         groups: dict[str, list[tuple[int, CurriculumCourse]]] = {}
         for number, course in rows:
             groups.setdefault(course.elective_group_id or "Others", []).append((number, course))
-        said = [f"{where} lists {len(rows)} {kind}, in the groups printed there:"]
+        said = [f"{where} lists {len(rows)} {kind}{about}, in the groups printed there:"]
         for group, members in groups.items():
             marks = "".join(f"[{number}]" for number in sorted({number for number, _ in members}))
             lines = [f"| {c.course_code} | {c.course_name} | {_hours(c)} | {_credits(c)} |" for _, c in members]
@@ -498,6 +546,56 @@ async def _teaching(db: AsyncSession, rows: list[Any], topic: str, programme: st
     said = f"In the {programme} curriculum, {topic} comes up in:"
     more = f"\n\n{len(by_course) - 8} more courses mention it." if len(by_course) > 8 else ""
     return Found(evidence, direct=f"{said}\n\n" + "\n".join(lines) + more, settled=True)
+
+
+def _in_other_programmes(
+    rows: list[tuple[CurriculumCourse, Document]],
+    wanted: Lookup,
+    titles: dict[str, dict[str, str]],
+    own: str,
+    closest: tuple[CurriculumCourse, Document] | None,
+) -> Found | None:
+    """For a course that the reader's own curriculum doesn't have: the newest entry of each programme that does."""
+    newest: dict[str, tuple[CurriculumCourse, Document]] = {}
+    for item, document in rows:  # Newest regulation first.
+        if course_score(wanted.course or "", None, item.course_name) >= SURE_COURSE_SCORE:
+            newest.setdefault(item.department_code, (item, document))
+    if not newest:
+        return None
+    # B.Tech programmes have short codes. The others carry their degree in front.
+    chosen = sorted(newest.values(), key=lambda row: ("-" in row[0].department_code, row[0].department_code))[:5]
+    chosen = [closest, *chosen] if closest else chosen
+    evidence, lines = [], []
+    for number, (item, document) in enumerate(chosen, 1):
+        needs = item.prerequisites_raw
+        text = _course_line(item) + (f"\nPrerequisites: {needs}" if needs else "")
+        evidence.append(evidence_from(document, item.source_page or 1, "Course list", text))
+        said = "no prerequisites" if needs == NONE_STATED else f"needs {needs.rstrip('.')}" if needs else ""
+        if wanted.about == "prerequisites" and not needs:
+            said = "no prerequisites are stated"
+        programme = titles[item.department_code][item.regulation_year]
+        parts = [f"{item.course_name} ({item.course_code})", f"{programme}, {item.regulation_year} regulation", said]
+        lines.append(f"- {'; '.join(filter(None, parts))} [{number}]")
+    more = f"\n\n{len(newest) - 5} more programmes have it." if len(newest) > 5 else ""
+    said = f"I found no course called {wanted.course} in the {own} curriculum."
+    if closest:
+        said += f" The closest one there is:\n\n{lines.pop(0)}"
+    said += "\n\nThese programmes have it:\n\n" + "\n".join(lines) + more
+    said += "\n\nYour department can tell you whether you may take it from another programme."
+    return Found(evidence, direct=said, settled=True)
+
+
+def _root(text: str) -> str:
+    """ "Networking" is "Networks"."""
+    return re.sub(r"(?i)(?<=\w{4})(?:ing|s)\b", "", text)
+
+
+def _closest(rows: list[tuple[CurriculumCourse, Document]], wanted: str) -> tuple[CurriculumCourse, Document] | None:
+    """ "Blockchain Technology" is "Block Chain and its Applications" elsewhere: the main word decides."""
+    main = re.match(r"\W*(?:introduction to |the )?(\w+)", wanted.lower())
+    if not main or len(main[1]) < 7:
+        return None
+    return next((row for row in rows if re.sub(r"\W", "", row[0].course_name.lower()).startswith(main[1])), None)
 
 
 # So that a missing entry is not taken for a permission.

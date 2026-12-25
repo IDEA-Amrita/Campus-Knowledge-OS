@@ -36,18 +36,27 @@ async def page_image(
     document_id: UUID,
     page_number: Annotated[int, Path(ge=1)],
     scale: Annotated[float, Query(ge=0.5, le=3)] = 2.0,
+    bbox: Annotated[str | None, Query(pattern=r"^\d{1,5}(\.\d{1,3})?(,\d{1,5}(\.\d{1,3})?){3}$")] = None,
 ) -> Response:
-    """The original page as a picture. The answer is the same whether a document is hidden or doesn't exist."""
+    """The original page as a picture, or the part of it inside bbox (x0,y0,x1,y1 in points).
+
+    The answer is the same whether a document is hidden or doesn't exist."""
     document = await db.scalar(
         select(Document).where(Document.id == document_id, or_(reader_scope(user), manager_scope(user)))
     )
     if document is None:
         raise AppError(403, "FORBIDDEN", "You can't open this document")
+    region = None
+    if bbox:
+        x0, y0, x1, y1 = (float(value) for value in bbox.split(","))
+        if x1 <= x0 or y1 <= y0:
+            raise AppError(422, "VALIDATION_ERROR", "The region is empty")
+        region = (x0, y0, x1, y1)
     path = get_storage().path(document.storage_path)
     if not path.is_file():
         raise AppError(404, "NOT_FOUND", "The original file is missing")
     picture = await asyncio.get_running_loop().run_in_executor(
-        _renderer(), render_page, path, document.mime_type, page_number, scale
+        _renderer(), render_page, path, document.mime_type, page_number, scale, region
     )
     if picture is None:
         raise AppError(404, "NOT_FOUND", "The document has no such page")

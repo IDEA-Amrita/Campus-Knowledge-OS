@@ -46,8 +46,17 @@ _CUES = (
         ),
     ),
     ("prerequisites", re.compile(r"\bpre-?\s?requisites?\b|\bprereqs?\b")),
-    ("textbooks", re.compile(r"\b(?:text\s?-?books?|reference books?|(?:prescribed |recommended )?books?)\b")),
-    ("syllabus", re.compile(r"\bsyllabus\b|\bsyllabi\b|\btopics?\b|\bportions?\b")),
+    (
+        "textbooks",
+        re.compile(r"\b(?:text\s?-?books?|reference books?|(?:prescribed |recommended )?books?|references)\b"),
+    ),
+    (
+        "syllabus",
+        re.compile(
+            r"\bsyllabus\b|\bsyllabi\b|\btopics?\b|\bportions?\b|\b(?:contents?|covered)\b"
+            r"|\bwhat (?:do (?:they|we|you) (?:teach|learn|study)|is taught)\b"
+        ),
+    ),
     ("outcomes", re.compile(r"\bcourse outcomes?\b|\boutcomes\b")),
     ("objectives", re.compile(r"\b(?:course )?objectives?\b")),
     (
@@ -94,6 +103,17 @@ _PERMISSION = re.compile(
     r"(?:can|could|may) (?:i|we|students?|one) (?:take|do|study|choose|opt(?: for)?|register for|enrol(?:l)? in) "
     r"(?P<course>.+?) (?:without|before) .+"
 )
+_PAPERS = re.compile(
+    r"\b(?:pyqs?|p\.y\.q|(?:previous|prev|past|last|old)[\s-]*(?:years?'?s?)?[\s-]*(?:exam )?"
+    r"(?:questions?(?: ?papers?)?|papers?|qps?)|question ?papers?|qps?)\b"
+)
+# Asking about the papers, and not for questions from them.
+_ABOUT_PAPERS = re.compile(r"\b(?:who|how|when|why|pattern|leak\w*|model|format|difficult|easy|valuation|scheme)\b")
+_PAPER_WORDS = re.compile(
+    r"\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is|are|was"
+    r"|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from|regarding"
+    r"|related to|with|subject|course|topics?|questions?)\b"
+)
 _FINAL_PROJECT = re.compile(r"\b(?:final[\s-]+year|major|main|capstone) projects?\b")
 # Only the B.Tech programmes have short codes, so "mtech ai" must not be read as B.Tech AI.
 _OTHER_DEGREE = re.compile(r"\b(?:m\.?\s?tech|i?m\.?\s?sc|b\.?\s?sc|m\.?s\.?w|b\.?a|m\.?a|ph\.?d|integrated)\b")
@@ -102,9 +122,36 @@ _WRITTEN_OUT = re.compile(r"\b(mechanical|chemical|aerospace|computer science)(?
 _SHORT = {"mechanical": "mech", "chemical": "chem", "aerospace": "aero", "computer science": "cse"}
 
 
+def _papers(text: str) -> Lookup | None:
+    """ "dbms 2022 question paper" and "previous year questions on deadlocks in os"."""
+    if not _PAPERS.search(text) or _ABOUT_PAPERS.search(text):
+        return None
+    text = _PAPERS.sub(" ", text)
+    found: dict[str, Any] = {}
+    for exam, pattern in _EXAMS[1:]:
+        if pattern.search(text):
+            found["exam_type"], text = exam, pattern.sub(" ", text)
+    if year := re.search(r"\b(20[0-4]\d)\b", text):
+        found["paper_year"], text = int(year[1]), text.replace(year[0], " ")
+    if unit := _UNIT.search(text):
+        found["unit"], text = _ROMAN.get(unit[1]) or int(unit[1]), text.replace(unit[0], " ")
+    rest = " ".join(re.findall(r"[a-z0-9&+#/'-]+", _PAPER_WORDS.sub(" ", text)))
+    for word in rest.split():
+        code = SHORT_CODES.get(word.upper(), word.upper())
+        if code in ALIASES and word != "ai":  # AI is more often the course than the branch.
+            found["programme"], rest = code, " ".join(re.sub(rf"\b{word}\b", " ", rest).split())
+            break
+    rest = re.sub(r"^(?:(?:in|of|for)\s+)+|(?:\s+(?:in|of|for))+$", "", rest)
+    if len(rest.split()) > 8:
+        return None
+    return Lookup(tool="papers", query=rest or None, **found)
+
+
 def _whole_question(text: str) -> Lookup | None:
     """Questions with one clear shape, whatever course or topic they name."""
     plain = text.strip(" ?.!")
+    if papers := _papers(plain):
+        return papers
     if _LIST_NOTICES.fullmatch(plain):
         return Lookup(tool="notices")
     if match := _TAUGHT.fullmatch(plain) or _TEACHES.fullmatch(plain):
@@ -120,6 +167,49 @@ def _whole_question(text: str) -> Lookup | None:
     return None
 
 
+_ELECTIVES = re.compile(r"\b(?:(professional|open|free) )?electives?\b|\bpes\b")
+# These ask about a circular, a rule or one course, not for a list.
+_NOT_A_LIST = re.compile(
+    r"\b(?:chang\w*|last|dates?|when|regist\w*|drop|switch|how|why|credits?|is|can|should|must|who|class|exams?"
+    r"|time\s?tables?|slots?|today|tomorrow|syllabus|books?|best|easy|easiest|suggest\w*|recommend\w*|vs|or|not"
+    r"|without)\b"
+)
+_ELECTIVE_FILLER = set(
+    """available offered offer related relating regarding under based field fields area areas domain stream option
+    options choose take taken there students student course courses subjects regulation batch get some every
+    btech""".split()
+)
+
+
+def _electives(text: str) -> Lookup | None:
+    """ "Electives in networking and vision" and "which electives are there in sem 5"."""
+    kind = _ELECTIVES.search(text)
+    if not kind or _NOT_A_LIST.search(text):
+        return None
+    found: dict[str, Any] = {"course_type": "NPE" if kind[1] in ("open", "free") else "PE"}
+    text = _ELECTIVES.sub(" ", text)
+    if semester := _SEMESTER.search(text):
+        value = next(filter(None, semester.groups()))
+        found["semester"], text = _ROMAN.get(value) or int(value), _SEMESTER.sub(" ", text)
+    # "Cyber" and "ai" name fields here, "cse" does not.
+    if (programme := _PROGRAMME.search(text)) and len(programme[1]) in (3, 4):
+        if programme[2]:
+            return None
+        found["programme"], text = _NAMES[programme[1]], text.replace(programme[0], " ", 1)
+    if year := re.search(r"\b(20[12]\d)\b", text):
+        found["regulation_year"], text = int(year[1]), text.replace(year[1], " ")
+    fields = []
+    for part in re.split(r"\band\b|[&,/]", text):
+        words = [word.strip(".") for word in re.findall(r"[a-z0-9.+#]+", part)]
+        fields.append(" ".join(word for word in words if word and word not in _PLAIN | _ELECTIVE_FILLER))
+    topic = " and ".join(filter(None, fields))
+    if len(topic.split()) > 6 or re.search(r"\d", topic):
+        return None
+    if topic:
+        found["topic"] = topic
+    return Lookup.model_validate({"tool": "courses", **found})
+
+
 def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     """The lookup a plain message asks for, or None when a language model should read it."""
     text = " ".join(message.lower().replace("\u2019", "'").split())
@@ -129,6 +219,8 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     found: dict[str, Any] = {}
     if whole := _whole_question(text):
         return whole
+    if electives_of := _electives(text):
+        return electives_of
     project = _FINAL_PROJECT.search(text) is not None
     text = _FINAL_PROJECT.sub(" ", text)
     # "professional electives in cse 2023" asks for a list. "is X an elective" does not.

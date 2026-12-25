@@ -13,7 +13,7 @@ Weekday = Literal["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 class Lookup(BaseModel):
     """One thing to look up. Fields that the question does not settle stay null."""
 
-    tool: Literal["timetable", "exams", "courses", "notices", "search"]
+    tool: Literal["timetable", "exams", "courses", "notices", "papers", "search"]
     degree: str | None = Field(default=None, description="BTech, MTech, BSc, MSc or IMSc when stated")
     programme: str | None = Field(default=None, description="Programme code or name, such as CSE")
     section: str | None = Field(default=None, description="One letter, such as B")
@@ -29,7 +29,9 @@ class Lookup(BaseModel):
         Literal["prerequisites", "syllabus", "textbooks", "objectives", "outcomes", "evaluation", "faculty", "contact"]
         | None
     ) = Field(default=None, description="What is asked about a course; faculty and contact go with the timetable tool")
+    teacher: str | None = Field(default=None, description="A teacher whose own classes or free hours are asked about")
     topic: str | None = Field(default=None, description="A topic, when asked which courses teach it")
+    paper_year: int | None = Field(default=None, description="Year of a question paper, when one is named")
     unit: int | None = Field(default=None, description="Unit number of a syllabus, when one is named")
     free: bool = Field(default=False, description="Asks when there is no class")
     all_sections: bool = Field(default=False, description="Asks which sections, instead of about one section")

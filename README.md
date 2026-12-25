@@ -11,8 +11,8 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | M0 | Accounts, access rules, database, app layout | Done |
 | M1 | Document upload, curriculum and campus answers, chat with memory | Done |
 | M2 | Curriculum accuracy and a 60-question evaluation | Done |
-| M3 | Notices with administrator review | In review |
-| M4 | Question papers | |
+| M3 | Notices with administrator review | Done |
+| M4 | Question papers, timetable pages, teacher hours and the academic calendar | In review. Real papers are still to be loaded |
 | M5 | Full testing and release | |
 
 ## Run it
@@ -50,6 +50,23 @@ Add a circular on the Documents page, or drop the file into `data/inbox/notices/
 Nothing reaches students yet. An administrator compares what was read with the original under **Check notices**, corrects it and approves it. If the notice looks like a newer version of a live one, the page shows what changed and asks whether it replaces the old one.
 
 Students then see it if it is meant for their role, department, batch and degree. They can read a short version in English or Tamil and set a reminder, which appears inside the website.
+
+## Question papers
+
+Add a paper on the Documents page or drop it into `data/inbox/pyq/`. Each question is stored with its marks, unit and the place on the page where it is printed, so students see the original question with its figures. Scans are read as well and marked as such. A unit is shown only when the syllabus makes it clear.
+
+`backend/scripts/fetch_papers.py` downloads papers from the university repository, one request a second. The repository can only be reached from the campus network:
+
+```
+cd backend
+uv run python scripts/fetch_papers.py --match "Database Management Systems" --list
+```
+
+Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl` for `ingest_cli.py`.
+
+## Timetables, teachers and holidays
+
+These answers come from stored records and need no language model. A teacher's week is put together from the class timetables, so it shows classes only, not meetings. A document with the category `academic_calendar` is read day by day: holidays, working Saturdays that follow another weekday, and the start of semesters and exams.
 
 ## Work on it
 

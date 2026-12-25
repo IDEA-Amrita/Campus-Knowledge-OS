@@ -1,6 +1,7 @@
+import re
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Form, Query, Request, Response, UploadFile
@@ -14,6 +15,7 @@ from app.models import AuditLog, Document, Notice, User
 from app.schemas.admin import AuditItem, AuditList, DocumentItem, DocumentList, DocumentStatus, UploadResponse
 from app.schemas.auth import CurrentUser, Role
 from app.schemas.notice import NoticeStatus, PendingItem, PendingList, ReviewItem, VerifyRequest
+from app.schemas.pyq import ExamKind
 from app.services import audit, document_service, notice_service
 from app.services.rbac import DocType, manager_scope
 
@@ -71,10 +73,16 @@ async def upload(
     db: DB,
     user: Admin,
     file: UploadFile,
-    doc_type: Annotated[Literal["curriculum", "campus", "notice"], Form()],
+    doc_type: Annotated[Literal["curriculum", "campus", "notice", "pyq"], Form()],
     title: Annotated[str | None, Form(max_length=300)] = None,
     department_code: Annotated[str | None, Form(max_length=20, pattern=r"^[A-Za-z0-9-]+$")] = None,
     regulation_year: Annotated[str | None, Form(pattern=r"^20\d{2}$")] = None,
+    subject_code: Annotated[str | None, Form(max_length=30, pattern=r"^[A-Za-z0-9 -]+$")] = None,
+    subject_name: Annotated[str | None, Form(max_length=255)] = None,
+    branch: Annotated[str | None, Form(max_length=50, pattern=r"^[A-Za-z, ]+$")] = None,
+    academic_year: Annotated[int | None, Form(ge=1980, le=2100)] = None,
+    exam_type: Annotated[ExamKind | None, Form()] = None,
+    semester: Annotated[int | None, Form(ge=1, le=10)] = None,
     permitted_roles: Annotated[list[Role] | None, Form()] = None,
     permitted_departments: Annotated[list[str] | None, Form()] = None,
 ) -> UploadResponse:
@@ -88,14 +96,27 @@ async def upload(
         raise AppError(422, "VALIDATION_ERROR", problem)
     if doc_type == "curriculum" and not (department_code and regulation_year):
         raise AppError(422, "VALIDATION_ERROR", "Give the programme code and regulation year of the curriculum")
-    details = {"department_code": department_code and department_code.upper(), "regulation_year": regulation_year}
+    details: dict[str, Any] = {
+        "department_code": department_code and department_code.upper(),
+        "regulation_year": regulation_year,
+    }
+    if doc_type == "pyq":
+        codes = sorted({code for code in re.split(r"[\s,]+", (branch or "").upper()) if code})
+        details |= {
+            "subject_code": re.sub(r"[\s-]", "", subject_code or "").upper(),
+            "subject_name": (subject_name or "").strip(),
+            "branch": ",".join(codes),
+            "academic_year": academic_year,
+            "exam_type": exam_type,
+            "semester": semester,
+        }
     document_id, created = await document_service.add_document(
         db,
         content=content,
         filename=filename,
         doc_type=doc_type,
-        # The title of a notice is read from the notice.
-        title=(title or "").strip() or (None if doc_type == "notice" else Path(filename).stem),
+        # Notices and question papers name themselves.
+        title=(title or "").strip() or (None if doc_type in ("notice", "pyq") else Path(filename).stem),
         metadata={key: value for key, value in details.items() if value},
         # Platform administrators see everything, so their role is always kept.
         permitted_roles=sorted({*permitted_roles, "platform_admin"}) if permitted_roles else None,

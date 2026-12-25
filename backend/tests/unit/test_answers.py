@@ -303,3 +303,41 @@ def test_whole_questions_with_one_shape(message, lookup):
 )
 def test_questions_about_one_notice_need_a_search(message):
     assert quick_plan.read(message, None) is None
+
+
+def test_times_printed_without_a_space_are_read():
+    bus = Evidence(
+        uuid4(), "Bus routes", 1, None, "All the buses will start @ 07.15AM and leave the campus@05.00PM .", None
+    )
+    assert check("Buses start at 7:15 AM and leave at 5:00 PM [1]", "", [bus]).problem is None
+    assert check("Buses start at 7:45 AM [1]", "", [bus]).problem
+
+
+def test_course_questions_in_other_words():
+    for message, about in (("references for 22AIE201", "textbooks"), ("what do they teach in 23MEE301", "syllabus")):
+        found = quick_plan.read(message, None)
+        assert found.about == about and found.course == message.split()[-1]
+
+
+@pytest.mark.parametrize(
+    ("message", "lookup"),
+    [
+        ("which all electives are there in sem 5 for cse students?", {"programme": "CSE", "semester": 5}),
+        ("electives related to networking and vision", {"topic": "networking and vision"}),
+        ("electives in cyber security and data science", {"topic": "cyber security and data science"}),
+        ("electives in ai", {"topic": "ai"}),
+        ("what are the free electives available", {"course_type": "NPE"}),
+    ],
+)
+def test_lists_of_electives_need_no_language_model(message, lookup):
+    expected = {"tool": "courses", "course_type": "PE", **lookup}
+    assert quick_plan.read(message, None).model_dump(exclude_defaults=True) == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["is 23CSE335 an elective", "last date for elective change", "can i take blockchain elective with networks"],
+)
+def test_other_elective_questions_are_not_lists(message):
+    found = quick_plan.read(message, None)
+    assert found is None or not found.course_type

@@ -58,7 +58,7 @@ class Week:
         return best(self.classes, score)
 
     def line(self, item: TimetableEntry) -> str:
-        text = f"{DAYS[item.weekday]} {_span(item)}: {self.name(item)}"
+        text = f"{DAYS[item.weekday]} {span(item)}: {self.name(item)}"
         if item.course_code and item.course_code not in item.title:
             text += f" ({item.course_code})"
         if item.room:
@@ -233,7 +233,7 @@ def _plain_title(item: TimetableEntry) -> str:
     return re.split(r" \(Lab\)| \u2013 ", item.title)[0]
 
 
-def _span(item: TimetableEntry) -> str:
+def span(item: TimetableEntry) -> str:
     return f"{item.starts_at:%H:%M} to {item.ends_at:%H:%M}"
 
 
@@ -241,14 +241,14 @@ def _minutes(value: time) -> int:
     return value.hour * 60 + value.minute
 
 
-def _during(starts: time, ends: time, window: Window | None) -> bool:
+def during(starts: time, ends: time, window: Window | None) -> bool:
     if window is None:
         return True
     shared = min(_minutes(ends), _minutes(window[1])) - max(_minutes(starts), _minutes(window[0]))
     return shared >= MIN_OVERLAP_MINUTES
 
 
-def _window(wanted: Lookup, slots: list[dict[str, Any]]) -> tuple[Window | None, str]:
+def window_of(wanted: Lookup, slots: list[dict[str, Any]]) -> tuple[Window | None, str]:
     """The part of the day asked about, and how to say it."""
     if wanted.slot is not None:
         slot = next((slot for slot in slots if slot["number"] == wanted.slot), None)
@@ -270,7 +270,7 @@ def _window(wanted: Lookup, slots: list[dict[str, Any]]) -> tuple[Window | None,
     return window, f" after {wanted.after}" if wanted.after else f" before {wanted.before}"
 
 
-def _days(wanted: Lookup) -> list[int]:
+def days_of(wanted: Lookup) -> list[int]:
     return [DAYS.index(day.capitalize()) for day in wanted.weekdays]
 
 
@@ -278,14 +278,14 @@ def _marks(sources: list[Any]) -> str:
     return "".join(f"[{number}]" for number in range(1, len(sources) + 1))
 
 
-def _table(heads: list[str], rows: list[list[str]]) -> list[str]:
+def table(heads: list[str], rows: list[list[str]]) -> list[str]:
     lines = ["| " + " | ".join(heads) + " |", "|" + "---|" * len(heads)]
     return lines + ["| " + " | ".join(cell.replace("|", "/") for cell in row) + " |" for row in rows]
 
 
 def _classes(week: Week, wanted: Lookup) -> Found:
     shown, problem, unsure = week.classes, "", False
-    window, when = _window(wanted, week.slots)
+    window, when = window_of(wanted, week.slots)
     if wanted.slot is not None and window is None:
         return Found(missing=f"The timetable of {week.who} has no slot {wanted.slot}", final=True)
     if wanted.course:
@@ -297,7 +297,7 @@ def _classes(week: Week, wanted: Lookup) -> Found:
         labs = [item for item in shown if item.is_lab]
         problem = problem or ("" if labs else "None of these classes is marked as a lab.")
         shown = labs or shown
-    if days := _days(wanted):
+    if days := days_of(wanted):
         asked = listed([DAYS[day] for day in days])
         on_days = [item for item in shown if item.weekday in days]
         problem = problem or ("" if on_days else f"Nothing is scheduled on {asked}.")
@@ -306,7 +306,7 @@ def _classes(week: Week, wanted: Lookup) -> Found:
             return Found(week.sources([], [text]), direct=f"{text} [1]", settled=True)
         shown = on_days or shown
     if window:
-        then = [item for item in shown if _during(item.starts_at, item.ends_at, window)]
+        then = [item for item in shown if during(item.starts_at, item.ends_at, window)]
         on = f" on {listed([DAYS[day] for day in days])}" if days else ""
         problem = problem or ("" if then else f"{week.who} has no class{on}{when}.")
         shown = then or shown
@@ -328,33 +328,33 @@ def _classes(week: Week, wanted: Lookup) -> Found:
         opening = f"The week of {week.who}: {marks}"
     if len(shown) <= 3:
         lines = [
-            f"- **{DAYS[item.weekday]}**, {_span(item)}: {week.name(item)}" + (f", {item.room}" if item.room else "")
+            f"- **{DAYS[item.weekday]}**, {span(item)}: {week.name(item)}" + (f", {item.room}" if item.room else "")
             for item in shown
         ]
     else:
         rows, previous = [], -1
         for item in shown:
             day = f"**{DAYS[item.weekday]}**" if item.weekday != previous else ""
-            rows.append([day, _span(item), week.name(item), item.room or ""])
+            rows.append([day, span(item), week.name(item), item.room or ""])
             previous = item.weekday
         heads = ["Day", "Time", "Class", "Room"]
         if len({item.weekday for item in shown}) == 1:
             heads, rows = heads[1:], [row[1:] for row in rows]
-        lines = _table(heads, rows)
+        lines = table(heads, rows)
     text = "\n".join([opening, "", *lines])
     if any(item.is_lab and not item.room for item in shown):
         text += "\n\nThe timetable doesn't state the room of every lab."
     return Found(sources, direct=text, unsure=unsure)
 
 
-def _free_periods(week: Week, day: int, window: Window | None) -> tuple[list[str], list[str]]:
+def free_periods(week: Week, day: int, window: Window | None) -> tuple[list[str], list[str]]:
     """Free time and breaks of one day. Neighbouring free slots are joined."""
     taken = [item for item in week.classes if item.weekday == day]
     free: list[dict[str, Any]] = []
     pauses = []
     for slot in week.slots:
         starts, ends = time.fromisoformat(slot["starts"]), time.fromisoformat(slot["ends"])
-        if not _during(starts, ends, window) and window is not None:
+        if not during(starts, ends, window) and window is not None:
             continue
         if any(item.starts_at < ends and starts < item.ends_at for item in taken):
             continue
@@ -377,9 +377,9 @@ def _free_periods(week: Week, day: int, window: Window | None) -> tuple[list[str
 def _free(week: Week, wanted: Lookup) -> Found:
     if not week.slots:
         return _classes(week, wanted)
-    window, when = _window(wanted, week.slots)
-    days = _days(wanted) or sorted({item.weekday for item in week.classes})
-    found = {day: _free_periods(week, day, window) for day in days}
+    window, when = window_of(wanted, week.slots)
+    days = days_of(wanted) or sorted({item.weekday for item in week.classes})
+    found = {day: free_periods(week, day, window) for day in days}
     if len(days) == 1:
         free, pauses = found[days[0]]
         day = DAYS[days[0]]
@@ -388,13 +388,13 @@ def _free(week: Week, wanted: Lookup) -> Found:
         else:
             lines = [f"{week.who} has no free slot on {day}{when}. [1]"]
             held = [item for item in week.classes if item.weekday == days[0]]
-            held = [item for item in held if window and _during(item.starts_at, item.ends_at, window)]
-            lines += ["", *(f"- {_span(item)}: {week.name(item)}" for item in held)] if held else []
+            held = [item for item in held if window and during(item.starts_at, item.ends_at, window)]
+            lines += ["", *(f"- {span(item)}: {week.name(item)}" for item in held)] if held else []
         if pauses:
             lines += ["", f"Breaks: {listed(pauses)}."]
     else:
         rows = [[f"**{DAYS[day]}**", "; ".join(free) or "None"] for day, (free, _) in found.items()]
-        lines = [f"The free slots of {week.who}{when}: [1]", "", *_table(["Day", "Free"], rows)]
+        lines = [f"The free slots of {week.who}{when}: [1]", "", *table(["Day", "Free"], rows)]
     taken = [item for item in week.classes if item.weekday in days]
     return Found(week.sources([], [*lines, *map(week.line, taken)]), direct="\n".join(lines), settled=True)
 
@@ -422,7 +422,7 @@ def _staff(week: Week, wanted: Lookup) -> Found:
                 lines.append(f"Assisting in the lab: {helpers[name]}.")
     elif shown and wanted.about == "faculty":
         rows = [[name, listed(who) if who else "Not stated"] for name, who in teachers.items()]
-        lines.append("\n".join([f"Who teaches {week.who}:", "", *_table(["Course", "Faculty"], rows)]))
+        lines.append("\n".join([f"Who teaches {week.who}:", "", *table(["Course", "Faculty"], rows)]))
     if wanted.about == "contact":
         if wanted.course:
             lines.append("The timetable doesn't give their phone number or email.")
@@ -441,10 +441,10 @@ def _staff(week: Week, wanted: Lookup) -> Found:
 
 def _compare(group: str, weeks: list[Week], wanted: Lookup) -> Found:
     """Which sections have, or don't have, a class at some time."""
-    window, when = _window(wanted, next((week.slots for week in weeks if week.slots), []))
+    window, when = window_of(wanted, next((week.slots for week in weeks if week.slots), []))
     if wanted.slot is not None and window is None:
         return Found(missing=f"The timetables of {group} have no slot {wanted.slot}", final=True)
-    days = _days(wanted)
+    days = days_of(wanted)
     if wanted.free and not days:
         return Found(ask="On which day?", choices=[f"On {day}" for day in DAYS[1:6]])
     on = f" on {listed([DAYS[day] for day in days])}" if days else ""
@@ -455,7 +455,7 @@ def _compare(group: str, weeks: list[Week], wanted: Lookup) -> Found:
             item
             for item in classes
             if (not days or item.weekday in days)
-            and _during(item.starts_at, item.ends_at, window)
+            and during(item.starts_at, item.ends_at, window)
             and (item.is_lab or not wanted.labs_only)
         ]
     none = [week.section for week in weeks if not busy[week.section]]
@@ -484,11 +484,11 @@ def _compare(group: str, weeks: list[Week], wanted: Lookup) -> Found:
         for place, item in enumerate(busy[section]):
             label = f"**{section}** [{number[section]}]" if place == 0 else ""
             day = [] if len(days) == 1 else [DAYS[item.weekday]]
-            rows.append([label, *day, _span(item), by_section[section].name(item), item.room or ""])
+            rows.append([label, *day, span(item), by_section[section].name(item), item.room or ""])
     lines = [text]
     if rows and len(rows) <= MAX_ROWS:
         heads = ["Section", *([] if len(days) == 1 else ["Day"]), "Time", "Class", "Room"]
-        lines += ["", *(["The others have:", ""] if wanted.free and none else []), *_table(heads, rows)]
+        lines += ["", *(["The others have:", ""] if wanted.free and none else []), *table(heads, rows)]
     sources = []
     for week in weeks:
         has = busy[week.section]

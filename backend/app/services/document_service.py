@@ -30,17 +30,19 @@ from app.models import (
     ExamEntry,
     Notice,
     NoticeChunk,
+    PyqPaper,
     TimetableEntry,
 )
 from app.processing.common.pdf_reader import ExtractionError
 from app.processing.notices.metadata_extractor import read_notice, title_from_filename
 from app.processing.pipeline import Parsed, parse_file
-from app.services import audit, notice_service
+from app.services import audit, notice_service, pyq_service
 
 log = structlog.get_logger()
 MIME_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
-PICTURES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  # Only for notices.
-SUPPORTED = ("curriculum", "campus", "notice")  # Question papers get their own reader in a later milestone.
+PICTURES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  # For notices and papers.
+WITH_PICTURES = ("notice", "pyq")
+INBOXES = (("notices", "notice"), ("pyq", "pyq"))
 SUMMARY_TRIES = 4
 KEPT_TEXT = 40_000  # Characters of a notice kept to compare its versions.
 _pool: ArqRedis | None = None
@@ -69,10 +71,10 @@ async def enqueue(document_id: UUID) -> None:
 def problem_with(content: bytes, suffix: str, doc_type: str = "") -> str | None:
     if not content:
         return "The file is empty"
-    if doc_type == "notice" and suffix in PICTURES:
+    if doc_type in WITH_PICTURES and suffix in PICTURES:
         real = content.startswith(b"\xff\xd8\xff" if suffix != ".png" else b"\x89PNG\r\n\x1a\n")
         return None if real else "The file is not a picture"
-    if doc_type == "notice" and suffix not in MIME_TYPES:
+    if doc_type in WITH_PICTURES and suffix not in MIME_TYPES:
         return "Only PDF, JPG, PNG, text and Markdown files can be added"
     if suffix not in MIME_TYPES:
         return "Only PDF, text and Markdown files can be added"
@@ -150,22 +152,30 @@ def _set_aside(path: Path, outcome: str) -> None:
 
 
 async def scan_inbox(ctx: dict[str, Any]) -> None:
-    """Adds notices dropped into data/inbox/notices. A file counts once it stopped growing between two looks."""
+    """Adds files dropped into data/inbox/notices and data/inbox/pyq. A file counts once it stopped growing between
+    two looks."""
     seen: dict[Path, tuple[int, int]] = ctx.setdefault("inbox", {})
-    files = await asyncio.to_thread(_inbox_files, get_settings().inbox_root / "notices")
+    files: list[tuple[Path, tuple[int, int]]] = []
+    kinds: dict[Path, str] = {}
+    for folder, kind in INBOXES:
+        waiting = await asyncio.to_thread(_inbox_files, get_settings().inbox_root / folder)
+        files += waiting
+        kinds |= {path: kind for path, _ in waiting}
     for path, state in files:
         if seen.get(path) != state:
             continue
         limit = get_settings().max_upload_mb * 1024 * 1024
         content = await asyncio.to_thread(path.read_bytes) if state[0] <= limit else b""
-        problem = problem_with(content, path.suffix.lower(), "notice") if content else "The file is empty or too large"
+        problem = (
+            problem_with(content, path.suffix.lower(), kinds[path]) if content else "The file is empty or too large"
+        )
         async with get_sessionmaker()() as db:
             if problem:
                 audit.record(db, None, "document.refused", None, "document", None, filename=path.name, reason=problem)
                 await db.commit()
             else:
                 document_id, created = await add_document(
-                    db, content=content, filename=path.name, doc_type="notice", origin="watched_folder"
+                    db, content=content, filename=path.name, doc_type=kinds[path], origin="watched_folder"
                 )
                 if created:
                     await enqueue(document_id)
@@ -234,8 +244,6 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
         settings, metadata = get_settings(), dict(document.metadata_json)
         title = document.title or Path(document.filename).stem
         try:
-            if document.doc_type not in SUPPORTED:
-                raise ExtractionError("This kind of document can't be read yet")
             if document.doc_type == "curriculum" and not (
                 metadata.get("department_code") and metadata.get("regulation_year")
             ):
@@ -285,8 +293,15 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
 
 
 async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: list[list[float]]) -> None:
-    for model in (CurriculumChunk, CurriculumCourse, CampusChunk, TimetableEntry, ExamEntry, NoticeChunk):
+    tables = (CurriculumChunk, CurriculumCourse, CampusChunk, TimetableEntry, ExamEntry, NoticeChunk, PyqPaper)
+    for model in tables:
         await db.execute(delete(model).where(model.document_id == document.id))
+    if parsed.paper is not None:
+        kept = await pyq_service.store(db, document, parsed.paper, parsed.questions, vectors)
+        if not document.title:
+            await db.execute(update(Document).where(Document.id == document.id).values(title=kept["title"]))
+        parsed.report["units_from"] = kept["units_from"]
+        return
     owner = {"document_id": document.id}
     rows = [{**chunk, **owner, "embedding": vector} for chunk, vector in zip(parsed.chunks, vectors, strict=True)]
     if parsed.notice is not None:
