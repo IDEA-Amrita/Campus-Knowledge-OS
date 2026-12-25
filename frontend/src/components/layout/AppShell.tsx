@@ -1,0 +1,179 @@
+"use client";
+
+import {
+  BookOpen,
+  CalendarDays,
+  FileQuestion,
+  FolderOpen,
+  LoaderCircle,
+  LogOut,
+  Megaphone,
+  Menu,
+  MessageSquare,
+  ScrollText,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState, type ReactNode } from "react";
+import { Brand } from "@/components/layout/Brand";
+import { useAuth } from "@/lib/auth";
+import type { Role, User } from "@/types/api";
+
+interface Item {
+  label: string;
+  icon: LucideIcon;
+  href?: string;
+  roles?: Role[];
+}
+const main: Item[] = [
+  { label: "Assistant", icon: MessageSquare, href: "/assistant" },
+  { label: "Curriculum", icon: BookOpen },
+  { label: "Notices", icon: Megaphone },
+  { label: "Question papers", icon: FileQuestion },
+  { label: "Timetables", icon: CalendarDays },
+];
+const manage: Item[] = [
+  { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["department_admin", "platform_admin"] },
+  { label: "Audit log", icon: ScrollText, href: "/admin/audit", roles: ["platform_admin"] },
+];
+const roleNames: Record<Role, string> = {
+  student: "Student",
+  faculty: "Faculty",
+  department_admin: "Department administrator",
+  platform_admin: "Platform administrator",
+};
+
+function NavItem({ item, active, onNavigate }: { item: Item; active: boolean; onNavigate: () => void }) {
+  const Icon = item.icon;
+  const style = "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm";
+  if (!item.href) {
+    return (
+      <span className={`${style} text-soft`}>
+        <Icon size={17} /> {item.label}
+        <span className="ml-auto text-xs">Soon</span>
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={item.href}
+      onClick={onNavigate}
+      aria-current={active ? "page" : undefined}
+      className={`${style} transition-colors ${active ? "bg-tint font-medium text-accent" : "hover:bg-hover"}`}
+    >
+      <Icon size={17} /> {item.label}
+    </Link>
+  );
+}
+
+function Account({ user }: { user: User }) {
+  const { signOut } = useAuth();
+  const detail = [roleNames[user.role], user.department_code].filter(Boolean).join(", ");
+  return (
+    <div className="flex items-center gap-2 border-t border-line px-3 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{user.full_name}</p>
+        <p className="truncate text-xs text-soft">{detail}</p>
+      </div>
+      <button
+        onClick={() => void signOut()}
+        title="Sign out"
+        aria-label="Sign out"
+        className="rounded-lg p-2 text-soft hover:bg-hover hover:text-ink"
+      >
+        <LogOut size={17} />
+      </button>
+    </div>
+  );
+}
+
+export function AppShell({ children, roles }: { children: ReactNode; roles?: Role[] }) {
+  const { status, user, retry } = useAuth();
+  const router = useRouter();
+  const path = usePathname();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (status === "ready" && !user) router.replace("/login");
+  }, [status, user, router]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [open]);
+
+  if (status === "offline") {
+    return (
+      <main className="grid min-h-dvh place-content-center gap-3 px-5 text-center">
+        <p>The server can&apos;t be reached.</p>
+        <button onClick={retry} className="mx-auto rounded-lg border border-line px-4 py-2 text-sm hover:bg-hover">
+          Try again
+        </button>
+      </main>
+    );
+  }
+  if (!user) {
+    return (
+      <main className="grid min-h-dvh place-content-center text-soft">
+        <LoaderCircle className="animate-spin" aria-label="Loading" />
+      </main>
+    );
+  }
+
+  const allowed = manage.filter((item) => item.roles?.includes(user.role));
+  const nav = (items: Item[]) =>
+    items.map((item) => (
+      <NavItem key={item.label} item={item} active={path === item.href} onNavigate={() => setOpen(false)} />
+    ));
+
+  return (
+    <div className="flex h-dvh">
+      {open && (
+        <button
+          aria-label="Close menu"
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 z-10 bg-black/40 md:hidden"
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-20 flex w-64 flex-col bg-rail transition-transform md:static md:visible md:translate-x-0 ${open ? "visible translate-x-0" : "invisible -translate-x-full"}`}
+      >
+        <div className="flex h-14 items-center justify-between px-4">
+          <Brand />
+          <button
+            onClick={() => setOpen(false)}
+            aria-label="Close menu"
+            className="rounded-lg p-1.5 hover:bg-hover md:hidden"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <nav aria-label="Main" className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+          {nav(main)}
+          {allowed.length > 0 && <h2 className="px-2.5 pb-1 pt-5 text-xs font-medium text-soft">Manage</h2>}
+          {nav(allowed)}
+        </nav>
+        <Account user={user} />
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 px-3 md:hidden">
+          <button onClick={() => setOpen(true)} aria-label="Open menu" className="rounded-lg p-2 hover:bg-hover">
+            <Menu size={20} />
+          </button>
+          <Brand />
+        </header>
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          {roles && !roles.includes(user.role) ? (
+            <p className="p-8 text-soft">Your account does not have access to this page.</p>
+          ) : (
+            children
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

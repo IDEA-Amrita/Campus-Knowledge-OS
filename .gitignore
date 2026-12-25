@@ -17,15 +17,17 @@ htmlcov/
 
 # Node / frontend builds
 node_modules/
-frontend/dist/
-frontend/build/
 frontend/.next/
 *.tsbuildinfo
 
 # Local runtime data and generated archives
 backend/data/
-data/
+/data/*
+!/data/inbox/
+!/data/storage/
+/data/inbox/*/*
+/data/storage/*
+!/data/**/.gitkeep
 uploads/
-storage/
 *.zip
 *.log

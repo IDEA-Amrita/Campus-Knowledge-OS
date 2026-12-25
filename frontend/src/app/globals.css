@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+  --page: #ffffff;
+  --rail: #f6f5f4;
+  --raised: #ffffff;
+  --hover: #eceae8;
+  --line: #e3e0dd;
+  --ink: #1d1b1a;
+  --soft: #66605c;
+  --accent: #9c1c46;
+  --accent-strong: #821539;
+  --on-accent: #ffffff;
+  --tint: #fbeef2;
+  --good: #1c6b45;
+  --warn: #8a5300;
+  --bad: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #191817;
+    --rail: #131211;
+    --raised: #232120;
+    --hover: #2d2a29;
+    --line: #37332f;
+    --ink: #f1eeeb;
+    --soft: #a9a29c;
+    --accent: #ef87a5;
+    --accent-strong: #f6a5bb;
+    --on-accent: #2b0915;
+    --tint: #351b24;
+    --good: #7fd0a4;
+    --warn: #eab464;
+    --bad: #ff9c92;
+  }
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-rail: var(--rail);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
+  --color-tint: var(--tint);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --font-sans: var(--font-geist-sans);
+}
+
+@layer base {
+  body {
+    background: var(--page);
+    color: var(--ink);
+  }
+  button:not(:disabled),
+  a {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,46 +1,46 @@
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, Text, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, Identified
+
+# "campus" holds timetables, exam schedules, hostel, transport and similar public information.
+DOC_TYPES = ("curriculum", "notice", "pyq", "campus")
+STATUSES = ("pending", "processing", "indexed", "failed", "discarded")
+ORIGINS = ("admin_upload", "watched_folder", "cli_seed")
 
 
-class Base(DeclarativeBase):
-    pass
-
-
-class Document(Base):
+class Document(Identified, Base):
     __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint(f"doc_type IN {DOC_TYPES}", name="doc_type"),
+        CheckConstraint(f"status IN {STATUSES}", name="status"),
+        CheckConstraint(f"source_origin IN {ORIGINS}", name="source_origin"),
+        Index("idx_documents_permitted_roles", "permitted_roles", postgresql_using="gin"),
+        Index("idx_documents_permitted_depts", "permitted_departments", postgresql_using="gin"),
+    )
 
-    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
     filename: Mapped[str] = mapped_column(String(500))
-    sha256_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    doc_type: Mapped[str] = mapped_column(String(32), index=True)
-    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
-    content_type: Mapped[str] = mapped_column(String(255))
-    file_size_bytes: Mapped[int] = mapped_column(BigInteger)
-    storage_key: Mapped[str] = mapped_column(Text)
-    uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    metadata_json: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
-    permitted_roles: Mapped[list] = mapped_column(JSONB, default=lambda: ["student", "faculty", "department_admin", "platform_admin"])
-    permitted_departments: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
-    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-    versions: Mapped[list["DocumentVersion"]] = relationship(back_populates="document", cascade="all, delete-orphan")
-
-
-class DocumentVersion(Base):
-    __tablename__ = "document_versions"
-    __table_args__ = (UniqueConstraint("document_id", "version_number"),)
-
-    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
-    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
-    version_number: Mapped[int] = mapped_column(Integer)
-    sha256_hash: Mapped[str] = mapped_column(String(64))
-    metadata_json: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
-    parser_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    document: Mapped[Document] = relationship(back_populates="versions")
+    title: Mapped[str | None] = mapped_column(String(500))
+    source_url: Mapped[str | None] = mapped_column(Text)
+    storage_path: Mapped[str] = mapped_column(String(1000))
+    mime_type: Mapped[str] = mapped_column(String(100), server_default="application/pdf")
+    sha256_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    doc_type: Mapped[str] = mapped_column(String(50), index=True)
+    status: Mapped[str] = mapped_column(String(50), server_default="pending", index=True)
+    source_origin: Mapped[str] = mapped_column(String(50), server_default="admin_upload")
+    file_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    page_count: Mapped[int | None]
+    uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    permitted_roles: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("""'["student","faculty","department_admin","platform_admin"]'::jsonb""")
+    )
+    # NULL means every department.
+    permitted_departments: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    ingested_at: Mapped[datetime | None]
