@@ -20,6 +20,8 @@ class DocumentItem(BaseModel):
     permitted_departments: list[str] | None
     error_message: str | None
     created_at: datetime
+    notice_id: UUID | None = None
+    notice_status: str | None = None
 
 
 class DocumentStatus(DocumentItem, Envelope):

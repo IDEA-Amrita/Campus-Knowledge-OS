@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     questions_per_minute: int = 12
 
     storage_root: Path = Path("../data/storage")
+    inbox_root: Path = Path("../data/inbox")  # Files dropped into its folders are added by the worker.
     max_upload_mb: int = 50
     extraction_processes: int = Field(default=2, ge=1, le=8)
     ocr_max_pages: int = 60

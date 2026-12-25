@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DB, Admin, PlatformAdmin
 from app.core.config import get_settings
 from app.core.exceptions import AppError
-from app.models import AuditLog, Document, User
+from app.models import AuditLog, Document, Notice, User
 from app.schemas.admin import AuditItem, AuditList, DocumentItem, DocumentList, DocumentStatus, UploadResponse
 from app.schemas.auth import CurrentUser, Role
-from app.services import audit, document_service
+from app.schemas.notice import NoticeStatus, PendingItem, PendingList, ReviewItem, VerifyRequest
+from app.services import audit, document_service, notice_service
 from app.services.rbac import DocType, manager_scope
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -37,10 +38,21 @@ async def documents(
     if status:
         query = query.where(Document.status == status)
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = await db.scalars(query.order_by(Document.created_at.desc(), Document.id).limit(limit).offset(offset))
-    return DocumentList(
-        items=[DocumentItem.model_validate(row) for row in rows], total=total, request_id=request.state.request_id
+    rows = list(await db.scalars(query.order_by(Document.created_at.desc(), Document.id).limit(limit).offset(offset)))
+    found = await db.execute(
+        select(Notice.document_id, Notice.id, Notice.status, Notice.title).where(
+            Notice.document_id.in_([row.id for row in rows])
+        )
     )
+    notices = {row.document_id: row for row in found}
+    items = []
+    for row in rows:
+        item = DocumentItem.model_validate(row)
+        if notice := notices.get(row.id):
+            item.notice_id, item.notice_status = notice.id, notice.status
+            item.title = item.title or notice.title
+        items.append(item)
+    return DocumentList(items=items, total=total, request_id=request.state.request_id)
 
 
 def _departments(user: CurrentUser, asked: list[str]) -> list[str] | None:
@@ -59,7 +71,7 @@ async def upload(
     db: DB,
     user: Admin,
     file: UploadFile,
-    doc_type: Annotated[Literal["curriculum", "campus"], Form()],
+    doc_type: Annotated[Literal["curriculum", "campus", "notice"], Form()],
     title: Annotated[str | None, Form(max_length=300)] = None,
     department_code: Annotated[str | None, Form(max_length=20, pattern=r"^[A-Za-z0-9-]+$")] = None,
     regulation_year: Annotated[str | None, Form(pattern=r"^20\d{2}$")] = None,
@@ -72,7 +84,7 @@ async def upload(
     if len(content) > limit * 1024 * 1024:
         raise AppError(413, "FILE_TOO_LARGE", f"The file is larger than {limit} MB")
     filename = Path((file.filename or "document").replace("\\", "/")).name
-    if problem := document_service.problem_with(content, Path(filename).suffix.lower()):
+    if problem := document_service.problem_with(content, Path(filename).suffix.lower(), doc_type):
         raise AppError(422, "VALIDATION_ERROR", problem)
     if doc_type == "curriculum" and not (department_code and regulation_year):
         raise AppError(422, "VALIDATION_ERROR", "Give the programme code and regulation year of the curriculum")
@@ -82,7 +94,8 @@ async def upload(
         content=content,
         filename=filename,
         doc_type=doc_type,
-        title=(title or "").strip() or Path(filename).stem,
+        # The title of a notice is read from the notice.
+        title=(title or "").strip() or (None if doc_type == "notice" else Path(filename).stem),
         metadata={key: value for key, value in details.items() if value},
         # Platform administrators see everything, so their role is always kept.
         permitted_roles=sorted({*permitted_roles, "platform_admin"}) if permitted_roles else None,
@@ -127,6 +140,48 @@ async def retry(request: Request, db: DB, user: Admin, document_id: UUID) -> Doc
     await document_service.enqueue(document_id)
     await db.refresh(document)
     return await document_status(request, db, user, document_id)
+
+
+@router.get("/notices/pending")
+async def pending_notices(
+    request: Request,
+    db: DB,
+    user: Admin,
+    status: NoticeStatus = "pending_verification",
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> PendingList:
+    query = select(Notice).join(Document, Document.id == Notice.document_id)
+    query = query.where(manager_scope(user), Notice.status == status)
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    # The oldest waits longest. Decided notices are listed newest first.
+    order = Notice.created_at.asc() if status == "pending_verification" else Notice.updated_at.desc()
+    rows = await db.scalars(query.order_by(order, Notice.id).limit(limit).offset(offset))
+    items = [
+        PendingItem(
+            id=row.id,
+            document_id=row.document_id,
+            title=row.title,
+            status=row.status,
+            issue_date=row.issue_date,
+            created_at=row.created_at,
+            issuing_authority=row.issuing_authority,
+            has_revision_candidate=row.revision_candidate_id is not None,
+        )
+        for row in rows
+    ]
+    return PendingList(items=items, total=total, request_id=request.state.request_id)
+
+
+@router.get("/notices/{notice_id}")
+async def review_notice(request: Request, db: DB, user: Admin, notice_id: UUID) -> ReviewItem:
+    return await notice_service.review(db, user, notice_id, request.state.request_id)
+
+
+@router.post("/notices/{notice_id}/verify")
+async def verify_notice(request: Request, db: DB, user: Admin, notice_id: UUID, asked: VerifyRequest) -> ReviewItem:
+    await notice_service.decide(db, user, notice_id, asked, request)
+    return await notice_service.review(db, user, notice_id, request.state.request_id)
 
 
 @router.get("/audit-log")

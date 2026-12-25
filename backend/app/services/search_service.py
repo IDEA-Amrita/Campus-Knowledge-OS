@@ -9,13 +9,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.ai.embeddings import get_embeddings
-from app.models import CampusChunk, CurriculumChunk, Document
+from app.models import CampusChunk, CurriculumChunk, Document, NoticeChunk
 from app.schemas.auth import CurrentUser
 from app.services.rbac import reader_scope
 
-Area = Literal["curriculum", "campus"]
+Area = Literal["curriculum", "campus", "notices"]
 CANDIDATES = 24
-_MODELS: dict[Area, Any] = {"curriculum": CurriculumChunk, "campus": CampusChunk}
+_MODELS: dict[Area, Any] = {
+    "curriculum": CurriculumChunk,
+    "campus": CampusChunk,
+    "notices": NoticeChunk,
+}
 
 
 @dataclass

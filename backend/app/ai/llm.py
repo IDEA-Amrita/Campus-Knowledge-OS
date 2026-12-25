@@ -23,6 +23,8 @@ SLOW_COOLDOWN_SECONDS = 300  # A model that hangs costs the reader time, so it r
 
 
 FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "custom"]
+# Gemini writes better Tamil, and nobody is watching a cursor while it does.
+WRITER_ORDER = ["main", "fast", "backup", "groq", "groq_backup", "custom"]
 MAIN_ORDER = ["groq", "fast", "groq_backup", "backup", "main", "groq_fast", "custom"]
 
 
@@ -139,8 +141,10 @@ def _rest_seconds(error: Exception) -> float:
 class FallbackLLM(LLMProvider):
     """Tries each model in turn. One that failed rests for as long as it asked for, or about a minute."""
 
-    def __init__(self, providers: list[LLMProvider], resting: dict[str, float]) -> None:
-        self.name, self.providers, self._resting = "fallback", providers, resting
+    def __init__(
+        self, providers: list[LLMProvider], resting: dict[str, float], patience: float = FIRST_REPLY_SECONDS
+    ) -> None:
+        self.name, self.providers, self._resting, self._patience = "fallback", providers, resting, patience
 
     async def _turns(self) -> AsyncIterator[LLMProvider]:
         """Every model that is ready, then the first one to become ready again, if that is soon."""
@@ -166,7 +170,7 @@ class FallbackLLM(LLMProvider):
     ) -> T:
         async for provider in self._turns():
             try:
-                async with asyncio.timeout(FIRST_REPLY_SECONDS):
+                async with asyncio.timeout(self._patience):
                     return await provider.generate_json(system_prompt, user_prompt, response_schema, temperature)
             except Exception as error:
                 self._failed(provider, error)
@@ -177,7 +181,7 @@ class FallbackLLM(LLMProvider):
             started = False
             try:
                 stream = provider.stream_text(system_prompt, user_prompt, temperature)
-                async with asyncio.timeout(FIRST_REPLY_SECONDS):
+                async with asyncio.timeout(self._patience):
                     first = await anext(stream, None)
                 if first is None:
                     raise ValueError("empty reply")
@@ -212,9 +216,9 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
     return providers, {}
 
 
-def get_llm(fast: bool = False) -> LLMProvider:
-    order = FAST_ORDER if fast else MAIN_ORDER
+def get_llm(fast: bool = False, *, writer: bool = False, patience: float = FIRST_REPLY_SECONDS) -> LLMProvider:
+    order = WRITER_ORDER if writer else FAST_ORDER if fast else MAIN_ORDER
     if get_settings().llm_provider == "openai_compat":
         order = ["custom", *order[:-1]]
     providers, resting = _providers()
-    return FallbackLLM([providers[name] for name in order if name in providers], resting)
+    return FallbackLLM([providers[name] for name in order if name in providers], resting, patience)

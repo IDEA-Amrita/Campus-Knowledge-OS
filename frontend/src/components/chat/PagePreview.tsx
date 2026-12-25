@@ -1,8 +1,8 @@
 "use client";
 
 import { ExternalLink, LoaderCircle, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { request } from "@/lib/api";
+import { useEffect, useRef } from "react";
+import { usePageImage } from "@/lib/usePageImage";
 
 export interface Source {
   document_id: string;
@@ -14,8 +14,7 @@ export interface Source {
 
 /** The original page beside the answer, or over it on small screens. */
 export function PagePreview({ source, onClose }: { source: Source; onClose: () => void }) {
-  const [image, setImage] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const { image, error } = usePageImage(source.document_id, source.page);
   const close = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -24,23 +23,6 @@ export function PagePreview({ source, onClose }: { source: Source; onClose: () =
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [onClose]);
-
-  useEffect(() => {
-    const loading = new AbortController();
-    let url: string | null = null;
-    request(`/documents/${source.document_id}/page/${source.page}`, { signal: loading.signal })
-      .then((response) => response.blob())
-      .then((picture) => {
-        if (loading.signal.aborted) return;
-        url = URL.createObjectURL(picture);
-        setImage(url);
-      })
-      .catch((problem: Error) => !loading.signal.aborted && setError(problem.message));
-    return () => {
-      loading.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [source.document_id, source.page]);
 
   return (
     <aside

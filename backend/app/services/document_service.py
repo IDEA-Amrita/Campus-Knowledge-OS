@@ -12,11 +12,12 @@ import structlog
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from fastapi import Request
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.embeddings import get_embeddings
+from app.ai.notice_reader import read_with_model
 from app.core.config import get_settings
 from app.core.database import get_sessionmaker
 from app.core.storage import get_storage
@@ -27,15 +28,21 @@ from app.models import (
     CurriculumPrerequisite,
     Document,
     ExamEntry,
+    Notice,
+    NoticeChunk,
     TimetableEntry,
 )
 from app.processing.common.pdf_reader import ExtractionError
+from app.processing.notices.metadata_extractor import read_notice, title_from_filename
 from app.processing.pipeline import Parsed, parse_file
-from app.services import audit
+from app.services import audit, notice_service
 
 log = structlog.get_logger()
 MIME_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
-SUPPORTED = ("curriculum", "campus")  # Notices and question papers get their own readers in later milestones.
+PICTURES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  # Only for notices.
+SUPPORTED = ("curriculum", "campus", "notice")  # Question papers get their own reader in a later milestone.
+SUMMARY_TRIES = 4
+KEPT_TEXT = 40_000  # Characters of a notice kept to compare its versions.
 _pool: ArqRedis | None = None
 
 
@@ -59,9 +66,14 @@ async def enqueue(document_id: UUID) -> None:
     await pool.enqueue_job("ingest_document", str(document_id), _job_id=f"ingest:{document_id}")
 
 
-def problem_with(content: bytes, suffix: str) -> str | None:
+def problem_with(content: bytes, suffix: str, doc_type: str = "") -> str | None:
     if not content:
         return "The file is empty"
+    if doc_type == "notice" and suffix in PICTURES:
+        real = content.startswith(b"\xff\xd8\xff" if suffix != ".png" else b"\x89PNG\r\n\x1a\n")
+        return None if real else "The file is not a picture"
+    if doc_type == "notice" and suffix not in MIME_TYPES:
+        return "Only PDF, JPG, PNG, text and Markdown files can be added"
     if suffix not in MIME_TYPES:
         return "Only PDF, text and Markdown files can be added"
     if suffix == ".pdf" and b"%PDF-" not in content[:1024]:
@@ -94,7 +106,7 @@ async def add_document(
         "title": title,
         "source_url": source_url,
         "storage_path": key,
-        "mime_type": MIME_TYPES[suffix],
+        "mime_type": (MIME_TYPES | PICTURES)[suffix],
         "sha256_hash": digest,
         "doc_type": doc_type,
         "source_origin": origin,
@@ -120,6 +132,47 @@ async def add_document(
     return document_id, True
 
 
+def _inbox_files(folder: Path) -> list[tuple[Path, tuple[int, int]]]:
+    if not folder.is_dir():
+        return []
+    files = [path for path in sorted(folder.iterdir()) if path.is_file() and not path.name.startswith((".", "~"))]
+    return [(path, (path.stat().st_size, path.stat().st_mtime_ns)) for path in files]
+
+
+def _set_aside(path: Path, outcome: str) -> None:
+    """Moves a file that was dealt with. Nothing dropped into the inbox is ever deleted."""
+    folder = path.parent / outcome
+    folder.mkdir(exist_ok=True)
+    target = folder / path.name
+    if target.exists():
+        target = folder / f"{path.stem}-{datetime.now(UTC):%Y%m%d%H%M%S%f}{path.suffix}"
+    path.rename(target)
+
+
+async def scan_inbox(ctx: dict[str, Any]) -> None:
+    """Adds notices dropped into data/inbox/notices. A file counts once it stopped growing between two looks."""
+    seen: dict[Path, tuple[int, int]] = ctx.setdefault("inbox", {})
+    files = await asyncio.to_thread(_inbox_files, get_settings().inbox_root / "notices")
+    for path, state in files:
+        if seen.get(path) != state:
+            continue
+        limit = get_settings().max_upload_mb * 1024 * 1024
+        content = await asyncio.to_thread(path.read_bytes) if state[0] <= limit else b""
+        problem = problem_with(content, path.suffix.lower(), "notice") if content else "The file is empty or too large"
+        async with get_sessionmaker()() as db:
+            if problem:
+                audit.record(db, None, "document.refused", None, "document", None, filename=path.name, reason=problem)
+                await db.commit()
+            else:
+                document_id, created = await add_document(
+                    db, content=content, filename=path.name, doc_type="notice", origin="watched_folder"
+                )
+                if created:
+                    await enqueue(document_id)
+        await asyncio.to_thread(_set_aside, path, "refused" if problem else "processed")
+    ctx["inbox"] = dict(files)
+
+
 async def requeue_waiting(ctx: dict[str, Any]) -> None:
     """Picks up documents whose job was lost, for example when Redis or the worker stopped."""
     async with get_sessionmaker()() as db:
@@ -132,6 +185,42 @@ async def requeue_waiting(ctx: dict[str, Any]) -> None:
         )
         for document_id in rows:
             await enqueue(document_id)
+
+
+async def summarise_waiting(_: dict[str, Any]) -> None:
+    """Writes a missing short version later, because the free language models are often busy. One notice at a time."""
+    async with get_sessionmaker()() as db:
+        tries = func.coalesce(Document.metadata_json["extraction"]["summary_tries"].as_integer(), 0)
+        document = await db.scalar(
+            select(Document)
+            .join(Notice, Notice.document_id == Document.id)
+            .where(
+                Document.status == "indexed",
+                Notice.status == "pending_verification",
+                Notice.plain_summary.is_(None),
+                tries < SUMMARY_TRIES,
+            )
+            .order_by(tries, Document.created_at.desc())
+            .limit(1)
+        )
+        if document is None:
+            return
+        report = dict(document.metadata_json["extraction"])
+        pages = [notice_service.text_of(document)]
+        facts, read_by = await read_with_model(read_notice(pages, pages), pages)
+        if read_by == "rules":
+            return  # Nobody was free. That does not count as a try.
+        # The dates stay as they are, because an administrator may be checking them right now.
+        await db.execute(
+            update(Notice)
+            .where(Notice.document_id == document.id, Notice.status == "pending_verification")
+            .values(plain_summary=facts["plain_summary"])
+        )
+        report["summary_tries"] = report.get("summary_tries", 0) + 1
+        if report["read_by"] == "rules" and facts["plain_summary"]:
+            report["read_by"] = "rules_and_model"
+        document.metadata_json = {**document.metadata_json, "extraction": report}
+        await db.commit()
 
 
 async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
@@ -164,6 +253,14 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
             )
             if not parsed.chunks:
                 raise ExtractionError("No readable text was found")
+            if parsed.notice is not None:
+                parsed.notice, parsed.report["read_by"] = await read_with_model(parsed.notice, parsed.pages)
+                parsed.report["text"] = "\n".join(parsed.pages)[:KEPT_TEXT]
+                name = document.title or parsed.notice["title"] or title_from_filename(document.filename)
+                issued = parsed.notice["issue_date"]
+                heading = f"{name} (notice issued {issued.day} {issued:%B %Y})" if issued else f"{name} (notice)"
+                for chunk in parsed.chunks:
+                    chunk["content"] = f"{heading}\n{chunk['content']}"
             vectors = await get_embeddings().embed_documents([chunk["content"] for chunk in parsed.chunks])
             await _store(db, document, parsed, vectors)
             status, error = "indexed", None
@@ -188,10 +285,14 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
 
 
 async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: list[list[float]]) -> None:
-    for model in (CurriculumChunk, CurriculumCourse, CampusChunk, TimetableEntry, ExamEntry):
+    for model in (CurriculumChunk, CurriculumCourse, CampusChunk, TimetableEntry, ExamEntry, NoticeChunk):
         await db.execute(delete(model).where(model.document_id == document.id))
     owner = {"document_id": document.id}
     rows = [{**chunk, **owner, "embedding": vector} for chunk, vector in zip(parsed.chunks, vectors, strict=True)]
+    if parsed.notice is not None:
+        notice = await notice_service.store(db, document, parsed.notice, parsed.pages)
+        await db.execute(insert(NoticeChunk), [{**row, "notice_id": notice.id} for row in rows])
+        return
     if document.doc_type == "campus":
         await db.execute(insert(CampusChunk), rows)
         if parsed.classes:

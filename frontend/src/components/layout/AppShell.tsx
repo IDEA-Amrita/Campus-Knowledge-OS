@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BadgeCheck,
   BookOpen,
   CalendarDays,
   FileQuestion,
@@ -21,6 +22,7 @@ import { Conversations } from "@/components/chat/Conversations";
 import { Brand } from "@/components/layout/Brand";
 import { ThemeSwitch } from "@/components/layout/ThemeSwitch";
 import { useAuth } from "@/lib/auth";
+import { useCounts } from "@/lib/useCounts";
 import type { Role, User } from "@/types/api";
 
 interface Item {
@@ -28,16 +30,19 @@ interface Item {
   icon: LucideIcon;
   href?: string;
   roles?: Role[];
+  /** Which number to show beside it. */
+  count?: "due" | "pending";
 }
 const main: Item[] = [
   { label: "New chat", icon: SquarePen, href: "/assistant" },
   { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
-  { label: "Notices", icon: Megaphone },
+  { label: "Notices", icon: Megaphone, href: "/notices", count: "due" },
   { label: "Question papers", icon: FileQuestion },
   { label: "Timetables", icon: CalendarDays },
 ];
 const manage: Item[] = [
   { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["department_admin", "platform_admin"] },
+  { label: "Check notices", icon: BadgeCheck, href: "/admin/verify", count: "pending", roles: ["department_admin", "platform_admin"] },
   { label: "Audit log", icon: ScrollText, href: "/admin/audit", roles: ["platform_admin"] },
 ];
 const roleNames: Record<Role, string> = {
@@ -47,7 +52,12 @@ const roleNames: Record<Role, string> = {
   platform_admin: "Platform administrator",
 };
 
-function NavItem({ item, active, onNavigate }: { item: Item; active: boolean; onNavigate: () => void }) {
+function isActive(path: string, href?: string) {
+  if (!href || href === "/assistant") return false;
+  return path === href || (href === "/notices" && path.startsWith("/notices/"));
+}
+
+function NavItem({ item, active, count, onNavigate }: { item: Item; active: boolean; count: number; onNavigate: () => void }) {
   const Icon = item.icon;
   const style = "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm";
   if (!item.href) {
@@ -66,6 +76,12 @@ function NavItem({ item, active, onNavigate }: { item: Item; active: boolean; on
       className={`${style} press ${active ? "bg-tint font-medium text-accent" : "hover:bg-hover"}`}
     >
       <Icon size={17} /> {item.label}
+      {count > 0 && (
+        <span className="ml-auto rounded-full bg-accent px-1.5 text-xs font-medium leading-5 text-on-accent">
+          {count}
+          <span className="sr-only">{item.count === "due" ? " reminders due" : " to check"}</span>
+        </span>
+      )}
     </Link>
   );
 }
@@ -97,6 +113,7 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
   const router = useRouter();
   const path = usePathname();
   const [open, setOpen] = useState(false);
+  const counts = useCounts(user?.role, path);
 
   useEffect(() => {
     if (status === "ready" && !user) router.replace("/login");
@@ -130,7 +147,7 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
   const allowed = manage.filter((item) => item.roles?.includes(user.role));
   const nav = (items: Item[]) =>
     items.map((item) => (
-      <NavItem key={item.label} item={item} active={path === item.href && item.href !== "/assistant"} onNavigate={() => setOpen(false)} />
+      <NavItem key={item.label} item={item} active={isActive(path, item.href)} count={item.count ? counts[item.count] : 0} onNavigate={() => setOpen(false)} />
     ));
 
   return (

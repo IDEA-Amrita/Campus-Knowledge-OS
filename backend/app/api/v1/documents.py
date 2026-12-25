@@ -6,14 +6,14 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.api.deps import DB, User
 from app.core.exceptions import AppError
 from app.core.storage import get_storage
 from app.models import Document
 from app.processing.common.page_image import render_page
-from app.services.rbac import reader_scope
+from app.services.rbac import manager_scope, reader_scope
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -38,7 +38,9 @@ async def page_image(
     scale: Annotated[float, Query(ge=0.5, le=3)] = 2.0,
 ) -> Response:
     """The original page as a picture. The answer is the same whether a document is hidden or doesn't exist."""
-    document = await db.scalar(select(Document).where(Document.id == document_id, reader_scope(user)))
+    document = await db.scalar(
+        select(Document).where(Document.id == document_id, or_(reader_scope(user), manager_scope(user)))
+    )
     if document is None:
         raise AppError(403, "FORBIDDEN", "You can't open this document")
     path = get_storage().path(document.storage_path)

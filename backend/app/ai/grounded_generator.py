@@ -19,6 +19,11 @@ _TIME = re.compile(r"\b(\d{1,2})[:.](\d{2})\b")
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
 _DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}\b", re.IGNORECASE)
+# The first days of "25th and 28th September" or "10-12 October".
+_LISTED_DAY = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?=(?:\s*(?:,|and|&|to|[-\u2013])\s*\d{{1,2}}(?:st|nd|rd|th)?)+\s+(?:of\s+)?{_MONTH}\b)",
+    re.IGNORECASE,
+)
 _MONTH_DAY = re.compile(rf"\b{_MONTH}\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
 _NUMERIC_DATE = re.compile(r"\b(\d{1,2})\s?[./-]\s?(\d{1,2})\s?[./-]\s?(?:20)?\d{2}\b")
 _AMOUNT = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:credits?|marks?|%|rupees)|(?:₹|\bRs\.?)\s*([\d,]+)", re.IGNORECASE)
@@ -59,6 +64,7 @@ def _times(text: str) -> set[tuple[int, int]]:
 
 def _dates(text: str) -> set[tuple[int, int]]:
     found = {(int(day), _MONTHS.index(month.lower()) + 1) for day, month in _DAY_MONTH.findall(text)}
+    found |= {(int(day), _MONTHS.index(month.lower()) + 1) for day, month in _LISTED_DAY.findall(text)}
     found |= {(int(day), _MONTHS.index(month.lower()) + 1) for month, day in _MONTH_DAY.findall(text)}
     return found | {(int(day), int(month)) for day, month in _NUMERIC_DATE.findall(text)}
 

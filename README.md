@@ -9,9 +9,9 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | Milestone | What it adds | Status |
 |---|---|---|
 | M0 | Accounts, access rules, database, app layout | Done |
-| M1 | Document upload, curriculum and campus answers, chat with memory | In review |
-| M2 | Curriculum accuracy and a 50-question evaluation | |
-| M3 | Notices with administrator review | |
+| M1 | Document upload, curriculum and campus answers, chat with memory | Done |
+| M2 | Curriculum accuracy and a 60-question evaluation | Done |
+| M3 | Notices with administrator review | In review |
 | M4 | Question papers | |
 | M5 | Full testing and release | |
 
@@ -42,6 +42,14 @@ uv run python scripts/ingest_cli.py --manifest ../data/import/manifest.jsonl
 ```
 
 `scripts/ingest_cli.py --help` describes the format. The worker reads them in the background. The first run downloads the search model (about 110 MB). Files that list student roll numbers are refused.
+
+## Notices
+
+Add a circular on the Documents page, or drop the file into `data/inbox/notices/`. PDFs, scans and photos work. The worker reads the title, dates, venue and audience, usually within 15 seconds, and moves the file to `processed/` (or `refused/`, when it can't be read).
+
+Nothing reaches students yet. An administrator compares what was read with the original under **Check notices**, corrects it and approves it. If the notice looks like a newer version of a live one, the page shows what changed and asks whether it replaces the old one.
+
+Students then see it if it is meant for their role, department, batch and degree. They can read a short version in English or Tamil and set a reminder, which appears inside the website.
 
 ## Work on it
 

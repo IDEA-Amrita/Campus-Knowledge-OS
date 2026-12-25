@@ -7,7 +7,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -23,6 +23,7 @@ DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 EXAM_NAMES = {"midterm": "Midterm", "end_semester": "End semester", "missed_midterm": "Missed midterm"}
 MIN_COURSE_SCORE = 0.7
 SURE_COURSE_SCORE = 0.85
+FINAL_PROJECT = "final year project"
 
 
 @dataclass
@@ -218,7 +219,17 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         programme = None
         rows = list((await db.execute(query)).all())
     unsure = False
-    if wanted.course and not code:
+    project = (wanted.course or "").lower() in (FINAL_PROJECT, "project")
+    if project:
+        # It is printed as phases over the last semesters, not under this name.
+        rows = [row for row in rows if row[0].semester and re.search(r"\bproject\b", row[0].course_name, re.IGNORECASE)]
+        ends = max((row[0].semester or 0 for row in rows), default=0)
+        rows = [
+            row for row in rows if (row[0].semester or 0) >= ends - 2 and "management" not in row[0].course_name.lower()
+        ]
+        rows = [row for row in rows if row[0].semester == wanted.semester] or rows
+        rows.sort(key=lambda row: row[0].semester or 0)
+    elif wanted.course and not code:
         scored = [(course_score(wanted.course, None, row[0].course_name), row) for row in rows]
         rows = best(rows, lambda row: course_score(wanted.course or "", None, row[0].course_name))
         unsure = bool(rows) and max(score for score, _ in scored) < SURE_COURSE_SCORE
@@ -242,6 +253,8 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         # A batch year is often given in place of the regulation, which stays in force until the next one.
         regulation = next((year for year in years if year <= regulation), years[0])
     rows = [row for row in rows if row[0].regulation_year == regulation]
+    if wanted.topic:
+        return await _teaching(db, rows, wanted.topic, f"{programme} {regulation}")
     if wanted.course:
         # The reader's own programme first, then the department that the code is named after.
         rows.sort(
@@ -454,6 +467,39 @@ async def _course_part(
     )
 
 
+async def _teaching(db: AsyncSession, rows: list[Any], topic: str, programme: str) -> Found:
+    """The courses of one curriculum whose printed description names a topic."""
+    known = {row[0].id: row for row in rows}
+    chunk = CurriculumChunk
+    query = select(chunk).where(chunk.course_id.in_(known), chunk.metadata_json["part"].as_string().is_not(None))
+    query = query.where(chunk.metadata_json["part"].as_string().in_(("unit", "syllabus", "objectives", "outcomes")))
+    query = query.order_by(chunk.metadata_json["order"].as_integer()).options(defer(chunk.embedding))
+    found = list(await db.scalars(query.where(chunk.search.op("@@")(func.phraseto_tsquery("english", topic)))))
+    by_course: dict[UUID, CurriculumChunk] = {}
+    for passage in found:
+        if passage.course_id is None:
+            continue
+        kept = by_course.get(passage.course_id)
+        # The unit that teaches it says more than an outcome that mentions it.
+        if kept is None or ("unit_number" in passage.metadata_json and "unit_number" not in kept.metadata_json):
+            by_course[passage.course_id] = passage
+    if not by_course:
+        return Found(missing=f"No course description in the {programme} curriculum names {topic}")
+    ordered = sorted(by_course, key=lambda key: known[key][0].semester or 99)[:8]
+    evidence, lines = [], []
+    for number, key in enumerate(ordered, 1):
+        (item, document), passage = known[key], by_course[key]
+        unit = passage.metadata_json.get("unit_number")
+        where = [f"unit {unit}"] if unit else []
+        where.append(f"semester {item.semester}" if item.semester else "elective")
+        content = f"{passage.content}\n{_course_line(item)}"
+        evidence.append(evidence_from(document, passage.page_number, f"{item.course_code} {item.course_name}", content))
+        lines.append(f"- **{item.course_name}** ({item.course_code}), {', '.join(where)} [{number}]")
+    said = f"In the {programme} curriculum, {topic} comes up in:"
+    more = f"\n\n{len(by_course) - 8} more courses mention it." if len(by_course) > 8 else ""
+    return Found(evidence, direct=f"{said}\n\n" + "\n".join(lines) + more, settled=True)
+
+
 # So that a missing entry is not taken for a permission.
 NOT_STATED = "Prerequisites: the document states none, and it does not say whether other courses are expected first"
 
@@ -491,7 +537,10 @@ async def _course_details(
             elif stated:
                 said.append(f"{name} needs: {stated.rstrip('.')} [{len(evidence)}].")
             else:
-                said.append(f"The curriculum doesn't state any prerequisites for {name} {mark}.")
+                said.append(
+                    f"The curriculum doesn't state any prerequisites for {name} {mark}. "
+                    "That isn't a confirmation that none are expected, so check with your department."
+                )
         elif about is None and item.credits is not None:
             hours = f" (L-T-P {_hours(item)})" if _hours(item) else ""
             if item.practical_hours:

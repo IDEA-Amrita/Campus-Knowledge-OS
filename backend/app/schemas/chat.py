@@ -13,7 +13,7 @@ Weekday = Literal["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 class Lookup(BaseModel):
     """One thing to look up. Fields that the question does not settle stay null."""
 
-    tool: Literal["timetable", "exams", "courses", "search"]
+    tool: Literal["timetable", "exams", "courses", "notices", "search"]
     degree: str | None = Field(default=None, description="BTech, MTech, BSc, MSc or IMSc when stated")
     programme: str | None = Field(default=None, description="Programme code or name, such as CSE")
     section: str | None = Field(default=None, description="One letter, such as B")
@@ -29,6 +29,7 @@ class Lookup(BaseModel):
         Literal["prerequisites", "syllabus", "textbooks", "objectives", "outcomes", "evaluation", "faculty", "contact"]
         | None
     ) = Field(default=None, description="What is asked about a course; faculty and contact go with the timetable tool")
+    topic: str | None = Field(default=None, description="A topic, when asked which courses teach it")
     unit: int | None = Field(default=None, description="Unit number of a syllabus, when one is named")
     free: bool = Field(default=False, description="Asks when there is no class")
     all_sections: bool = Field(default=False, description="Asks which sections, instead of about one section")
@@ -37,7 +38,7 @@ class Lookup(BaseModel):
     at: str | None = Field(default=None, description="The class or free time at one moment, as 24-hour HH:MM")
     before: str | None = Field(default=None, description="Only classes before this time, as 24-hour HH:MM")
     query: str | None = Field(default=None, description="Search words, for the search tool")
-    area: Literal["curriculum", "campus"] | None = None
+    area: Literal["curriculum", "campus", "notices"] | None = None
 
     @field_validator("after", "at", "before", mode="before")
     @classmethod

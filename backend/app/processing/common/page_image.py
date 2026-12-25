@@ -12,6 +12,8 @@ def render_page(path: Path, mime_type: str, page_number: int, scale: float) -> b
     if mime_type.startswith("text/"):
         # The built-in font lacks some letters, and the saved web pages are plain text.
         story = pymupdf.open(stream=path.read_bytes(), filetype="txt")
+    elif mime_type.startswith("image/"):
+        story = pymupdf.open(path)
     else:
         story = pymupdf.open(path, filetype="pdf")
     with story as document:

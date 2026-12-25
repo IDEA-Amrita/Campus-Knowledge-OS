@@ -34,7 +34,9 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
       const result = await api<{ duplicate: boolean }>("/admin/documents/upload", { method: "POST", body });
       const text = result.duplicate
         ? "This file was already added, so nothing changed."
-        : "Added. It becomes searchable when its status is Ready.";
+        : kind === "notice"
+          ? "Added. Once it is read, approve it under Check notices."
+          : "Added. It becomes searchable when its status is Ready.";
       setNote({ good: true, text });
       form.reset();
       setFile(null);
@@ -62,10 +64,10 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
         className={`press flex cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-dashed px-4 py-6 text-sm focus-within:border-accent ${over ? "border-accent bg-tint" : "border-line hover:border-soft"}`}
       >
         <FileUp size={18} className="shrink-0 text-accent" aria-hidden />
-        <span className="min-w-0 truncate">{file ? file.name : "Drop a PDF here or choose one (up to 50 MB)"}</span>
+        <span className="min-w-0 truncate">{file ? file.name : `Drop a PDF${kind === "notice" ? " or photo" : ""} here or choose one (up to 50 MB)`}</span>
         <input
           type="file"
-          accept=".pdf,.txt,.md"
+          accept={kind === "notice" ? ".pdf,.jpg,.jpeg,.png,.txt,.md" : ".pdf,.txt,.md"}
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className="sr-only"
         />
@@ -75,12 +77,13 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
           Type
           <select name="doc_type" value={kind} onChange={(event) => setKind(event.target.value)} className={field}>
             <option value="curriculum">Curriculum</option>
+            <option value="notice">Notice or circular</option>
             <option value="campus">Campus information</option>
           </select>
         </label>
         <label className="lg:col-span-2">
           Title
-          <input name="title" maxLength={300} placeholder="Shown with every answer" className={field} />
+          <input name="title" maxLength={300} placeholder={kind === "notice" ? "Read from the notice when left empty" : "Shown with every answer"} className={field} />
         </label>
         {kind === "curriculum" && (
           <>

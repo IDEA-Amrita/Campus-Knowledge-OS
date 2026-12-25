@@ -45,7 +45,7 @@ extend-exclude = [
     "app/processing/common/tables.py",
     "app/processing/common/text_dates.py",
     "app/processing/curriculum",
-    "app/processing/notices",
+    "app/processing/notices/candidates.py",
     "app/processing/pyq",
     "tests/unit/test_parsers.py",
 ]
@@ -58,6 +58,8 @@ ignore = ["B008", "RUF012"]
 "tests/**" = ["S101", "S105", "S106", "E501", "RUF012"]
 # These prepare the environment before the application is imported.
 "tests/conftest.py" = ["E402", "S101"]
+# Fixtures shared between files are used by their name.
+"tests/integration/test_notices.py" = ["F811", "S101", "E501"]
 "scripts/*" = ["E402", "T201"]
 "alembic/versions/*" = ["E501"]
 

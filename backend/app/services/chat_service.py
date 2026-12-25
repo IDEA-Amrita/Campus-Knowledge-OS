@@ -23,7 +23,7 @@ from app.core.redis import get_redis
 from app.models import ChatMessage, Conversation
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Answer, ChatResponse, Lookup, Plan
-from app.services import audit, lookup_service, quick_plan, timetable_service
+from app.services import audit, lookup_service, notice_service, quick_plan, timetable_service
 from app.services.lookup_service import Found
 from app.services.search_service import Area, Evidence, search
 
@@ -36,6 +36,16 @@ CLOSE_SIMILARITY = 0.65
 BUSY = "The answer service is busy right now. Try again in a minute."
 UNVERIFIED = "I found related documents, but couldn't confirm the answer against them, so I'm not showing it."
 Event = tuple[str, dict[str, Any]]
+EVERYWHERE: list[Area] = ["campus", "curriculum", "notices"]
+OFF_TOPIC = (
+    "I can only answer from Amrita's campus documents: courses and syllabus, timetables, exam dates, notices, "
+    "hostel, transport and other campus information. Ask me about any of those."
+)
+_SMALL_TALK = re.compile(
+    r"\b(?:hi+|hello|hey|hai|yo|good (?:morning|afternoon|evening|night)|namaste|vanakkam|thanks?|thank you|thx|ty"
+    r"|ok(?:ay)?|bye|cool|great|nice|awesome|sorry|how are you|who are you|what are you|what can you|what do you do"
+    r"|help|your name|who (?:made|built|created) you)\b"
+)
 
 
 async def check_rate(user: CurrentUser) -> None:
@@ -98,6 +108,8 @@ def _status(lookup: Lookup) -> str:
         return f"Reading the {named} timetable" if named else "Reading the timetable"
     if lookup.tool == "exams":
         return "Checking the exam schedules"
+    if lookup.tool == "notices":
+        return "Reading the notices"
     if lookup.tool == "courses":
         return "Looking through the curriculum"
     return "Searching campus documents"
@@ -112,7 +124,12 @@ async def _look_up(
         return await lookup_service.exams(db, user, lookup, today)
     if lookup.tool == "courses":
         return await lookup_service.courses(db, user, lookup)
-    areas: list[Area] = [lookup.area] if lookup.area else ["campus", "curriculum"]
+    if lookup.tool == "notices":
+        return await notice_service.listing(db, user)
+    areas = EVERYWHERE
+    if lookup.area:
+        # A date asked for as campus information is often in a circular.
+        areas = ["campus", "notices"] if lookup.area == "campus" else [lookup.area]
     return Found(await _search(db, user, lookup.query or question, areas))
 
 
@@ -124,13 +141,13 @@ async def _search(db: AsyncSession, user: CurrentUser, query: str, areas: list[A
 
 
 async def _answer(
-    db: AsyncSession, user: CurrentUser, message: str, history: list[ChatMessage]
+    db: AsyncSession, user: CurrentUser, message: str, history: list[ChatMessage], only: Area | None = None
 ) -> AsyncIterator[tuple[str, Any]]:
     """Yields status and token events, then one ("answer", Answer, evidence) at the end."""
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
-    if quick := quick_plan.read(message, previous):
+    if only is None and (quick := quick_plan.read(message, previous)):
         quick = timetable_service.settle(quick, message, today, previous)
         yield "status", {"text": _status(quick)}
         found = await _look_up(db, user, quick, message, today, message)
@@ -146,15 +163,22 @@ async def _answer(
             yield "answer", (ready, found.evidence)
             return
     try:
-        plan = await _plan(message, history, about)
+        if only:
+            plan = Plan(question=message, lookups=[Lookup(tool="search", query=message, area=only)])
+        else:
+            plan = await _plan(message, history, about)
     except LLMUnavailable:
         # Without a planner the words of the question still find the closest passages.
         plan = Plan(question=message, lookups=[Lookup(tool="search", query=message)])
-        if not _close(await _search(db, user, message, ["campus", "curriculum"])):
+        if not _close(await _search(db, user, message, EVERYWHERE)):
             raise
     question = plan.question or message
     if plan.reply and not plan.lookups:
-        yield "answer", (Answer(answer=plan.reply, intent="conversation"), [])
+        # Only small talk is answered in a model's own words. It would answer "capital of Japan" as well.
+        chatting = len(message.split()) <= 12 and _SMALL_TALK.search(message.lower())
+        # So is a question back to the reader.
+        chatting = chatting or re.fullmatch(r"[^.!?]+\?", plan.reply.strip())
+        yield "answer", (Answer(answer=plan.reply if chatting else OFF_TOPIC, intent="conversation"), [])
         return
     lookups = plan.lookups[:3] or [Lookup(tool="search", query=question)]
     lookups = [timetable_service.settle(lookup, message, today, previous) for lookup in lookups]
@@ -182,7 +206,7 @@ async def _answer(
             missing.append(found.missing)
     if not evidence and not final and any(lookup.tool != "search" for lookup in lookups):
         yield "status", {"text": "Searching campus documents"}
-        evidence = await _search(db, user, question, ["campus", "curriculum"])
+        evidence = await _search(db, user, question, EVERYWHERE)
 
     def abstain(reason: str) -> Answer:
         return Answer(answer=None, abstained=True, abstention_reason=reason, intent=intent, lookups=remembered)
@@ -268,8 +292,22 @@ def _from_records(direct: str | None, evidence: list[Evidence], intent: str, loo
     return None if checked.problem else _confirmed(checked, evidence, intent, lookups)
 
 
+async def whole(events: AsyncIterator[Event]) -> ChatResponse:
+    """The finished answer, for a client that does not read the stream."""
+    async for kind, data in events:
+        if kind == "done":
+            return ChatResponse.model_validate(data)
+        if kind == "error":
+            raise AppError(503 if data["code"] == "ANSWERS_BUSY" else 500, data["code"], data["message"])
+    raise AppError(500, "INTERNAL_ERROR", "Something went wrong. Try again.")
+
+
 async def reply(
-    user: CurrentUser, message: str, conversation_id: UUID | None, request: Request
+    user: CurrentUser,
+    message: str,
+    conversation_id: UUID | None,
+    request: Request,
+    only: Area | None = None,
 ) -> AsyncIterator[Event]:
     """Events for one question: status and token while working, then done or error."""
     started = time.monotonic()
@@ -278,7 +316,7 @@ async def reply(
         result: Answer | None = None
         evidence: list[Evidence] = []
         try:
-            async for kind, data in _answer(db, user, message, history):
+            async for kind, data in _answer(db, user, message, history, only):
                 if kind == "answer":
                     result, evidence = data
                 else:

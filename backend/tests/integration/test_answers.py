@@ -612,7 +612,10 @@ async def test_part_of_a_name_prefers_the_semester_asked_about(client, sign_in, 
     await ready(client, await sign_in(ADMIN), pdf([page]), title="B.Tech CSE")
     asked = {"tool": "courses", "programme": "CSE", "course": "project", "semester": 7}
     llm.plan = {"question": "q", "lookups": [asked], "needs_reasoning": False}
-    reply = await ask(client, await sign_in(CSE), "final year project credits")
+    student = await sign_in(CSE)
+    every = await ask(client, student, "final year project credits")
+    assert "Project Phase One" in every["answer"] and "Management" not in every["answer"]
+    reply = await ask(client, student, "how many credits is the project worth in my seventh term")
     assert reply["answer"].startswith("Project Phase Two (23CSE498) has **6 credits**")
 
 
@@ -645,3 +648,26 @@ async def test_no_part_of_a_restricted_curriculum_reaches_another_department(cli
     assert reply["abstained"] and not reply["citations"]
     assert not [word for word in ("Cormen", "Greedy", "70:30", "23CSE203") if word in str(reply)]
     assert (await client.get("/curriculum/courses/23CSE211", headers=outsider["headers"])).status_code == 404
+
+
+async def test_courses_that_teach_a_topic(client, sign_in, llm):
+    await ready(client, await sign_in(ADMIN), pdf(SYLLABUS), title="B.Tech CSE")
+    llm.plan = {"question": "q", "reply": "none"}
+    student = await sign_in(CSE)
+    reply = await ask(client, student, "which course teaches the greedy method?")
+    assert "Design and Analysis of Algorithms" in reply["answer"] and "unit 2" in reply["answer"]
+    assert reply["citations"][0]["page"] == 2 and llm.prompts == []
+    assert "Algorithms" not in (await ask(client, student, "which course teaches volcanoes?"))["answer"]
+
+
+async def test_no_stated_prerequisite_is_not_a_yes(client, sign_in, llm):
+    page = SYLLABUS[1].replace("Pre-requisite(s): Nil\n", "")
+    await ready(client, await sign_in(ADMIN), pdf([SYLLABUS[0], page]), title="B.Tech CSE")
+    reply = await ask(client, await sign_in(CSE), "can i take operating systems without data structures")
+    assert "check with your department" in reply["answer"] and "yes" not in reply["answer"].lower()
+
+
+@pytest.mark.parametrize(("message", "kept"), [("what is the capital of japan", False), ("hi there", True)])
+async def test_a_model_never_answers_off_topic_questions(client, sign_in, llm, message, kept):
+    llm.plan = {"question": message, "reply": "Tokyo."}
+    assert ((await ask(client, await sign_in(CSE), message))["answer"] == "Tokyo.") is kept

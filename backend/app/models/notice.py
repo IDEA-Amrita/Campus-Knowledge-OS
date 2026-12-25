@@ -1,10 +1,10 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, false, func, text, true
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import CheckConstraint, Computed, ForeignKey, Index, String, Text, false, func, text, true
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import EMBEDDING_DIMENSIONS, Base, Identified
@@ -24,6 +24,7 @@ class Notice(Identified, Base):
 
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), unique=True)
     title: Mapped[str] = mapped_column(String(500))
+    reference_number: Mapped[str | None] = mapped_column(String(120))
     issuing_authority: Mapped[str | None] = mapped_column(String(255))
     issue_date: Mapped[date | None]
     effective_date: Mapped[date | None]
@@ -52,21 +53,30 @@ class NoticeExtractedAction(Identified, Base):
     notice_id: Mapped[UUID] = mapped_column(ForeignKey("notices.id", ondelete="CASCADE"), index=True)
     action_description: Mapped[str] = mapped_column(Text)
     deadline: Mapped[date | None]
+    deadline_time: Mapped[time | None]
     deadline_verified: Mapped[bool] = mapped_column(server_default=false())
     verified_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     verified_at: Mapped[datetime | None]
+    # Where the notice prints it, so an administrator can compare.
+    page_number: Mapped[int | None]
+    source_text: Mapped[str | None] = mapped_column(Text)
 
 
 class NoticeChunk(Identified, Base):
     __tablename__ = "notice_chunks"
-    __table_args__ = (vector_index("idx_notice_chunks_embedding"),)
+    __table_args__ = (
+        vector_index("idx_notice_chunks_embedding"),
+        Index("idx_notice_chunks_search", "search", postgresql_using="gin"),
+    )
 
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
     notice_id: Mapped[UUID] = mapped_column(ForeignKey("notices.id", ondelete="CASCADE"), index=True)
     content: Mapped[str] = mapped_column(Text)
+    section: Mapped[str | None] = mapped_column(String(255))
     page_number: Mapped[int]
     metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, server_default=text("'{}'::jsonb"))
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    search: Mapped[Any] = mapped_column(TSVECTOR, Computed("to_tsvector('english', content)", persisted=True))
 
 
 class StudentReminder(Identified, Base):

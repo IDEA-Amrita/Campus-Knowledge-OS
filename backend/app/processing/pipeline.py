@@ -12,6 +12,7 @@ from app.processing.common.pdf_reader import ExtractionError, extract_document
 from app.processing.curriculum.chunker import chunk_pages
 from app.processing.curriculum.parser import OTHER_BRANCHES, ParsedCurriculum, parse_curriculum
 from app.processing.curriculum.syllabus import NO_PREREQUISITES, CourseText, prerequisites, read_syllabus
+from app.processing.notices.metadata_extractor import read_notice
 
 # The embedding model reads about 2,000 characters; a little less leaves room for the title.
 PASSAGE_CHARACTERS = 1700
@@ -35,6 +36,8 @@ class Parsed:
     classes: list[dict[str, Any]] = field(default_factory=list)
     exams: list[dict[str, Any]] = field(default_factory=list)
     report: dict[str, Any] = field(default_factory=dict)
+    notice: dict[str, Any] | None = None
+    pages: list[str] = field(default_factory=list)
 
 
 def _plain(number: float) -> str:
@@ -221,6 +224,20 @@ def parse_file(
         programme = f"{title}, {metadata['regulation_year']} regulation"
         courses, chunks, counts = _curriculum(document.rows, document.tables, programme)
         return Parsed(len(document.pages), chunks, courses=courses, report=report | counts)
+
+    if doc_type == "notice":
+        layout = [page or plain for page, plain in zip(document.layout, document.pages, strict=True)]
+        passages = [
+            {
+                "content": chunk["content"],
+                "page_number": chunk["page_number"],
+                "section": (chunk["section"] or "")[:255] or None,
+            }
+            for chunk in chunk_pages(layout, PASSAGE_CHARACTERS)
+        ]
+        # Notices are printed as labelled rows here, which a language model reads better than loose cells.
+        facts = read_notice(document.pages, layout)
+        return Parsed(len(document.pages), passages, report=report, notice=facts, pages=layout)
 
     week = parse_week(document.layout_tables, document.layout_table_pages) if timetable else Week()
     entries = week.entries

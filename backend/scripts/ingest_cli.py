@@ -23,7 +23,7 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", type=Path, nargs="?")
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--doc-type", choices=("curriculum", "campus"))
+    parser.add_argument("--doc-type", choices=("curriculum", "campus", "notice"))
     parser.add_argument("--title")
     parser.add_argument("--department")
     parser.add_argument("--regulation")
@@ -49,7 +49,7 @@ async def main() -> int:
             path: Path = entry.pop("file")
             filename = entry.pop("filename", path.name)
             content = await asyncio.to_thread(path.read_bytes)
-            if problem := problem_with(content, Path(filename).suffix.lower()):
+            if problem := problem_with(content, Path(filename).suffix.lower(), entry["doc_type"]):
                 print(f"Refused {filename}: {problem}")
                 refused += 1
                 continue

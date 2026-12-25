@@ -99,6 +99,18 @@ def _course_codes(content: str) -> str:
     return re.sub(r"\b(\d{2})0(EL\d{3})\b", r"\1O\2", content)
 
 
+MAX_IMAGE_PIXELS = 60_000_000
+
+
+def image_as_pdf(path: Path) -> pymupdf.Document:
+    """A photo of a notice as a one-page PDF, so it is read like any scanned page."""
+    with pymupdf.open(path) as picture:
+        size = picture[0].rect
+        if size.width * size.height > MAX_IMAGE_PIXELS:
+            raise ExtractionError("The picture is too large to read")
+        return pymupdf.open(stream=picture.convert_to_pdf(), filetype="pdf")
+
+
 def extract_document(path: str | Path, content_type: str | None = None, *, with_tables: bool = False, with_layout: bool = False,
                      ocr: bool = True, ocr_language: str = "eng", ocr_max_pages: int = 60,
                      max_pages: int = 1500) -> ExtractedDocument:
@@ -107,9 +119,9 @@ def extract_document(path: str | Path, content_type: str | None = None, *, with_
         content = file_path.read_text(encoding="utf-8", errors="replace").replace("\x00", "")
         return ExtractedDocument(pages=[content], rows=[content], tables=[[]], layout=[content])
     try:
-        pdf = pymupdf.open(file_path, filetype="pdf")
+        pdf = image_as_pdf(file_path) if (content_type or "").startswith("image/") else pymupdf.open(file_path, filetype="pdf")
     except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
-        raise ExtractionError("The PDF is damaged and could not be opened") from exc
+        raise ExtractionError("The file is damaged and could not be opened") from exc
     result = ExtractedDocument()
     with pdf:
         if pdf.needs_pass:

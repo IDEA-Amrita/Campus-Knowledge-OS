@@ -40,12 +40,7 @@ async def chat(request: Request, db: DB, user: User, body: ChatRequest) -> Respo
 
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
-    async for kind, data in events:
-        if kind == "done":
-            return ChatResponse.model_validate(data)
-        if kind == "error":
-            raise AppError(503 if data["code"] == "ANSWERS_BUSY" else 500, data["code"], data["message"])
-    raise AppError(500, "INTERNAL_ERROR", "Something went wrong. Try again.")
+    return await chat_service.whole(events)
 
 
 @router.get("/conversations")

@@ -15,6 +15,13 @@ const states = {
   discarded: ["Discarded", "text-soft"],
 } as const;
 
+const noticeStates = {
+  pending_verification: ["To check", "text-warn"],
+  active: ["Live", "text-good"],
+  superseded: ["Replaced", "text-soft"],
+  rejected: ["Rejected", "text-soft"],
+} as const;
+
 export function Documents() {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
@@ -37,7 +44,11 @@ export function Documents() {
       name: "Status",
       cell: (d) => (
         <>
-          <span className={states[d.status][1]}>{states[d.status][0]}</span>
+          {d.status === "indexed" && d.notice_status ? (
+            <span className={`whitespace-nowrap ${noticeStates[d.notice_status][1]}`}>{noticeStates[d.notice_status][0]}</span>
+          ) : (
+            <span className={states[d.status][1]}>{states[d.status][0]}</span>
+          )}
           {d.status === "failed" && (
             <>
               <p className="mt-0.5 min-w-48 text-soft">{d.error_message}</p>

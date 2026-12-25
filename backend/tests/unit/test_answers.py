@@ -183,7 +183,7 @@ def test_a_plain_question_needs_no_language_model(message, previous, lookup):
 @pytest.mark.parametrize(
     "message",
     ["what is cse", "is cse a good branch", "wifi password", "mess timings on monday", "os exam",
-     "which bus goes to Gandhipuram?", "mtech ai 2026 machine learning books", "final year project credits", "labs on monday", "credits"],
+     "which bus goes to Gandhipuram?", "mtech ai 2026 machine learning books", "labs on monday", "credits"],
 )  # fmt: skip
 def test_anything_else_goes_to_the_language_model(message):
     assert quick_plan.read(message, None) is None
@@ -267,3 +267,39 @@ def test_curriculum_questions_need_no_language_model(message, lookup):
 def test_word_forms_still_find_the_course(asked, name):
     assert 0.7 <= course_score(asked, None, name) < 0.95
     assert course_score(asked, None, "Software Project Management") == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "lookup"),
+    [
+        ("which course teaches deadlocks", {"tool": "courses", "topic": "deadlocks"}),
+        (
+            "Which subject covers dynamic programming in cse?",
+            {"tool": "courses", "topic": "dynamic programming", "programme": "CSE"},
+        ),
+        ("in which course is recursion taught", {"tool": "courses", "topic": "recursion"}),
+        (
+            "can i take blockchain without cryptography",
+            {"tool": "courses", "course": "blockchain", "about": "prerequisites"},
+        ),
+        ("final year project credits cse", {"tool": "courses", "course": "final year project", "programme": "CSE"}),
+        ("any new circulars?", {"tool": "notices"}),
+        ("show me the latest notices", {"tool": "notices"}),
+        ("upcoming deadlines", {"tool": "notices"}),
+    ],
+)
+def test_whole_questions_with_one_shape(message, lookup):
+    assert quick_plan.read(message, None).model_dump(exclude_defaults=True) == lookup
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "last date for supplementary registration",
+        "is there a notice about buses",
+        "when does course registration close for btech 2024",
+        "what are the deadlines for elective change",
+    ],
+)
+def test_questions_about_one_notice_need_a_search(message):
+    assert quick_plan.read(message, None) is None

@@ -28,6 +28,8 @@ export interface DocumentItem {
   permitted_departments: string[] | null;
   error_message: string | null;
   created_at: string;
+  notice_id: string | null;
+  notice_status: NoticeStatus | null;
 }
 
 export interface AuditItem {
@@ -124,4 +126,102 @@ export interface ElectiveGroup {
   name: string;
   course_type: "PE" | "NPE";
   courses: CourseItem[];
+}
+
+export type NoticeStatus = "pending_verification" | "active" | "superseded" | "rejected";
+
+export interface NoticeAction {
+  id: string;
+  action_description: string;
+  deadline: string | null;
+  deadline_time: string | null;
+  deadline_verified: boolean;
+  page_number: number | null;
+  source_text: string | null;
+  for_you: boolean | null;
+}
+
+export interface NoticeLink {
+  id: string;
+  title: string;
+  issue_date: string | null;
+}
+
+export interface NoticeItem {
+  id: string;
+  document_id: string;
+  title: string;
+  reference_number: string | null;
+  issuing_authority: string | null;
+  issue_date: string | null;
+  effective_date: string | null;
+  expiry_date: string | null;
+  venue: string | null;
+  plain_summary: string | null;
+  status: NoticeStatus;
+  closed: boolean;
+  updates_earlier: boolean;
+  next_action: NoticeAction | null;
+}
+
+export interface NoticeDetail extends NoticeItem {
+  actions: NoticeAction[];
+  tamil_summary: string | null;
+  page_count: number | null;
+  source_url: string | null;
+  replaces: NoticeLink | null;
+  replaced_by: NoticeLink | null;
+}
+
+export interface PendingNotice {
+  id: string;
+  title: string;
+  status: NoticeStatus;
+  issue_date: string | null;
+  created_at: string;
+  issuing_authority: string | null;
+  has_revision_candidate: boolean;
+}
+
+export interface Audience {
+  roles: string[];
+  departments: string[];
+  batch_years: number[];
+  degrees: string[];
+}
+
+export interface Change {
+  what: string;
+  old: string | null;
+  new: string | null;
+}
+
+export interface NoticeReview extends NoticeItem {
+  audience_scope: Audience;
+  actions: NoticeAction[];
+  page_count: number | null;
+  source_url: string | null;
+  rejection_reason: string | null;
+  read_by: "model" | "rules" | "rules_and_model";
+  scanned: boolean;
+  unreadable_pages: number[];
+  candidate: NoticeLink | null;
+  diff: {
+    changed_dates: Change[];
+    changed_venue: { old: string | null; new: string | null } | null;
+    changed_other: Change[];
+    text_diff: { kind: "added" | "removed"; text: string }[];
+  } | null;
+  department_locked: string | null;
+}
+
+export interface Reminder {
+  id: string;
+  notice_id: string;
+  title: string;
+  remind_at: string;
+  due: boolean;
+  deadline: string | null;
+  notice_changed: boolean;
+  replaced_by: NoticeLink | null;
 }

@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from app.schemas.chat import Lookup
+from app.services.lookup_service import FINAL_PROJECT
 from app.services.programmes import ALIASES, SHORT_CODES, year_of_study
 
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
@@ -74,11 +75,49 @@ _UNIT = re.compile(r"\b(?:unit|module)\s*-?\s*([1-9]|viii|vii|vi|iv|v|iii|ii|i)\
 _CLASS = ("degree", "programme", "section", "semester")
 
 
+_LIST_NOTICES = re.compile(
+    r"(?:(?:are there |is there )?any |show |list |give |tell |see |what are |what's |whats )?(?:me )?(?:all )?"
+    r"(?:the |my )?(?:(?:new|newest|latest|recent|current|active|upcoming|important|open|pending) )?"
+    r"(?:notices?|circulars?|announcements?|deadlines|due dates)"
+    r"(?: (?:for me|now|today|this week|this month|right now))?"
+)
+_TEACHES = re.compile(
+    r"(?:in )?(?:which|what) (?:courses?|subjects?|paper) (?:is |are |will |do |does |can )?(?:i |we )?"
+    r"(?:teach(?:es)?|cover(?:s)?|includes?|has|have|deals? with|learn(?:s)?|study|contains?)(?: about)? (?P<topic>.+?)"
+    r"(?: taught| covered)?"
+)
+_TAUGHT = re.compile(
+    r"(?:in )?(?:which|what) (?:courses?|subjects?|paper) (?:is|are|will) (?P<topic>.+?) "
+    r"(?:be )?(?:taught|covered)(?: in)?"
+)
+_PERMISSION = re.compile(
+    r"(?:can|could|may) (?:i|we|students?|one) (?:take|do|study|choose|opt(?: for)?|register for|enrol(?:l)? in) "
+    r"(?P<course>.+?) (?:without|before) .+"
+)
+_FINAL_PROJECT = re.compile(r"\b(?:final[\s-]+year|major|main|capstone) projects?\b")
 # Only the B.Tech programmes have short codes, so "mtech ai" must not be read as B.Tech AI.
 _OTHER_DEGREE = re.compile(r"\b(?:m\.?\s?tech|i?m\.?\s?sc|b\.?\s?sc|m\.?s\.?w|b\.?a|m\.?a|ph\.?d|integrated)\b")
 # A programme written out at the end, where it can't be part of a course name.
 _WRITTEN_OUT = re.compile(r"\b(mechanical|chemical|aerospace|computer science)(?: engineering)?(?=(?: 20\d\d)?\W*$)")
 _SHORT = {"mechanical": "mech", "chemical": "chem", "aerospace": "aero", "computer science": "cse"}
+
+
+def _whole_question(text: str) -> Lookup | None:
+    """Questions with one clear shape, whatever course or topic they name."""
+    plain = text.strip(" ?.!")
+    if _LIST_NOTICES.fullmatch(plain):
+        return Lookup(tool="notices")
+    if match := _TAUGHT.fullmatch(plain) or _TEACHES.fullmatch(plain):
+        topic, programme = match["topic"], None
+        if named := re.search(rf"\s+(?:in|for|of)\s+({_CODES})$", topic):
+            topic, programme = topic[: named.start()], _NAMES[named[1]]
+        # A longer phrase is a question of its own, such as one about a semester or about marks.
+        if len(topic.split()) <= 4 and not re.search(r"\d|\b(?:credits?|labs?|sem\w*|marks?|exams?)\b", topic):
+            return Lookup(tool="courses", topic=topic, programme=programme)
+    if match := _PERMISSION.fullmatch(plain):
+        course = re.sub(r"^the | (?:course|subject|elective)$", "", match["course"])
+        return Lookup(tool="courses", course=course, about="prerequisites")
+    return None
 
 
 def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
@@ -88,6 +127,10 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
         return None
     text = _WRITTEN_OUT.sub(lambda name: _SHORT[name[1]], text)
     found: dict[str, Any] = {}
+    if whole := _whole_question(text):
+        return whole
+    project = _FINAL_PROJECT.search(text) is not None
+    text = _FINAL_PROJECT.sub(" ", text)
     # "professional electives in cse 2023" asks for a list. "is X an elective" does not.
     if electives := re.search(r"\b(professional|open|free) electives\b", text):
         found["course_type"] = "PE" if electives[1] == "professional" else "NPE"
@@ -136,6 +179,11 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     rest = [word for word in re.findall(r"[a-z0-9&]+", text) if word not in _PLAIN]
     if len(rest) > 6:
         return None
+
+    if project:
+        if rest or set(cues) - {"credits"}:
+            return None
+        return Lookup(tool="courses", course=FINAL_PROJECT, programme=found.get("programme"))
 
     before = previous if previous and previous.get("tool") in ("timetable", "exams", "courses") else None
     details = {key: value for key, value in found.items() if key != "year"}

@@ -8,8 +8,10 @@ x-backend: &backend
     POSTGRES_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     REDIS_URL: redis://redis:6379/0
     STORAGE_ROOT: /data/storage
+    INBOX_ROOT: /data/inbox
   volumes:
     - ./data/storage:/data/storage
+    - ./data/inbox:/data/inbox  # Notices dropped into its notices folder are added by themselves.
     - models:/models  # The embedding model, downloaded once (about 110 MB).
   restart: unless-stopped
 
