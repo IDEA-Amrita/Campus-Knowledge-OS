@@ -23,7 +23,7 @@ async def main() -> None:
             "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')"
         )
         print(f"Verified database {state['database']}: revision={revision}, vector={has_vector}")
-        if revision != "20261223_0005" or not has_vector:
+        if revision != "20261225_0011" or not has_vector:
             raise AssertionError("Fresh database migrations are not visible to TEST_DATABASE_URL")
     finally:
         await connection.close()

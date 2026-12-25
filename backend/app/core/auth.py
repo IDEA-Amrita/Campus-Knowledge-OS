@@ -118,6 +118,17 @@ async def optional_user(credentials: HTTPAuthorizationCredentials | None = Depen
     return await current_user(credentials, session)
 
 
+PUBLIC_USER = {"id": None, "role": "public", "email": None, "department_code": None, "regulation_year": None, "is_active": True}
+
+
+async def discovery_user(user: dict | None = Depends(optional_user)) -> dict:
+    """The signed-in user, or a visitor who may read only documents published to `public`.
+
+    An invalid or expired token is still rejected, never downgraded to a visitor.
+    """
+    return user or dict(PUBLIC_USER)
+
+
 def require_roles(*roles: str):
     async def dependency(user: dict = Depends(current_user)) -> dict:
         if user["role"] not in roles:

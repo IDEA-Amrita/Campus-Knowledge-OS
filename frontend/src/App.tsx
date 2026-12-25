@@ -11,6 +11,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Bell,
+  Globe,
   BookMarked,
   BookOpen,
   Building2,
@@ -47,12 +48,29 @@ import {
   X,
 } from "lucide-react";
 import { api, asArray, messageOf, paths, query, session } from "./api";
-type User = {
-  id: string;
-  role: string;
-  department_code?: string | null;
-  regulation_year?: string | null;
-};
+import { Accounts, ChangePassword } from "./Accounts";
+import { Announcements } from "./Announcements";
+import { Answer } from "./Answer";
+import { Curriculum } from "./Curriculum";
+import { Documents } from "./Documents";
+import { NoticeReview } from "./NoticeReview";
+import { Papers } from "./Papers";
+import { SourceProvider } from "./SourceViewer";
+import { Sources } from "./Sources";
+import {
+  Empty,
+  ErrorBox,
+  Header,
+  Loading,
+  OriginLink,
+  cap,
+  date,
+  greeting,
+  localDate,
+  parseDate,
+  today,
+  type User,
+} from "./ui";
 type View =
   | "Overview"
   | "Ask campus"
@@ -63,6 +81,9 @@ type View =
   | "Timetable"
   | "Calendar"
   | "Document library"
+  | "Sources"
+  | "Notice review"
+  | "Accounts"
   | "Admin tools";
 const nav: { label: View; icon: any; group: string }[] = [
   { label: "Overview", icon: LayoutDashboard, group: "Workspace" },
@@ -74,48 +95,16 @@ const nav: { label: View; icon: any; group: string }[] = [
   { label: "Timetable", icon: Clock3, group: "Your campus" },
   { label: "Calendar", icon: CalendarDays, group: "Your campus" },
   { label: "Document library", icon: FileText, group: "Manage" },
+  { label: "Sources", icon: Globe, group: "Manage" },
+  { label: "Notice review", icon: FileCheck2, group: "Manage" },
+  { label: "Accounts", icon: UserRound, group: "Manage" },
   { label: "Admin tools", icon: Settings2, group: "Manage" },
 ];
-const today = () =>
-  new Date().toLocaleDateString("en-IN", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
-// Keep date-only API filters in the user's local calendar instead of turning
-// local midnight into the previous UTC date (which happens in Asia/Kolkata).
-const localDate = (value: Date) => {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-};
-const greeting = () =>
-  new Date().getHours() < 12
-    ? "Good morning"
-    : new Date().getHours() < 18
-      ? "Good afternoon"
-      : "Good evening";
-const cap = (s?: string) =>
-  s ? s.replaceAll("_", " ").replace(/\b\w/g, (x) => x.toUpperCase()) : "";
-const parseDate = (value: string) => {
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  return dateOnly
-    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
-    : new Date(value);
-};
-const date = (s?: string) =>
-  s
-    ? parseDate(s).toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      })
-    : "Date not listed";
 export default function App() {
   const [view, setView] = useState<View>("Overview"),
     [user, setUser] = useState<User | null>(null),
     [auth, setAuth] = useState(false),
+    [password, setPassword] = useState(false),
     [mobile, setMobile] = useState(false),
     [health, setHealth] = useState("checking"),
     [healthError, setHealthError] = useState(""),
@@ -123,6 +112,7 @@ export default function App() {
     [refresh, setRefresh] = useState(0);
   const admin =
     user?.role === "department_admin" || user?.role === "platform_admin";
+  const platform = user?.role === "platform_admin";
   const notify = useCallback((s: string) => {
     setToast(s);
     setTimeout(() => setToast(""), 4000);
@@ -161,6 +151,22 @@ export default function App() {
       window.removeEventListener("campus-os-session-expired", expireSession);
   }, [notify]);
   useEffect(() => setMobile(false), [view]);
+  useEffect(() => {
+    const openSearch = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setView("Ask campus");
+      }
+    };
+    window.addEventListener("keydown", openSearch);
+    return () => window.removeEventListener("keydown", openSearch);
+  }, []);
+  // Leaving an administrator session must not leave an administrator screen open.
+  useEffect(() => {
+    if (!admin && nav.find((n) => n.label === view)?.group === "Manage")
+      setView("Overview");
+    if (!platform && view === "Sources") setView("Overview");
+  }, [admin, platform, view]);
   const logout = async () => {
     try {
       await api(paths.logout, { method: "POST" });
@@ -170,294 +176,242 @@ export default function App() {
     notify("You’re signed out.");
   };
   return (
-    <div className="app-shell">
-      <aside className={`sidebar ${mobile ? "sidebar-open" : ""}`}>
-        <div className="brand">
-          <div className="brand-mark">
-            <Compass size={20} />
+    <SourceProvider>
+      <div className="app-shell">
+        <aside className={`sidebar ${mobile ? "sidebar-open" : ""}`}>
+          <div className="brand">
+            <div className="brand-mark">
+              <Compass size={20} />
+            </div>
+            <span>
+              campus<span className="brand-light">OS</span>
+            </span>
+            <button
+              className="icon-btn sidebar-close"
+              onClick={() => setMobile(false)}
+            >
+              <X size={18} />
+            </button>
           </div>
-          <span>
-            campus<span className="brand-light">OS</span>
-          </span>
-          <button
-            className="icon-btn sidebar-close"
-            onClick={() => setMobile(false)}
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <div className="workspace-switch">
-          <div className="workspace-avatar">A</div>
-          <div>
-            <b>Your campus</b>
-            <small>Student workspace</small>
-          </div>
-          <ChevronDown size={15} />
-        </div>
-        <nav className="side-nav">
-          {[
-            "Workspace",
-            "Explore",
-            "Your campus",
-            ...(admin ? ["Manage"] : []),
-          ].map((g) => (
-            <section className="nav-group" key={g}>
-              <div className="nav-label">{g}</div>
-              {nav
-                .filter(
-                  (n) =>
-                    n.group === g && (n.label !== "Document library" || admin),
-                )
-                .map(({ label, icon: Icon }) => (
-                  <button
-                    key={label}
-                    className={`nav-link ${view === label ? "active" : ""}`}
-                    onClick={() => setView(label)}
-                  >
-                    <Icon size={18} />
-                    <span>{label}</span>
-                  </button>
-                ))}
-            </section>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className={`api-status ${health}`} title={healthError}>
-            <span className="status-dot" />
+          <div className="workspace-switch">
+            <div className="workspace-avatar">A</div>
             <div>
-              <b>
-                {health === "online"
-                  ? "Campus API connected"
-                  : health === "checking"
-                    ? "Checking campus API"
-                    : "Campus API unavailable"}
-              </b>
+              <b>Your campus</b>
               <small>
-                {health === "online"
-                  ? "Services are responding"
-                  : health === "checking"
-                    ? "Checking API connection"
-                    : healthError || "API connection failed"}
+                {admin ? "Administrator workspace" : "Student workspace"}
               </small>
             </div>
-            <button
-              title="Check connection"
-              onClick={() => setRefresh((x) => x + 1)}
-            >
-              <RefreshCw size={14} />
-            </button>
+            <ChevronDown size={15} />
           </div>
-          <button
-            className="help-link"
-            onClick={() =>
-              notify(
-                "For official decisions, contact the relevant university office.",
-              )
-            }
-          >
-            <CircleHelp size={17} />
-            Help & support
-          </button>
-          <div className="profile-row">
-            <div className="profile-avatar">
-              {user?.department_code?.slice(0, 2) || "S"}
+          <nav className="side-nav">
+            {[
+              "Workspace",
+              "Explore",
+              "Your campus",
+              ...(admin ? ["Manage"] : []),
+            ].map((g) => (
+              <section className="nav-group" key={g}>
+                <div className="nav-label">{g}</div>
+                {nav
+                  .filter(
+                    (n) =>
+                      n.group === g &&
+                      (n.label !== "Sources" || platform) &&
+                      (n.label !== "Document library" || admin),
+                  )
+                  .map(({ label, icon: Icon }) => (
+                    <button
+                      key={label}
+                      className={`nav-link ${view === label ? "active" : ""}`}
+                      onClick={() => setView(label)}
+                    >
+                      <Icon size={18} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+              </section>
+            ))}
+          </nav>
+          <div className="sidebar-bottom">
+            <div className={`api-status ${health}`} title={healthError}>
+              <span
+                className={`status-dot ${health === "online" ? "green" : ""}`}
+              />
+              <div>
+                <b>
+                  {health === "online"
+                    ? "Campus API connected"
+                    : health === "checking"
+                      ? "Checking campus API"
+                      : "Campus API unavailable"}
+                </b>
+                <small>
+                  {health === "online"
+                    ? "Services are responding"
+                    : health === "checking"
+                      ? "Checking API connection"
+                      : healthError || "API connection failed"}
+                </small>
+              </div>
+              <button
+                title="Check connection"
+                onClick={() => setRefresh((x) => x + 1)}
+              >
+                <RefreshCw size={14} />
+              </button>
             </div>
-            <div className="profile-meta">
-              <b>{user ? cap(user.role) : "Student guest"}</b>
-              <small>
-                {user?.department_code
-                  ? `${user.department_code}${user.regulation_year ? ` · ${user.regulation_year} regulation` : ""}`
-                  : "Sign in to your account"}
-              </small>
-            </div>
             <button
-              className="icon-btn profile-action"
-              title={user ? "Sign out" : "Sign in"}
-              onClick={() => (user ? void logout() : setAuth(true))}
-            >
-              {user ? <LogOut size={17} /> : <LogIn size={17} />}
-            </button>
-          </div>
-        </div>
-      </aside>
-      {mobile && (
-        <button
-          className="mobile-scrim"
-          onClick={() => setMobile(false)}
-          aria-label="Close menu"
-        />
-      )}
-      <main className="main-panel">
-        <header className="topbar">
-          <button
-            className="icon-btn mobile-menu"
-            onClick={() => setMobile(true)}
-          >
-            <Menu size={21} />
-          </button>
-          <div className="breadcrumb">
-            <span>Campus OS</span>
-            <ChevronRight size={14} />
-            <b>{view}</b>
-          </div>
-          <div className="top-actions">
-            <button
-              className="top-search"
-              onClick={() => setView("Ask campus")}
-            >
-              <Search size={16} />
-              <span>Search anything...</span>
-              <kbd>
-                <Command size={12} /> K
-              </kbd>
-            </button>
-            <button
-              className="icon-btn top-bell"
-              onClick={() => setView("Announcements")}
-            >
-              <Bell size={18} />
-              <i />
-            </button>
-            <button
-              className="top-avatar"
+              className="help-link"
               onClick={() =>
-                user ? notify(`Signed in as ${cap(user.role)}.`) : setAuth(true)
+                notify(
+                  "For official decisions, contact the relevant university office.",
+                )
               }
             >
-              {user ? (
-                user.department_code?.slice(0, 2) || "S"
-              ) : (
-                <UserRound size={17} />
-              )}
+              <CircleHelp size={17} />
+              Help & support
             </button>
+            <div className="profile-row">
+              <div className="profile-avatar">
+                {user ? (
+                  user.department_code?.slice(0, 2) ||
+                  cap(user.role).slice(0, 1)
+                ) : (
+                  <UserRound size={16} />
+                )}
+              </div>
+              <div className="profile-meta">
+                <b>{user ? cap(user.role) : "Visitor"}</b>
+                <small>
+                  {user?.department_code
+                    ? `${user.department_code}${user.regulation_year ? ` · ${user.regulation_year} regulation` : ""}`
+                    : user
+                      ? "All departments"
+                      : "Staff and contributor sign-in"}
+                </small>
+              </div>
+              <button
+                className="icon-btn profile-action"
+                title={user ? "Sign out" : "Sign in"}
+                onClick={() => (user ? void logout() : setAuth(true))}
+              >
+                {user ? <LogOut size={17} /> : <LogIn size={17} />}
+              </button>
+            </div>
           </div>
-        </header>
-        <div className="page-content" key={view}>
-          {view === "Overview" && (
-            <Overview
-              user={user}
-              health={health}
-              go={setView}
-              login={() => setAuth(true)}
-            />
-          )}
-          {view === "Ask campus" && (
-            <Ask user={user} login={() => setAuth(true)} notify={notify} />
-          )}
-          {view === "Curriculum" && (
-            <Curriculum user={user} login={() => setAuth(true)} />
-          )}
-          {view === "Announcements" && (
-            <Announcements user={user} login={() => setAuth(true)} />
-          )}
-          {view === "Question papers" && (
-            <Papers user={user} login={() => setAuth(true)} />
-          )}
-          {view === "Campus guide" && <Guide />}
-          {view === "Timetable" && (
-            <Timetable user={user} login={() => setAuth(true)} />
-          )}
-          {view === "Calendar" && (
-            <CalendarPage user={user} login={() => setAuth(true)} />
-          )}
-          {view === "Document library" && (
-            <Documents
-              user={user}
-              admin={admin}
-              login={() => setAuth(true)}
-              notify={notify}
-            />
-          )}
-          {view === "Admin tools" && admin && <AdminTools user={user} />}
-        </div>
-      </main>
-      {auth && (
-        <Auth
-          close={() => setAuth(false)}
-          success={(u) => {
-            setUser(u);
-            setAuth(false);
-            setRefresh((x) => x + 1);
-            notify("Welcome to your campus workspace.");
-          }}
-        />
-      )}
-      {toast && (
-        <div className="toast">
-          <Check size={16} />
-          {toast}
-        </div>
-      )}
-    </div>
-  );
-}
-function Header({
-  eyebrow,
-  title,
-  description,
-  action,
-}: {
-  eyebrow?: string;
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="page-heading">
-      <div>
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-        <h1>{title}</h1>
-        {description && <p>{description}</p>}
+        </aside>
+        {mobile && (
+          <button
+            className="mobile-scrim"
+            onClick={() => setMobile(false)}
+            aria-label="Close menu"
+          />
+        )}
+        <main className="main-panel">
+          <header className="topbar">
+            <button
+              className="icon-btn mobile-menu"
+              onClick={() => setMobile(true)}
+            >
+              <Menu size={21} />
+            </button>
+            <div className="breadcrumb">
+              <span>Campus OS</span>
+              <ChevronRight size={14} />
+              <b>{view}</b>
+            </div>
+            <div className="top-actions">
+              <button
+                className="top-search"
+                onClick={() => setView("Ask campus")}
+              >
+                <Search size={16} />
+                <span>Search anything...</span>
+                <kbd>
+                  <Command size={12} /> K
+                </kbd>
+              </button>
+              <button
+                className="icon-btn top-bell"
+                title="Announcements"
+                onClick={() => setView("Announcements")}
+              >
+                <Bell size={18} />
+              </button>
+              <button
+                className="top-avatar"
+                title={user ? "Change password" : "Sign in"}
+                onClick={() => (user ? setPassword(true) : setAuth(true))}
+              >
+                {user ? (
+                  user.department_code?.slice(0, 2) || "S"
+                ) : (
+                  <UserRound size={17} />
+                )}
+              </button>
+            </div>
+          </header>
+          <div className="page-content" key={view}>
+            {view === "Overview" && (
+              <Overview
+                user={user}
+                health={health}
+                go={setView}
+                login={() => setAuth(true)}
+              />
+            )}
+            {view === "Ask campus" && (
+              <Ask user={user} login={() => setAuth(true)} />
+            )}
+            {view === "Curriculum" && <Curriculum user={user} />}
+            {view === "Announcements" && <Announcements user={user} />}
+            {view === "Question papers" && <Papers user={user} />}
+            {view === "Campus guide" && <Guide />}
+            {view === "Timetable" && <Timetable user={user} />}
+            {view === "Calendar" && (
+              <CalendarPage user={user} login={() => setAuth(true)} />
+            )}
+            {view === "Document library" && (
+              <Documents
+                user={user}
+                admin={admin}
+                login={() => setAuth(true)}
+                notify={notify}
+                review={() => setView("Notice review")}
+              />
+            )}
+            {view === "Sources" && platform && <Sources notify={notify} />}
+            {view === "Notice review" && admin && (
+              <NoticeReview notify={notify} />
+            )}
+            {view === "Accounts" && admin && user && (
+              <Accounts user={user} notify={notify} />
+            )}
+            {view === "Admin tools" && admin && <AdminTools user={user} />}
+          </div>
+        </main>
+        {auth && (
+          <Auth
+            close={() => setAuth(false)}
+            success={(u) => {
+              setUser(u);
+              setAuth(false);
+              setRefresh((x) => x + 1);
+              notify("Welcome to your campus workspace.");
+            }}
+          />
+        )}
+        {password && (
+          <ChangePassword close={() => setPassword(false)} notify={notify} />
+        )}
+        {toast && (
+          <div className="toast">
+            <Check size={16} />
+            {toast}
+          </div>
+        )}
       </div>
-      {action}
-    </div>
-  );
-}
-function Hint({ login }: { login: () => void }) {
-  return (
-    <div className="signin-hint">
-      <LockKeyhole size={17} />
-      <span>Sign in to access your personal campus workspace.</span>
-      <button onClick={login}>
-        Sign in <ArrowRight size={14} />
-      </button>
-    </div>
-  );
-}
-function ErrorBox({ error, retry }: { error: string; retry?: () => void }) {
-  return (
-    <div className="error-banner">
-      <AlertCircle size={18} />
-      <span>{error}</span>
-      {retry && <button onClick={retry}>Try again</button>}
-    </div>
-  );
-}
-function Empty({
-  icon: Icon = FileText,
-  title,
-  description,
-}: {
-  icon?: any;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="empty-state">
-      <div className="empty-icon">
-        <Icon size={21} />
-      </div>
-      <b>{title}</b>
-      <p>{description}</p>
-    </div>
-  );
-}
-function Loading({ label = "Loading campus information" }: { label?: string }) {
-  return (
-    <div className="loading">
-      <LoaderCircle size={18} className="spin" />
-      {label}
-    </div>
+    </SourceProvider>
   );
 }
 function Overview({
@@ -472,12 +426,12 @@ function Overview({
   login: () => void;
 }) {
   const [notices, setNotices] = useState<any[]>([]),
-    [courses, setCourses] = useState<any[]>([]),
+    [courseTotal, setCourseTotal] = useState(0),
+    [noticeTotal, setNoticeTotal] = useState(0),
     [events, setEvents] = useState<any[]>([]),
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
   useEffect(() => {
-    if (!user) return;
     setLoading(true);
     const end = new Date();
     end.setDate(end.getDate() + 8);
@@ -489,10 +443,12 @@ function Overview({
       ),
     ])
       .then((r) => {
-        if (r[0].status === "fulfilled")
+        if (r[0].status === "fulfilled") {
           setNotices(asArray(r[0].value, "items", "notices"));
+          setNoticeTotal((r[0].value as any).total ?? 0);
+        }
         if (r[1].status === "fulfilled")
-          setCourses(asArray(r[1].value, "courses", "items"));
+          setCourseTotal((r[1].value as any).total ?? 0);
         if (r[2].status === "fulfilled")
           setEvents(asArray(r[2].value, "events", "items"));
         const e = r.find((x) => x.status === "rejected");
@@ -524,7 +480,6 @@ function Overview({
           <span className="orb-spark spark-b">✧</span>
         </div>
       </div>
-      {!user && <Hint login={login} />}
       <section className="hero-card">
         <div className="hero-content">
           <div className="hero-pill">
@@ -610,11 +565,7 @@ function Overview({
           tint="lavender"
           label="Curriculum"
           desc="Explore courses, credits and study plans."
-          hint={
-            courses.length
-              ? `${courses.length} courses found`
-              : "Course information"
-          }
+          hint={courseTotal ? `${courseTotal} courses` : "Course information"}
           click={() => go("Curriculum")}
         />
         <Feature
@@ -622,11 +573,7 @@ function Overview({
           tint="peach"
           label="Announcements"
           desc="Keep up with current campus updates."
-          hint={
-            notices.length
-              ? `${notices.length} current updates`
-              : "Latest updates"
-          }
+          hint={noticeTotal ? `${noticeTotal} current` : "Latest updates"}
           click={() => go("Announcements")}
         />
         <Feature
@@ -652,13 +599,7 @@ function Overview({
               <ArrowRight size={17} />
             </button>
           </div>
-          {!user ? (
-            <div className="compact-empty">
-              <Bell size={17} />
-              <span>Sign in to see the latest campus updates.</span>
-              <button onClick={login}>Sign in</button>
-            </div>
-          ) : loading ? (
+          {loading ? (
             <Loading label="Fetching updates" />
           ) : notices.length ? (
             notices.slice(0, 3).map((n, i) => (
@@ -694,13 +635,7 @@ function Overview({
               <ArrowRight size={17} />
             </button>
           </div>
-          {!user ? (
-            <div className="compact-empty">
-              <CalendarDays size={17} />
-              <span>Sign in to view upcoming campus events.</span>
-              <button onClick={login}>Sign in</button>
-            </div>
-          ) : loading ? (
+          {loading ? (
             <Loading label="Checking your calendar" />
           ) : events.length ? (
             events.slice(0, 3).map((e, i) => (
@@ -862,142 +797,21 @@ function Auth({
     </div>
   );
 }
-function Answer({
-  data,
-  module,
-  notify,
-}: {
-  data: any;
-  module: string;
-  notify: (s: string) => void;
-}) {
-  const cur = module === "curriculum",
-    cit = asArray(data, "citations"),
-    res = asArray(data, "results"),
-    sources = cur ? cit : res;
-  return (
-    <div className="answer-card">
-      <div className="answer-head">
-        <span className="answer-badge">
-          <ShieldCheck size={13} />
-          {cur ? "Curriculum response" : "Campus source results"}
-        </span>
-        {cur && data.confidence && (
-          <span className={`confidence ${data.confidence}`}>
-            {data.confidence} confidence
-          </span>
-        )}
-      </div>
-      {cur ? (
-        data.abstained ? (
-          <div className="abstain-copy">
-            <b>We couldn’t confirm an answer from available evidence.</b>
-            <p>
-              {data.abstention_reason ||
-                "Try a more specific query or contact your academic office."}
-            </p>
-          </div>
-        ) : (
-          <p className="answer-copy">{data.answer}</p>
-        )
-      ) : res.length ? (
-        <p className="answer-copy">
-          I found {res.length} source passages related to your question. Review
-          the passages below to see the original evidence.
-        </p>
-      ) : (
-        <div className="abstain-copy">
-          <b>No matching campus sources found.</b>
-          <p>Try different keywords or choose a specific source area.</p>
-        </div>
-      )}
-      {sources.length > 0 && (
-        <div className="citation-list">
-          {sources.map((s: any, i: number) => (
-            <div
-              className="citation-item"
-              key={s.chunk_id || s.document_id || i}
-            >
-              <div className="citation-icon">
-                <FileText size={15} />
-              </div>
-              <div className="citation-body">
-                <b>{s.document_name || "Campus document"}</b>
-                <small>
-                  {[
-                    s.section,
-                    s.page
-                      ? `Page ${s.page}`
-                      : s.page_number
-                        ? `Page ${s.page_number}`
-                        : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "Campus source"}
-                </small>
-                <p>{s.excerpt || s.content}</p>
-              </div>
-              <button
-                className="icon-btn cite-open"
-                title="Source location"
-                onClick={() =>
-                  notify(
-                    "The source excerpt is shown. Full document links are not exposed by this API yet.",
-                  )
-                }
-              >
-                <ExternalLink size={14} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-      {cur && cit.length > 0 && (
-        <div className="evidence-foot">
-          <ShieldCheck size={13} /> Check that the source scope matches your
-          course and regulation.
-        </div>
-      )}
-    </div>
-  );
-}
-function Ask({
-  user,
-  login,
-  notify,
-}: {
-  user: User | null;
-  login: () => void;
-  notify: (s: string) => void;
-}) {
+function Ask({ user, login }: { user: User | null; login: () => void }) {
   const [input, setInput] = useState(""),
     [module, setModule] = useState("auto"),
     [msgs, setMsgs] = useState<any[]>([]),
     [busy, setBusy] = useState(false);
   const send = async (text = input) => {
     if (!text.trim()) return;
-    if (!user) {
-      login();
-      return;
-    }
     setInput("");
     setMsgs((m) => [...m, { role: "user", text, id: Date.now() }]);
     setBusy(true);
     try {
-      const data =
-        module === "curriculum"
-          ? await api(paths.curriculumQuery, {
-              method: "POST",
-              body: JSON.stringify({
-                query: text.trim(),
-                department_code: user.department_code,
-                regulation_year: user.regulation_year,
-              }),
-            })
-          : await api(paths.search, {
-              method: "POST",
-              body: JSON.stringify({ query: text.trim(), module, limit: 8 }),
-            });
+      const data = await api(paths.ask, {
+        method: "POST",
+        body: JSON.stringify({ query: text.trim(), module }),
+      });
       setMsgs((m) => [
         ...m,
         { role: "assistant", data, module, id: Date.now() + 1 },
@@ -1033,11 +847,13 @@ function Ask({
               ["curriculum", "Curriculum"],
               ["notice", "Announcements"],
               ["pyq", "Question papers"],
+              ["campus", "Campus information"],
             ].map(([v, l]) => (
               <button
                 key={v}
                 className={`topic-chip ${module === v ? "selected" : ""}`}
-                onClick={() => setModule(v)}
+                aria-pressed={module === v}
+                onClick={() => setModule(module === v ? "auto" : v)}
               >
                 {l}
               </button>
@@ -1064,7 +880,7 @@ function Ask({
                   <div className="message-avatar assistant-avatar">
                     <Sparkles size={16} />
                   </div>
-                  <Answer data={m.data} module={m.module} notify={notify} />
+                  <Answer data={m.data} ask={(q) => void send(q)} />
                 </>
               )}
             </div>
@@ -1081,12 +897,6 @@ function Ask({
             </div>
           )}
         </div>
-        {!user && (
-          <div className="chat-login">
-            <LockKeyhole size={16} /> Sign in to search sources for your campus.{" "}
-            <button onClick={login}>Sign in</button>
-          </div>
-        )}
         <form
           className="ask-composer"
           onSubmit={(e) => {
@@ -1114,16 +924,21 @@ function Ask({
                 onChange={(e) => setModule(e.target.value)}
               >
                 <option value="auto">All sources</option>
-                <option value="curriculum">Curriculum answer</option>
+                <option value="curriculum">Curriculum</option>
                 <option value="notice">Announcements</option>
                 <option value="pyq">Question papers</option>
+                <option value="campus">Campus information</option>
               </select>
               <ChevronDown size={13} />
             </label>
             <span className="composer-tip">
               Enter to send · Shift + Enter for a new line
             </span>
-            <button className="send-btn" disabled={!input.trim() || busy}>
+            <button
+              className="send-btn"
+              title="Send"
+              disabled={!input.trim() || busy}
+            >
               <Send size={16} />
             </button>
           </div>
@@ -1131,9 +946,9 @@ function Ask({
         {!msgs.length && (
           <div className="suggestions">
             {[
-              "What are the prerequisites for a course?",
-              "Find the latest academic announcements",
-              "Show campus services and facilities",
+              "CSE B semester 4 classes on Monday",
+              "List the courses in semester 3 of CSE 2023",
+              "What should I bring to the hostel?",
             ].map((s) => (
               <button key={s} onClick={() => void send(s)}>
                 {s}
@@ -1148,640 +963,6 @@ function Ask({
           office.
         </div>
       </div>
-    </>
-  );
-}
-function Curriculum({ user, login }: { user: User | null; login: () => void }) {
-  const [courses, setCourses] = useState<any[]>([]),
-    [total, setTotal] = useState(0),
-    [page, setPage] = useState(1),
-    [semester, setSemester] = useState(""),
-    [search, setSearch] = useState(""),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [selected, setSelected] = useState<any>(null),
-    [question, setQuestion] = useState(""),
-    [answer, setAnswer] = useState<any>(null),
-    [asking, setAsking] = useState(false);
-  const load = useCallback(async () => {
-    if (!user) return;
-    setBusy(true);
-    setError("");
-    try {
-      const d = await api<any>(
-        `${paths.courses}?${query({ page, limit: 12, semester: semester || undefined, department_code: user.department_code || undefined, regulation_year: user.regulation_year || undefined })}`,
-      );
-      setCourses(asArray(d, "courses", "items"));
-      setTotal(d.total || d.count || 0);
-    } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [user?.id, page, semester]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const filtered = useMemo(
-    () =>
-      courses.filter((c) =>
-        `${c.course_code} ${c.course_name}`
-          .toLowerCase()
-          .includes(search.toLowerCase()),
-      ),
-    [courses, search],
-  );
-  const ask = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!user || !question.trim()) return;
-    setAsking(true);
-    setAnswer(null);
-    try {
-      setAnswer(
-        await api(paths.curriculumQuery, {
-          method: "POST",
-          body: JSON.stringify({
-            query: question,
-            department_code: user.department_code,
-            regulation_year: user.regulation_year,
-            semester: semester ? Number(semester) : undefined,
-          }),
-        }),
-      );
-    } catch (x) {
-      setError(messageOf(x));
-    } finally {
-      setAsking(false);
-    }
-  };
-  return (
-    <>
-      <Header
-        eyebrow="ACADEMIC EXPLORER"
-        title="Curriculum"
-        description="Explore your courses and ask evidence-based questions about academic requirements."
-        action={
-          <span className="term-chip">
-            <GraduationCap size={15} />
-            {user?.regulation_year
-              ? `${user.regulation_year} regulation`
-              : "Course catalogue"}
-          </span>
-        }
-      />
-      {!user && <Hint login={login} />}
-      <section className="curriculum-query surface-card">
-        <div className="query-title">
-          <div className="feature-icon lavender">
-            <Sparkles size={19} />
-          </div>
-          <div>
-            <h3>Ask about your curriculum</h3>
-            <p>
-              Get an answer grounded in the curriculum documents available to
-              your account.
-            </p>
-          </div>
-        </div>
-        <form className="inline-query" onSubmit={ask}>
-          <input
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="e.g. What are the prerequisites for this course?"
-            disabled={!user}
-          />
-          <button
-            className="primary-btn"
-            disabled={!user || !question.trim() || asking}
-          >
-            {asking ? (
-              <LoaderCircle size={16} className="spin" />
-            ) : (
-              <>
-                <Search size={15} /> Ask
-              </>
-            )}
-          </button>
-        </form>
-        {answer && (
-          <div className="curriculum-answer">
-            <Answer data={answer} module="curriculum" notify={() => {}} />
-          </div>
-        )}
-      </section>
-      <section className="surface-card courses-card">
-        <div className="card-heading">
-          <div>
-            <span className="card-kicker">YOUR PROGRAMME</span>
-            <h3>
-              Course catalogue{" "}
-              <span className="result-count">{total || courses.length}</span>
-            </h3>
-          </div>
-          <div className="course-filters">
-            <label className="mini-search">
-              <Search size={15} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Find a course"
-              />
-            </label>
-            <select
-              value={semester}
-              onChange={(e) => {
-                setSemester(e.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="">All semesters</option>
-              {Array.from({ length: 12 }, (_, i) => (
-                <option key={i + 1} value={i + 1}>
-                  Semester {i + 1}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        {error && <ErrorBox error={error} retry={() => void load()} />}
-        {busy ? (
-          <Loading label="Loading curriculum" />
-        ) : !user ? (
-          <div className="locked-empty">
-            <LockKeyhole size={20} />
-            <b>Sign in to browse course information</b>
-            <span>
-              Course access follows your department and regulation scope.
-            </span>
-            <button onClick={login}>Sign in</button>
-          </div>
-        ) : filtered.length ? (
-          <>
-            <div className="course-table">
-              <div className="course-table-head">
-                <span>COURSE</span>
-                <span>SEMESTER</span>
-                <span>TYPE</span>
-                <span>CREDITS</span>
-                <span />
-              </div>
-              {filtered.map((c, i) => (
-                <button
-                  className="course-table-row"
-                  key={c.course_code || i}
-                  onClick={() => setSelected(c)}
-                >
-                  <div className="course-name">
-                    <div className={`course-code-icon ci-${i % 4}`}>
-                      <BookOpen size={16} />
-                    </div>
-                    <div>
-                      <b>{c.course_name}</b>
-                      <small>
-                        {c.course_code}
-                        {c.prerequisites_raw
-                          ? ` · Prerequisite: ${c.prerequisites_raw}`
-                          : ""}
-                      </small>
-                    </div>
-                  </div>
-                  <span>{c.semester ? `Semester ${c.semester}` : "—"}</span>
-                  <span>
-                    <i
-                      className={`type-pill ${String(c.course_type || "").toLowerCase()}`}
-                    >
-                      {c.course_type || "Course"}
-                    </i>
-                  </span>
-                  <span className="credits-cell">
-                    {c.credits ?? "—"} <small>cr</small>
-                  </span>
-                  <ChevronRight size={16} className="table-arrow" />
-                </button>
-              ))}
-            </div>
-            <div className="table-footer">
-              <span>
-                Showing {filtered.length} of {total || filtered.length}{" "}
-                available courses
-              </span>
-              <div>
-                <button
-                  className="icon-btn pager"
-                  onClick={() => setPage(Math.max(1, page - 1))}
-                  disabled={page === 1}
-                >
-                  <ChevronLeft size={16} />
-                </button>
-                <span>Page {page}</span>
-                <button
-                  className="icon-btn pager"
-                  onClick={() => setPage(page + 1)}
-                  disabled={courses.length < 12}
-                >
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-            </div>
-          </>
-        ) : (
-          <Empty
-            icon={GraduationCap}
-            title="No courses in this view"
-            description="Try another semester or check back when curriculum data is available."
-          />
-        )}
-      </section>
-      {selected && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSelected(null);
-          }}
-        >
-          <div className="detail-modal">
-            <button
-              className="modal-close icon-btn"
-              onClick={() => setSelected(null)}
-            >
-              <X size={18} />
-            </button>
-            <div className="feature-icon lavender">
-              <BookOpen size={19} />
-            </div>
-            <div className="eyebrow">COURSE DETAILS</div>
-            <h2>{selected.course_name}</h2>
-            <p className="course-detail-code">
-              {selected.course_code} ·{" "}
-              {selected.semester
-                ? `Semester ${selected.semester}`
-                : "Semester not specified"}
-            </p>
-            <div className="detail-stats">
-              <div>
-                <small>CREDITS</small>
-                <b>{selected.credits ?? "—"}</b>
-              </div>
-              <div>
-                <small>COURSE TYPE</small>
-                <b>{selected.course_type || "—"}</b>
-              </div>
-              <div>
-                <small>REGULATION</small>
-                <b>
-                  {selected.regulation_year || user?.regulation_year || "—"}
-                </b>
-              </div>
-            </div>
-            {selected.prerequisites_raw && (
-              <div className="prereq-box">
-                <b>Prerequisites</b>
-                <p>{selected.prerequisites_raw}</p>
-              </div>
-            )}
-            <p className="detail-disclaimer">
-              Course information reflects the campus catalogue. Verify
-              requirements with the campus curriculum source.
-            </p>
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
-function Announcements({
-  user,
-  login,
-}: {
-  user: User | null;
-  login: () => void;
-}) {
-  const [items, setItems] = useState<any[]>([]),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [page, setPage] = useState(1),
-    [search, setSearch] = useState(""),
-    [results, setResults] = useState<any[] | null>(null);
-  const load = useCallback(async () => {
-    if (!user) return;
-    setBusy(true);
-    setError("");
-    try {
-      const d = await api<any>(`${paths.notices}?page=${page}&limit=20`);
-      setItems(asArray(d, "items", "notices"));
-    } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [user?.id, page]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!user) {
-      login();
-      return;
-    }
-    if (!search.trim()) {
-      setResults(null);
-      return;
-    }
-    setBusy(true);
-    try {
-      const d = await api<any>(paths.noticeQuery, {
-        method: "POST",
-        body: JSON.stringify({ query: search, module: "notice", limit: 20 }),
-      });
-      setResults(asArray(d, "results", "items"));
-    } catch (x) {
-      setError(messageOf(x));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const list = results ?? items;
-  return (
-    <>
-      <Header
-        eyebrow="OFFICIAL CAMPUS UPDATES"
-        title="Announcements"
-        description="Current notices and circulars scoped to your campus access."
-        action={
-          <span className="live-label">
-            <i className="status-dot green" /> CURRENT SOURCES
-          </span>
-        }
-      />
-      {!user && <Hint login={login} />}
-      <form className="list-search surface-card" onSubmit={submit}>
-        <Search size={17} />
-        <input
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            if (!e.target.value) setResults(null);
-          }}
-          placeholder="Search notices by topic, date or keyword"
-          disabled={!user}
-        />
-        <button
-          className="primary-btn"
-          disabled={!user || !search.trim() || busy}
-        >
-          Search
-        </button>
-      </form>
-      {error && <ErrorBox error={error} retry={() => void load()} />}
-      <div className="notice-list surface-card">
-        {busy ? (
-          <Loading label="Loading current announcements" />
-        ) : !user ? (
-          <div className="locked-empty">
-            <LockKeyhole size={20} />
-            <b>Sign in to see scoped announcements</b>
-            <span>Only notices available to your account are shown.</span>
-            <button onClick={login}>Sign in</button>
-          </div>
-        ) : list.length ? (
-          list.map((n, i) => (
-            <article className="announcement-item" key={n.id || i}>
-              <div className={`notice-icon large n-${i % 3}`}>
-                <FileText size={19} />
-              </div>
-              <div className="announcement-content">
-                <div className="announcement-meta">
-                  <span className="official-badge">
-                    <ShieldCheck size={12} />
-                    Campus notice
-                  </span>
-                  <span>{date(n.issue_date || n.created_at)}</span>
-                  {n.expiry_date && (
-                    <span className="expiry-label">
-                      Until {date(n.expiry_date)}
-                    </span>
-                  )}
-                </div>
-                <h3>{n.title || n.document_name || "Campus notice"}</h3>
-                <p>
-                  {n.summary ||
-                    n.description ||
-                    `Issued by ${n.issuing_authority || "the university"}. Open the source document for full details and applicable conditions.`}
-                </p>
-                <div className="announcement-bottom">
-                  <span>
-                    <Building2 size={13} />
-                    {n.issuing_authority || "University office"}
-                  </span>
-                  {n.document_name && (
-                    <span>
-                      <FileText size={13} />
-                      {n.document_name}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <ChevronRight size={17} className="row-arrow" />
-            </article>
-          ))
-        ) : (
-          <Empty
-            icon={Bell}
-            title="Nothing to show yet"
-            description="No current notices match this view. Search a topic or check back later."
-          />
-        )}
-      </div>
-      {user && (
-        <div className="list-pagination">
-          <span>Page {page}</span>
-          <button
-            className="icon-btn pager"
-            disabled={page === 1}
-            onClick={() => {
-              setResults(null);
-              setPage(page - 1);
-            }}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            className="icon-btn pager"
-            disabled={items.length < 20}
-            onClick={() => {
-              setResults(null);
-              setPage(page + 1);
-            }}
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
-function Papers({ user, login }: { user: User | null; login: () => void }) {
-  const [term, setTerm] = useState(""),
-    [branch, setBranch] = useState(""),
-    [items, setItems] = useState<any[]>([]),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [searched, setSearched] = useState(false);
-  const search = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (!user) {
-      login();
-      return;
-    }
-    setBusy(true);
-    setError("");
-    setSearched(true);
-    try {
-      const d = await api<any>(paths.pyqSearch, {
-        method: "POST",
-        body: JSON.stringify({
-          query: term.trim() || "past examination questions",
-          branches: branch ? [branch] : undefined,
-          limit: 30,
-        }),
-      });
-      setItems(asArray(d, "results", "questions", "items"));
-    } catch (x) {
-      setError(messageOf(x));
-      setItems([]);
-    } finally {
-      setBusy(false);
-    }
-  };
-  useEffect(() => {
-    if (user) void search();
-  }, [user?.id]);
-  return (
-    <>
-      <Header
-        eyebrow="PRACTICE WITH CONTEXT"
-        title="Question papers"
-        description="Search authorized past papers and question-level results by topic or subject."
-        action={
-          <span className="coming-label">
-            <BookOpen size={14} /> PILOT COLLECTION
-          </span>
-        }
-      />
-      {!user && <Hint login={login} />}
-      <div className="pyq-hero">
-        <div className="pyq-decoration">
-          <div className="pyq-circle c1" />
-          <div className="pyq-circle c2" />
-          <BookOpen size={36} />
-        </div>
-        <div>
-          <div className="eyebrow">YOUR PRACTICE LIBRARY</div>
-          <h2>
-            Find questions that
-            <br />
-            match what you’re learning.
-          </h2>
-          <p>
-            Search by topic, course or concept. Results depend on papers
-            authorized and indexed for your campus.
-          </p>
-        </div>
-      </div>
-      <form className="pyq-search surface-card" onSubmit={search}>
-        <div className="pyq-search-main">
-          <Search size={19} />
-          <input
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder="Try “data structures”, “AVL trees” or a course code"
-            disabled={!user}
-          />
-        </div>
-        <div className="pyq-search-filters">
-          <select
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-            disabled={!user}
-          >
-            <option value="">All available branches</option>
-            {["CSE", "ECE", "EEE", "ME", "CIVIL", "AI", "DS"].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-          <button className="primary-btn" disabled={!user || busy}>
-            {busy ? (
-              <LoaderCircle className="spin" size={16} />
-            ) : (
-              <>
-                <Search size={15} /> Find questions
-              </>
-            )}
-          </button>
-        </div>
-      </form>
-      {error && <ErrorBox error={error} retry={() => void search()} />}
-      {busy ? (
-        <Loading label="Searching authorized question papers" />
-      ) : !user ? (
-        <div className="locked-empty">
-          <LockKeyhole size={20} />
-          <b>Sign in to search question papers</b>
-          <span>Search results respect your campus document permissions.</span>
-        </div>
-      ) : items.length ? (
-        <div className="pyq-results">
-          {items.map((q, i) => (
-            <article className="question-result surface-card" key={q.id || i}>
-              <div className="question-top">
-                <span className="question-tag">
-                  {q.subject_code || q.subject_name || "Question paper"}
-                </span>
-                <span>{q.academic_year || q.year || "Year not listed"}</span>
-              </div>
-              <p>
-                {q.question_text ||
-                  q.content ||
-                  q.excerpt ||
-                  q.title ||
-                  "Question match"}
-              </p>
-              <div className="question-foot">
-                <span>
-                  <BookOpen size={13} />
-                  {q.branch || "Campus paper"}
-                </span>
-                {q.question_number && (
-                  <span>
-                    Question {q.question_number}
-                    {q.sub_question ? `(${q.sub_question})` : ""}
-                  </span>
-                )}
-                {q.page_number && <span>Page {q.page_number}</span>}
-                {q.marks != null && <span>{q.marks} marks</span>}
-                {q.topic_tag && (
-                  <span className="topic-tag">{q.topic_tag}</span>
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <Empty
-          icon={searched ? Search : BookOpen}
-          title={
-            searched
-              ? "No matching questions found"
-              : "Search your question library"
-          }
-          description={
-            searched
-              ? "Try a broader topic or another course. Only indexed, authorized papers can be searched."
-              : "The available papers depend on the campus collection and your access permissions."
-          }
-        />
-      )}
     </>
   );
 }
@@ -1907,18 +1088,37 @@ function Guide() {
     </>
   );
 }
-function Timetable({ user, login }: { user: User | null; login: () => void }) {
-  const [items, setItems] = useState<any[]>([]),
+type CampusClass = {
+  department_code: string;
+  cohort: string;
+  semester: number;
+};
+function Timetable({ user }: { user: User | null }) {
+  const [classes, setClasses] = useState<CampusClass[]>([]),
+    [cohort, setCohort] = useState(localStorage.getItem("class") || ""),
+    [semester, setSemester] = useState(
+      Number(localStorage.getItem("class-semester")) || 0,
+    ),
+    [items, setItems] = useState<any[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [day, setDay] = useState(localDate(new Date()));
+  const chosen = useMemo(
+    () => classes.find((c) => c.cohort === cohort && c.semester === semester),
+    [classes, cohort, semester],
+  );
+  useEffect(() => {
+    api<any>(paths.timetableClasses)
+      .then((d) => setClasses(d.classes))
+      .catch((e) => setError(messageOf(e)));
+  }, [user?.id]);
   const load = useCallback(async () => {
-    if (!user) return;
+    if (!user && !chosen) return setItems([]);
     setBusy(true);
     setError("");
     try {
       const d = await api<any>(
-        `${paths.timetable}?${query({ department_code: user.department_code || undefined, term_date: day })}`,
+        `${paths.timetable}?${query({ department_code: chosen?.department_code || user?.department_code || undefined, cohort: chosen?.cohort, semester: chosen?.semester, term_date: day })}`,
       );
       setItems(asArray(d, "items", "entries", "timetable"));
     } catch (e) {
@@ -1926,10 +1126,21 @@ function Timetable({ user, login }: { user: User | null; login: () => void }) {
     } finally {
       setBusy(false);
     }
-  }, [user?.id, day]);
+  }, [user?.id, day, chosen]);
   useEffect(() => {
     void load();
   }, [load]);
+  const choose = (name: string, term: number) => {
+    const terms = classes
+      .filter((c) => c.cohort === name)
+      .map((c) => c.semester);
+    const next = terms.includes(term) ? term : terms[0] || 0;
+    setCohort(name);
+    setSemester(next);
+    localStorage.setItem("class", name);
+    localStorage.setItem("class-semester", String(next));
+  };
+  const source = items.find((e) => e.source_url)?.source_url;
   const groups = useMemo(
     () =>
       items.reduce(
@@ -1955,7 +1166,7 @@ function Timetable({ user, login }: { user: User | null; login: () => void }) {
       <Header
         eyebrow="YOUR WEEK AT A GLANCE"
         title="Timetable"
-        description="A clear view of the class schedule available for your department and cohort."
+        description="Choose your class to see its week, taken from the published timetable."
         action={
           <label className="date-picker">
             <CalendarDays size={15} />
@@ -1967,15 +1178,46 @@ function Timetable({ user, login }: { user: User | null; login: () => void }) {
           </label>
         }
       />
-      {!user && <Hint login={login} />}
+      {classes.length > 0 && (
+        <div className="button-row class-picker">
+          <select
+            aria-label="Class"
+            value={chosen ? cohort : ""}
+            onChange={(e) => choose(e.target.value, semester)}
+          >
+            <option value="">Choose your class</option>
+            {[...new Set(classes.map((c) => c.cohort))].map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+          {chosen && (
+            <select
+              aria-label="Semester"
+              value={semester}
+              onChange={(e) => choose(cohort, Number(e.target.value))}
+            >
+              {classes
+                .filter((c) => c.cohort === cohort)
+                .map((c) => (
+                  <option key={c.semester} value={c.semester}>
+                    Semester {c.semester}
+                  </option>
+                ))}
+            </select>
+          )}
+          {source && <OriginLink url={source} />}
+        </div>
+      )}
       {error && <ErrorBox error={error} retry={() => void load()} />}
       {busy ? (
-        <Loading label="Loading your timetable" />
-      ) : !user ? (
-        <div className="locked-empty surface-card">
-          <LockKeyhole size={20} />
-          <b>Sign in to see your timetable</b>
-          <span>Class schedules follow your department and cohort access.</span>
+        <Loading label="Loading the timetable" />
+      ) : classes.length > 0 && !chosen ? (
+        <div className="surface-card empty-wrap">
+          <Empty
+            icon={Clock3}
+            title="Choose your class"
+            description="Pick your programme and section above. This device remembers your choice."
+          />
         </div>
       ) : items.length ? (
         <div className="schedule-grid">
@@ -1986,7 +1228,9 @@ function Timetable({ user, login }: { user: User | null; login: () => void }) {
                 <div className="schedule-day-head">
                   <div className="day-bullet" />
                   <h3>{names[Number(d)] || "Campus day"}</h3>
-                  <span>{es.length} classes</span>
+                  <span>
+                    {es.length} {es.length === 1 ? "class" : "classes"}
+                  </span>
                 </div>
                 {es
                   .sort((a, b) =>
@@ -2017,7 +1261,7 @@ function Timetable({ user, login }: { user: User | null; login: () => void }) {
           <Empty
             icon={Clock3}
             title="No classes on the schedule"
-            description="There are no timetable entries for this date and campus scope."
+            description="There are no timetable entries for this class and date."
           />
         </div>
       )}
@@ -2038,7 +1282,6 @@ function CalendarPage({
   const first = new Date(month.getFullYear(), month.getMonth(), 1),
     last = new Date(month.getFullYear(), month.getMonth() + 1, 0);
   const load = useCallback(async () => {
-    if (!user) return;
     setBusy(true);
     setError("");
     try {
@@ -2097,7 +1340,6 @@ function CalendarPage({
           </div>
         }
       />
-      {!user && <Hint login={login} />}
       {error && <ErrorBox error={error} retry={() => void load()} />}
       {busy ? (
         <Loading label="Loading campus calendar" />
@@ -2180,199 +1422,6 @@ function CalendarPage({
     </>
   );
 }
-function Documents({
-  user,
-  admin,
-  login,
-  notify,
-}: {
-  user: User | null;
-  admin: boolean;
-  login: () => void;
-  notify: (s: string) => void;
-}) {
-  const [items, setItems] = useState<any[]>([]),
-    [busy, setBusy] = useState(false),
-    [uploadBusy, setUploadBusy] = useState(false),
-    [error, setError] = useState(""),
-    [type, setType] = useState("curriculum"),
-    [file, setFile] = useState<File | null>(null),
-    [message, setMessage] = useState("");
-  const load = useCallback(async () => {
-    if (!user || !admin) return;
-    setBusy(true);
-    setError("");
-    try {
-      const d = await api<any>(`${paths.documents}?page=1&limit=50`);
-      setItems(asArray(d, "items", "documents"));
-    } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [user?.id, admin]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const upload = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!file) return;
-    setUploadBusy(true);
-    setError("");
-    setMessage("");
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("doc_type", type);
-    fd.append("metadata", JSON.stringify({}));
-    try {
-      const r = await api<any>(paths.documents, { method: "POST", body: fd });
-      setMessage(`Upload accepted · ${r.document_id} · indexing queued`);
-      setFile(null);
-      await load();
-      notify("Document upload accepted by the backend.");
-    } catch (x) {
-      setError(messageOf(x));
-    } finally {
-      setUploadBusy(false);
-    }
-  };
-  return (
-    <>
-      <Header
-        eyebrow="CONTENT OPERATIONS"
-        title="Document library"
-        description="Upload approved campus documents and follow their indexing status."
-        action={
-          <span className="admin-badge">
-            <ShieldCheck size={14} /> ADMIN ACCESS
-          </span>
-        }
-      />
-      {!user && <Hint login={login} />}
-      {error && <ErrorBox error={error} retry={() => void load()} />}
-      {!admin ? (
-        <div className="surface-card admin-locked">
-          <div className="admin-lock-icon">
-            <LockKeyhole size={22} />
-          </div>
-          <h3>Administrator access required</h3>
-          <p>
-            Document uploads and ingestion status are only available to
-            department and platform administrators.
-          </p>
-          {!user && (
-            <button className="primary-btn" onClick={login}>
-              Sign in to continue <ArrowRight size={15} />
-            </button>
-          )}
-        </div>
-      ) : (
-        <>
-          <form className="upload-panel surface-card" onSubmit={upload}>
-            <div className="upload-heading">
-              <div className="feature-icon blue">
-                <Upload size={19} />
-              </div>
-              <div>
-                <h3>Add an approved source</h3>
-                <p>
-                  PDF, plain text and Markdown files, subject to the backend’s
-                  upload size limit.
-                </p>
-              </div>
-            </div>
-            <div className="upload-controls">
-              <label className="file-drop">
-                <input
-                  type="file"
-                  accept=".pdf,.txt,.md"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
-                />
-                <Upload size={19} />
-                <span>{file ? file.name : "Choose a document to upload"}</span>
-                <small>PDF · TXT · MD</small>
-              </label>
-              <label className="doc-type-label">
-                Source category
-                <select value={type} onChange={(e) => setType(e.target.value)}>
-                  {["curriculum", "notice", "pyq", "campus", "other"].map((x) => (
-                    <option key={x} value={x}>
-                      {cap(x)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button className="primary-btn" disabled={!file || uploadBusy}>
-                {uploadBusy ? (
-                  <LoaderCircle size={16} className="spin" />
-                ) : (
-                  <>
-                    <Upload size={15} /> Upload source
-                  </>
-                )}
-              </button>
-            </div>
-            {message && (
-              <div className="success-inline">
-                <Check size={15} />
-                {message}
-              </div>
-            )}
-            <div className="upload-permissions">
-              <ShieldCheck size={14} /> Upload only material your campus is
-              authorized to index. Duplicate file content is rejected.
-            </div>
-          </form>
-          <section className="surface-card document-table-card">
-            <div className="card-heading">
-              <div>
-                <span className="card-kicker">INGESTION TRACKING</span>
-                <h3>Campus source documents</h3>
-              </div>
-              <button className="secondary-btn" onClick={() => void load()}>
-                <RefreshCw size={14} /> Refresh
-              </button>
-            </div>
-            {busy ? (
-              <Loading label="Fetching document status" />
-            ) : items.length ? (
-              <div className="document-list">
-                {items.map((d, i) => (
-                  <div className="document-row" key={d.id || i}>
-                    <div className="document-symbol">
-                      <FileText size={17} />
-                    </div>
-                    <div className="document-title">
-                      <b>{d.filename}</b>
-                      <small>
-                        {cap(d.doc_type)} · {date(d.created_at)}
-                      </small>
-                    </div>
-                    <span className={`status-pill ${d.status}`}>
-                      <i className="status-dot" />
-                      {cap(d.status)}
-                    </span>
-                    {(d.status === "failed" || d.status === "text_extracted") && d.error_message && (
-                      <span className="doc-error" title={d.error_message}>
-                        <AlertCircle size={14} />
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <Empty
-                icon={FileText}
-                title="No source documents yet"
-                description="Approved documents uploaded by your campus team show their indexing status here."
-              />
-            )}
-          </section>
-        </>
-      )}
-    </>
-  );
-}
 type AdminOperation = {
   key: string;
   label: string;
@@ -2389,7 +1438,11 @@ const adminOperations: AdminOperation[] = [
     label: "Search authorized sources",
     method: "POST",
     path: () => paths.search,
-    bodyTemplate: jsonTemplate({ query: "campus facilities", module: "auto", limit: 10 }),
+    bodyTemplate: jsonTemplate({
+      query: "campus facilities",
+      module: "auto",
+      limit: 10,
+    }),
   },
   {
     key: "curriculum-query",
@@ -2496,7 +1549,11 @@ const adminOperations: AdminOperation[] = [
     label: "Search notices",
     method: "POST",
     path: () => paths.noticeQuery,
-    bodyTemplate: jsonTemplate({ query: "academic announcements", module: "notice", limit: 10 }),
+    bodyTemplate: jsonTemplate({
+      query: "academic announcements",
+      module: "notice",
+      limit: 10,
+    }),
   },
   {
     key: "notice-detail",

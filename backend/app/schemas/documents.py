@@ -28,6 +28,7 @@ class DocumentStatus(BaseModel):
     error_code: str | None
     error_message: str | None
     unverified_extractions: dict[str, Any] | None = None
+    extraction: dict[str, Any] | None = None
     created_at: datetime
     processing_stage: str | None = None
     attempts: int = 0

@@ -1,9 +1,11 @@
+import asyncio
 from datetime import UTC, datetime
+import hashlib
 import json
 import re
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field, TypeAdapter, field_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +15,9 @@ from app.core.config import get_settings
 from app.core.database import get_session
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
+
+
+_UNKNOWN_ACCOUNT_HASH = hash_password("unused-account-placeholder")
 
 
 class LoginRequest(BaseModel):
@@ -35,9 +40,30 @@ class LoginRequest(BaseModel):
 
 @router.post("/login")
 async def login(body: LoginRequest, request: Request, session: AsyncSession = Depends(get_session)):
+    settings = get_settings()
+    address = request.client.host if request.client else None
+    # The audit log must not become a list of mistyped email addresses.
+    account = hashlib.sha256(body.email.encode()).hexdigest()
+    failures = (await session.execute(text("""
+        SELECT count(*) FILTER (WHERE context->>'account'=:account) AS by_account,
+               count(*) FILTER (WHERE ip_address=CAST(:ip AS inet)) AS by_address
+        FROM audit_log WHERE action='auth.login_failed' AND created_at>now()-make_interval(mins=>:window)
+          AND created_at>COALESCE((SELECT max(l.created_at) FROM audit_log l JOIN users u ON u.id=l.user_id
+                                   WHERE l.action='auth.login' AND lower(u.email)=:email
+                                     AND l.created_at>now()-make_interval(mins=>:window)),'-infinity')
+    """), {"account": account, "ip": address, "email": body.email,
+           "window": settings.login_failure_window_minutes})).mappings().one()
+    if failures["by_account"] >= settings.login_max_failures or failures["by_address"] >= settings.login_max_failures * 5:
+        raise HTTPException(429, detail={"code": "TOO_MANY_ATTEMPTS", "message": "Too many failed sign-ins. Wait a few minutes and try again"},
+                            headers={"Retry-After": str(settings.login_failure_window_minutes * 60)})
     row = (await session.execute(text("SELECT id,email,hashed_password,role,department_code,regulation_year,is_active FROM users WHERE lower(email)=lower(:email)"),
-                                 {"email": str(body.email)})).mappings().first()
-    if row is None or not row["is_active"] or not verify_password(body.password, row["hashed_password"]):
+                                 {"email": body.email})).mappings().first()
+    # Hash even for unknown accounts, so response time does not reveal which exist.
+    valid = await asyncio.to_thread(verify_password, body.password, row["hashed_password"] if row else _UNKNOWN_ACCOUNT_HASH)
+    if row is None or not row["is_active"] or not valid:
+        await session.execute(text("INSERT INTO audit_log(id,action,entity_type,context,request_id,ip_address) VALUES(:id,'auth.login_failed','user',CAST(:context AS jsonb),:request,CAST(:ip AS inet))"),
+                              {"id": uuid4(), "context": json.dumps({"account": account}), "request": request.state.request_id, "ip": address})
+        await session.commit()
         raise HTTPException(401, detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email or password"})
     try:
         token, jti, expires = create_access_token(row["id"], row["role"], row["department_code"], row["regulation_year"])
@@ -85,6 +111,30 @@ async def refresh(request: Request, user: dict = Depends(current_user), session:
             "request_id":str(getattr(request.state,"request_id",uuid4()))}
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
+
+
+@router.post("/password")
+async def change_password(body: PasswordChange, request: Request, user: dict = Depends(current_user),
+                          session: AsyncSession = Depends(get_session)):
+    """Change your own password and sign out every other session."""
+    encoded = await session.scalar(text("SELECT hashed_password FROM users WHERE id=:id FOR UPDATE"), {"id": user["id"]})
+    if not await asyncio.to_thread(verify_password, body.current_password, encoded):
+        raise HTTPException(403, detail={"code": "INVALID_CREDENTIALS", "message": "The current password is not correct"})
+    if body.new_password == body.current_password:
+        raise HTTPException(422, detail={"code": "PASSWORD_UNCHANGED", "message": "Choose a different password"})
+    await session.execute(text("UPDATE users SET hashed_password=:password,updated_at=now() WHERE id=:id"),
+                          {"password": await asyncio.to_thread(hash_password, body.new_password), "id": user["id"]})
+    await session.execute(text("UPDATE auth_sessions SET revoked_at=now() WHERE user_id=:id AND jti<>:jti AND revoked_at IS NULL"),
+                          {"id": user["id"], "jti": user["_jti"]})
+    await session.execute(text("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,request_id) VALUES(:id,:user,'auth.password_changed','user',:user,:request)"),
+                          {"id": uuid4(), "user": user["id"], "request": request.state.request_id})
+    await session.commit()
+    return {"message": "Password changed", "request_id": str(request.state.request_id)}
+
+
 @router.get("/me")
 async def me(user: dict = Depends(current_user)):
     return {"user": {key: str(value) if key == "id" else value for key, value in user.items() if not key.startswith("_")}}
@@ -100,6 +150,26 @@ class UserCreate(BaseModel):
     role: str
     department_code: str | None = None
     regulation_year: str | None = None
+
+
+@users_router.get("", dependencies=[Depends(admin_user)])
+async def list_users(request: Request, q: str | None = Query(None, max_length=200), page: int = Query(1, ge=1),
+                     limit: int = Query(25, ge=1, le=100), actor: dict = Depends(admin_user),
+                     session: AsyncSession = Depends(get_session)):
+    where, params = ["true"], {}
+    if actor["role"] == "department_admin":
+        where.append("department_code=:department AND role<>'platform_admin'")
+        params["department"] = actor.get("department_code") or ""
+    if q and q.strip():
+        where.append("position(lower(CAST(:q AS text)) IN lower(email))>0")
+        params["q"] = q.strip()
+    clause = " FROM users WHERE " + " AND ".join(where)
+    total = await session.scalar(text("SELECT count(*)" + clause), params)
+    rows = (await session.execute(text("SELECT id,email,role,department_code,regulation_year,is_active,created_at" + clause
+                                       + " ORDER BY created_at DESC,id LIMIT :limit OFFSET :offset"),
+                                  {**params, "limit": limit, "offset": (page - 1) * limit})).mappings().all()
+    return {"items": [dict(row) for row in rows], "total": total, "page": page, "limit": limit,
+            "request_id": str(request.state.request_id)}
 
 
 @users_router.post("",dependencies=[Depends(admin_user)],status_code=201)
@@ -133,6 +203,7 @@ async def set_user_active(user_id: UUID, active: bool, request: Request, actor: 
     if not target: raise HTTPException(404,detail={"code":"USER_NOT_FOUND","message":"User not found"})
     if actor["role"]=="department_admin" and (target["department_code"]!=actor.get("department_code") or target["role"]=="platform_admin"):
         raise HTTPException(403,detail={"code":"FORBIDDEN","message":"User is outside your administrative scope"})
+    if user_id==actor["id"] and not active: raise HTTPException(422,detail={"code":"CANNOT_DEACTIVATE_SELF","message":"You cannot deactivate your own account"})
     await session.execute(text("UPDATE users SET is_active=:active,updated_at=now() WHERE id=:id"),{"active":active,"id":user_id})
     if not active: await session.execute(text("UPDATE auth_sessions SET revoked_at=now() WHERE user_id=:id AND revoked_at IS NULL"),{"id":user_id})
     await session.execute(text("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,context,request_id) VALUES(:id,:actor,'user.active_changed','user',:entity,CAST(:context AS jsonb),:request)"),{"id":uuid4(),"actor":actor["id"],"entity":user_id,"context":json.dumps({"active":active}),"request":request.state.request_id})

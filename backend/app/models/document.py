@@ -24,7 +24,7 @@ class Document(Base):
     uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     metadata_json: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
     permitted_roles: Mapped[list] = mapped_column(JSONB, default=lambda: ["student", "faculty", "department_admin", "platform_admin"])
-    permitted_departments: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    permitted_departments: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

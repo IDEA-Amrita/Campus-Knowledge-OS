@@ -28,6 +28,7 @@ class RedisRecoveryIntegrationTests(unittest.TestCase):
             _enqueue(connection, document_id, processing_job_id)
             second = Job.fetch(rq_job_id, connection=connection)
             self.assertEqual(first.id, second.id)
+            self.assertEqual(connection.lrange(queue.key, 0, -1).count(rq_job_id.encode()), 1)
             self.assertEqual(second.args, (str(document_id), str(processing_job_id)))
         finally:
             queue.remove(rq_job_id)

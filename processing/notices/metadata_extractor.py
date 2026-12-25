@@ -1,6 +1,7 @@
 """Notice metadata extraction helpers."""
-from app.worker import _date_matches
+from processing.notices.candidates import notice_candidates  # noqa: F401
+from processing.text_dates import find_dates
 
 
 def extract_dates(text: str):
-    return _date_matches(text)
+    return find_dates(text)

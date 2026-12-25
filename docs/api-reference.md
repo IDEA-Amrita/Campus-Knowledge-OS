@@ -12,7 +12,7 @@
 |---|---|
 | Base URL (development) | `http://localhost:8001/api/v1` |
 | Base URL (shared deployment) | Use the deployed API domain followed by `/api/v1` |
-| Authentication | Bearer JWT in `Authorization` header |
+| Authentication | Bearer JWT in `Authorization` header. Search, questions, curriculum, notices, papers and calendar also work without one, limited to public material |
 | Content Type | `application/json` |
 | API versioning | URL path: `/api/v1/` |
 
@@ -285,11 +285,17 @@ These routes are implemented in the current backend. JSON examples are omitted w
 
 ### GET `/timetable`
 
-Requires a bearer token. Optional query parameters: `department_code`, `cohort`, and `term_date` (`YYYY-MM-DD`). Department scope is enforced by the backend. Returns `{"entries": [...], "total": number, "request_id": "uuid"}`.
+The token is optional. Visitors see only published class timetables and must pass `department_code` or `cohort`; without either, the list is empty. Signed-in users also see entries within their role and department.
+
+Optional query parameters: `department_code`, `cohort`, `semester` (1–12), and `term_date` (`YYYY-MM-DD`). Each entry has a `source_url` when it came from a published file. Returns `{"entries": [...], "total": number, "request_id": "uuid"}`.
+
+### GET `/timetable/classes`
+
+The token is optional. Lists classes that have a timetable the reader may see. Returns `{"classes": [{"department_code": "CSE", "cohort": "BTech CSE A", "semester": 6}], "request_id": "uuid"}`.
 
 ### POST `/admin/timetable`
 
-Requires an administrator bearer token. JSON body requires `title`, `weekday` (0–6), `starts_at` and `ends_at` (local time strings). Optional fields include `course_code`, `department_code`, `cohort`, `semester`, `timezone`, `room`, `term_start`, `term_end`, `document_id`, and `visibility`. Returns the new entry `id` and `request_id`.
+Requires an administrator bearer token. JSON body requires `title`, `weekday` (0–6, Sunday is 0), `starts_at` and `ends_at` (local time strings). Optional fields include `course_code`, `department_code`, `cohort`, `semester`, `timezone`, `room`, `term_start`, `term_end`, `document_id`, and `visibility`. Returns the new entry `id` and `request_id`.
 
 ### GET `/calendar/events`
 
@@ -358,6 +364,19 @@ Confirm or reject a notice pending administrator verification.
   "verified_action_ids": ["uuid1", "uuid2"]
 }
 ```
+
+### Institutional sources
+
+These routes need a platform administrator.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/admin/sources` | Each source with its status, last error, and item counts by category and state. `automatic` names the categories imported on every sync |
+| `PATCH` | `/admin/sources/{key}` | Body: `enabled`, `interval_hours` (1–720) |
+| `POST` | `/admin/sources/{key}/sync` | Start a sync. Returns `202`, or `409 SYNC_RUNNING` |
+| `GET` | `/admin/sources/{key}/items` | Listed documents. Filters: `category`, `doc_type`, `state`, `page`, `limit` (up to 200) |
+| `POST` | `/admin/sources/{key}/import` | Body: `category`. Imports everything in it; curricula without a department and year are skipped. `409 NOTHING_TO_IMPORT` when none are ready |
+| `POST` | `/admin/sources/items/{item_id}/import` | Import one item. A curriculum needs `department_code` and `regulation_year` in the body |
 
 ### GET `/admin/audit-log`
 

@@ -17,9 +17,15 @@ from app.api.v1.notices import router as notices_router
 from app.api.v1.pyq import router as pyq_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.admin import router as admin_router
+from app.api.v1.sources import router as sources_router
+from app.api.v1.source_admin import router as source_admin_router
 from app.core.config import get_settings
 from app.core.database import engine
-from app.workers.recovery import run_recovery_loop
+from app.workers.embedding import run_embedding_loop
+from app.workers.recovery import QUEUE_NAME, run_recovery_loop
+from redis import Redis
+from redis.exceptions import RedisError
+from rq import Queue, Worker
 from sqlalchemy import text
 
 settings = get_settings()
@@ -29,23 +35,23 @@ logger = logging.getLogger("campus_os")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     stop_recovery = asyncio.Event()
-    recovery_task = asyncio.create_task(run_recovery_loop(stop_recovery), name="ingestion-outbox-recovery")
+    # Separate tasks, so a slow provider never delays recovery.
+    tasks = [asyncio.create_task(run_recovery_loop(stop_recovery), name="ingestion-outbox-recovery"),
+             asyncio.create_task(run_embedding_loop(stop_recovery), name="background-embedding")]
     try:
         yield
     finally:
         stop_recovery.set()
-        recovery_task.cancel()
-        try:
-            await recovery_task
-        except asyncio.CancelledError:
-            pass
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await engine.dispose()
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["*"],
-                   expose_headers=["X-Request-ID", "X-Timestamp"])
+                   expose_headers=["X-Request-ID", "X-Timestamp", "X-Page-Count"])
 
 
 @app.middleware("http")
@@ -117,6 +123,33 @@ async def health(request: Request):
     return {"status": "ok", "database": "ok", "request_id": request_id}
 
 
+def _queue_state() -> dict:
+    connection = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        queue = Queue(QUEUE_NAME, connection=connection)
+        return {"redis": "ok", "workers": Worker.count(queue=queue), "queued": queue.count}
+    except RedisError:
+        return {"redis": "unavailable", "workers": 0, "queued": None}
+    finally:
+        connection.close()
+
+
+@app.get("/ready", tags=["health"])
+async def ready():
+    """Dependency state. Reading needs only the database; uploads also need Redis and a worker."""
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+        database = "ok"
+    except Exception:
+        database = "unavailable"
+    queue = await asyncio.to_thread(_queue_state)
+    ingestion = queue["redis"] == "ok" and queue["workers"] > 0
+    return JSONResponse(status_code=200 if database == "ok" else 503, content={
+        "status": "unavailable" if database != "ok" else "ready" if ingestion else "degraded", "database": database,
+        **queue, "ai_provider": settings.active_ai_provider})
+
+
 app.include_router(documents_router, prefix=settings.api_prefix)
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(users_router, prefix=settings.api_prefix)
@@ -125,3 +158,5 @@ app.include_router(notices_router, prefix=settings.api_prefix)
 app.include_router(pyq_router, prefix=settings.api_prefix)
 app.include_router(chat_router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
+app.include_router(sources_router, prefix=settings.api_prefix)
+app.include_router(source_admin_router, prefix=settings.api_prefix)

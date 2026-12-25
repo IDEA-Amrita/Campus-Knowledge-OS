@@ -39,11 +39,17 @@ export const session = {
         expiresInSeconds > 0
       ) {
         tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
-        sessionStorage.setItem("campus-os-token-expires-at", String(tokenExpiresAt));
+        sessionStorage.setItem(
+          "campus-os-token-expires-at",
+          String(tokenExpiresAt),
+        );
       } else {
         tokenExpiresAt = expirationFromToken(v);
         if (tokenExpiresAt) {
-          sessionStorage.setItem("campus-os-token-expires-at", String(tokenExpiresAt));
+          sessionStorage.setItem(
+            "campus-os-token-expires-at",
+            String(tokenExpiresAt),
+          );
         } else {
           sessionStorage.removeItem("campus-os-token-expires-at");
         }
@@ -78,6 +84,7 @@ export async function api<T = any>(
   path: string,
   init: RequestInit = {},
   retry = true,
+  binary = false,
 ): Promise<T> {
   const isAuthAction = /\/auth\/(login|refresh|logout)$/.test(path);
   if (
@@ -117,10 +124,15 @@ export async function api<T = any>(
     throw e;
   }
   if (response.status === 401 && retry && token && !path.includes("/auth/")) {
-    if (await refreshSession()) return api<T>(path, init, false);
+    if (await refreshSession()) return api<T>(path, init, false, binary);
     session.save(null);
     window.dispatchEvent(new Event("campus-os-session-expired"));
   }
+  if (response.ok && binary)
+    return {
+      blob: await response.blob(),
+      pages: Number(response.headers.get("X-Page-Count")) || 0,
+    } as T;
   const data =
     response.status === 204 ? null : await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -139,11 +151,16 @@ export async function api<T = any>(
   }
   return data as T;
 }
+/** Fetch a protected file. Image and link tags cannot send the bearer token. */
+export const apiBlob = (path: string) =>
+  api<{ blob: Blob; pages: number }>(path, {}, true, true);
 export const paths = {
   health: "/health",
   login: "/auth/login",
   me: "/auth/me",
   logout: "/auth/logout",
+  ask: "/ask",
+  password: "/auth/password",
   search: "/search",
   curriculumQuery: "/curriculum/query",
   courses: "/curriculum/courses",
@@ -161,6 +178,7 @@ export const paths = {
   campusInfo: "/campus/info",
   campusInfoItem: (key: string) => `/campus/info/${encodeURIComponent(key)}`,
   timetable: "/timetable",
+  timetableClasses: "/timetable/classes",
   adminTimetable: "/admin/timetable",
   calendar: "/calendar/events",
   adminCalendar: "/admin/calendar/events",
@@ -183,6 +201,24 @@ export const paths = {
   users: "/admin/users",
   userActive: (id: string) => `/admin/users/${encodeURIComponent(id)}/active`,
   auditLog: "/admin/audit-log",
+  reviewNotices: "/admin/notices",
+  programmes: "/curriculum/programmes",
+  sources: "/admin/sources",
+  source: (key: string) => `/admin/sources/${encodeURIComponent(key)}`,
+  syncSource: (key: string) => `/admin/sources/${encodeURIComponent(key)}/sync`,
+  sourceItems: (key: string) =>
+    `/admin/sources/${encodeURIComponent(key)}/items`,
+  importCategory: (key: string) =>
+    `/admin/sources/${encodeURIComponent(key)}/import`,
+  importItem: (id: string) =>
+    `/admin/sources/items/${encodeURIComponent(id)}/import`,
+  reviewCourse: (id: string) =>
+    `/admin/curriculum/courses/${encodeURIComponent(id)}`,
+  verifyCourses: (id: string) =>
+    `/admin/documents/${encodeURIComponent(id)}/curriculum/verify`,
+  sourceFile: (id: string) => `/documents/${encodeURIComponent(id)}/file`,
+  sourcePage: (id: string, page: number) =>
+    `/documents/${encodeURIComponent(id)}/pages/${page}`,
 };
 export const query = (
   p: Record<string, string | number | undefined | null>,

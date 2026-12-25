@@ -787,7 +787,8 @@ POST /api/v1/curriculum/query
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/v1/timetable` | List timetable entries for the authenticated user's scope |
+| `GET` | `/api/v1/timetable` | List timetable entries; published class timetables need no sign-in |
+| `GET` | `/api/v1/timetable/classes` | List classes that have a timetable |
 | `GET` | `/api/v1/calendar/events` | List events within `from_date` and `to_date` |
 | `GET` | `/api/v1/campus/info` | List visible campus information |
 | `GET` | `/api/v1/campus/info/{key}` | Retrieve a campus information record |
@@ -853,8 +854,8 @@ Each development phase includes:
 
 The system is designed around a closed, institutionally approved document corpus:
 
-- Only documents explicitly deposited by authorised administrators enter the ingestion pipeline.
-- No automated scraping of institutional portals, learning management systems, or public web sources is performed or planned.
+- Documents enter through an authorised administrator or an approved source connector.
+- Connectors read only what a site serves without a sign-in, follow its `robots.txt`, and wait between requests. Portals that need a sign-in, such as AUMS, are not collected automatically.
 - No confidential student academic records, grades, or personal data are ingested.
 
 ### 11.2 Server-Side Access Enforcement
@@ -925,6 +926,10 @@ For a shared development deployment using Railway, Supabase, and Upstash, follow
 | PostgreSQL | 16 with pgvector and pg_trgm | Database; Docker Compose can provide it |
 | Redis | 7+ | Ingestion queue; Docker Compose can provide it |
 
+### Run everything with Docker
+
+Copy `.env.example` to `.env`, set your own secrets, then run `docker compose --profile app up -d --build --wait` and open `http://127.0.0.1:5173`. See [docs/sprint/TEAM_HANDOFF.md](docs/sprint/TEAM_HANDOFF.md) for the demo and tests.
+
 ### Start locally
 
 1. Clone the repository and copy `.env.example` to `.env`. Set `JWT_SECRET_KEY` to a unique random value of at least 32 characters. The example database passwords are for local development only. Keep `.env` private.
@@ -972,6 +977,8 @@ For a shared development deployment using Railway, Supabase, and Upstash, follow
 
 | Check | Command / tool | Scope |
 |---|---|---|
+| Backend tests | `python scripts/run_tests.py` (from `backend/`, with a disposable database and Redis) | All backend and parser tests |
+| Real-data questions | `python scripts/evaluate.py` | Known answers from the published curricula |
 | Backend API smoke check | `python scripts/smoke_test.py` | Auth, RBAC, core APIs and logout against a running, seeded local service |
 | Frontend production build | `npm run build` | TypeScript checking and Vite bundle generation |
 | Database migrations | `python -m alembic upgrade head` | Applies the versioned PostgreSQL schema |
@@ -1018,13 +1025,11 @@ Use GitHub Issues with the following labels:
 
 | Limitation | Scope | Notes |
 |---|---|---|
-| Scanned-PDF OCR | Current | Image-only PDFs fail with an explicit processing error because OCR is not configured |
-| Curriculum table extraction | Current | Course rows can be imported through the admin API; complex PDF table parsing remains incomplete |
-| Semantic indexing after embedding failure | Current | Extracted content is marked `text_extracted` and remains available to lexical search; it is not labeled fully `indexed` |
-| Notice date/action extraction | Current | Dates and action lines are unverified candidates; date order does not assign issue/effective dates or create reminders |
-| No live deployment | Current | Local development only; production deployment is Phase 6 |
-
-| Retrieval and answer quality evaluation | Current | A basic optional OpenAI-compatible provider adapter exists; benchmark validation and full query understanding/RAG remain incomplete |
+| Written AI answers | Current | Need a provider key with quota left. Without it, exact course questions are answered and other questions return sources |
+| Extracted values | Current | Course facts are marked as awaiting review; notice actions and dates stay hidden until an administrator approves them |
+| Question papers | Current | Tested on synthetic papers only; no real source is connected |
+| Institutional sources | Current | The public Coimbatore intranet is connected; AUMS and DSpace need approved access |
+| No live deployment | Current | Runs locally with Docker Compose |
 | No mobile interface | Current phase | Web only; mobile is post-roadmap future scope |
 | English-language documents only | Current design | Multi-language curriculum documents are not currently handled |
 | Question boundary detection rule-based | Phase 5 design | Will require tuning for each institution's question paper format |

@@ -19,6 +19,8 @@ QUEUE_NAME = "campus-os-ingestion"
 POLL_SECONDS = 2
 PENDING_RECHECK_SECONDS = 120
 PROCESSING_STALE_SECONDS = 900
+# Long curricula and scans need minutes. Must stay below the stale limit.
+JOB_TIMEOUT_SECONDS = 840
 
 
 def _enqueue(connection: Redis, document_id: UUID, processing_job_id: UUID) -> None:
@@ -30,6 +32,8 @@ def _enqueue(connection: Redis, document_id: UUID, processing_job_id: UUID) -> N
             str(document_id),
             str(processing_job_id),
             job_id=rq_job_id,
+            job_timeout=JOB_TIMEOUT_SECONDS,
+            unique=True,
         )
         return
     except DuplicateJobError:
@@ -45,6 +49,8 @@ def _enqueue(connection: Redis, document_id: UUID, processing_job_id: UUID) -> N
             str(document_id),
             str(processing_job_id),
             job_id=rq_job_id,
+            job_timeout=JOB_TIMEOUT_SECONDS,
+            unique=True,
         )
         return
 
@@ -59,6 +65,8 @@ def _enqueue(connection: Redis, document_id: UUID, processing_job_id: UUID) -> N
             str(document_id),
             str(processing_job_id),
             job_id=rq_job_id,
+            job_timeout=JOB_TIMEOUT_SECONDS,
+            unique=True,
         )
 
 
@@ -77,18 +85,18 @@ async def dispatch_once() -> int:
             # its attempt budget is exhausted, close the database state instead
             # of endlessly re-enqueueing the same lost job.
             await db.execute(text("""
-                UPDATE processing_jobs j
-                SET status='failed',stage='failed',error_code='RETRY_EXHAUSTED',
-                    error_message='Ingestion retry limit reached',finished_at=now()
-                WHERE j.status='processing' AND j.attempts>=:max_attempts
-                  AND j.started_at<=now()-make_interval(secs=>:stale_after)
-            """), {"max_attempts": MAX_PROCESSING_ATTEMPTS, "stale_after": PROCESSING_STALE_SECONDS})
-            await db.execute(text("""
+                WITH exhausted AS (
+                  UPDATE processing_jobs j
+                  SET status='failed',stage='failed',error_code='RETRY_EXHAUSTED',
+                      error_message='Ingestion retry limit reached',finished_at=now()
+                  WHERE j.status='processing' AND j.attempts>=:max_attempts
+                    AND j.started_at<=now()-make_interval(secs=>:stale_after)
+                  RETURNING j.document_id
+                )
                 UPDATE documents d SET status='failed',error_code='RETRY_EXHAUSTED',
                   error_message='Ingestion retry limit reached',updated_at=now()
-                FROM processing_jobs j WHERE d.id=j.document_id
-                  AND j.status='failed' AND j.error_code='RETRY_EXHAUSTED'
-            """))
+                FROM exhausted WHERE d.id=exhausted.document_id AND d.status='processing'
+            """), {"max_attempts": MAX_PROCESSING_ATTEMPTS, "stale_after": PROCESSING_STALE_SECONDS})
             rows = (await db.execute(text("""
                 SELECT o.processing_job_id, j.document_id, o.attempts
                 FROM ingestion_outbox o
@@ -176,6 +184,8 @@ async def cleanup_storage_once() -> int:
 
 async def run_recovery_loop(stop_event: asyncio.Event) -> None:
     """Run until the application lifespan asks the dispatcher to stop."""
+    from app.workers.sources import enqueue_due_syncs  # The source worker imports this module.
+
     while not stop_event.is_set():
         try:
             await cleanup_storage_once()
@@ -189,6 +199,12 @@ async def run_recovery_loop(stop_event: asyncio.Event) -> None:
             raise
         except Exception:
             logger.exception("Ingestion outbox dispatch cycle failed")
+        try:
+            await enqueue_due_syncs()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Source schedule cycle failed")
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
         except TimeoutError:

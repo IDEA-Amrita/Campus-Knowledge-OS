@@ -85,7 +85,7 @@ class CurriculumCourse(Base):
     semester: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     regulation_year: Mapped[str | None] = mapped_column(String(10), nullable=True)
     department_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    elective_group_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    elective_group_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     prerequisites_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
