@@ -9,15 +9,17 @@ import {
   LogOut,
   Megaphone,
   Menu,
-  MessageSquare,
   ScrollText,
+  SquarePen,
   X,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Conversations } from "@/components/chat/Conversations";
 import { Brand } from "@/components/layout/Brand";
+import { ThemeSwitch } from "@/components/layout/ThemeSwitch";
 import { useAuth } from "@/lib/auth";
 import type { Role, User } from "@/types/api";
 
@@ -28,8 +30,8 @@ interface Item {
   roles?: Role[];
 }
 const main: Item[] = [
-  { label: "Assistant", icon: MessageSquare, href: "/assistant" },
-  { label: "Curriculum", icon: BookOpen },
+  { label: "New chat", icon: SquarePen, href: "/assistant" },
+  { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
   { label: "Notices", icon: Megaphone },
   { label: "Question papers", icon: FileQuestion },
   { label: "Timetables", icon: CalendarDays },
@@ -61,7 +63,7 @@ function NavItem({ item, active, onNavigate }: { item: Item; active: boolean; on
       href={item.href}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
-      className={`${style} transition-colors ${active ? "bg-tint font-medium text-accent" : "hover:bg-hover"}`}
+      className={`${style} press ${active ? "bg-tint font-medium text-accent" : "hover:bg-hover"}`}
     >
       <Icon size={17} /> {item.label}
     </Link>
@@ -77,11 +79,12 @@ function Account({ user }: { user: User }) {
         <p className="truncate text-sm font-medium">{user.full_name}</p>
         <p className="truncate text-xs text-soft">{detail}</p>
       </div>
+      <ThemeSwitch />
       <button
         onClick={() => void signOut()}
         title="Sign out"
         aria-label="Sign out"
-        className="rounded-lg p-2 text-soft hover:bg-hover hover:text-ink"
+        className="press rounded-lg p-2 text-soft hover:bg-hover hover:text-ink"
       >
         <LogOut size={17} />
       </button>
@@ -127,7 +130,7 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
   const allowed = manage.filter((item) => item.roles?.includes(user.role));
   const nav = (items: Item[]) =>
     items.map((item) => (
-      <NavItem key={item.label} item={item} active={path === item.href} onNavigate={() => setOpen(false)} />
+      <NavItem key={item.label} item={item} active={path === item.href && item.href !== "/assistant"} onNavigate={() => setOpen(false)} />
     ));
 
   return (
@@ -156,6 +159,9 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
           {nav(main)}
           {allowed.length > 0 && <h2 className="px-2.5 pb-1 pt-5 text-xs font-medium text-soft">Manage</h2>}
           {nav(allowed)}
+          <Suspense>
+            <Conversations onNavigate={() => setOpen(false)} />
+          </Suspense>
         </nav>
         <Account user={user} />
       </aside>

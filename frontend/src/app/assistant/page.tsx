@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { Welcome } from "@/components/chat/Welcome";
+import { Suspense } from "react";
+import { Chat } from "@/components/chat/Chat";
 import { AppShell } from "@/components/layout/AppShell";
 
 export const metadata: Metadata = { title: "Assistant" };
@@ -7,7 +8,9 @@ export const metadata: Metadata = { title: "Assistant" };
 export default function AssistantPage() {
   return (
     <AppShell>
-      <Welcome />
+      <Suspense>
+        <Chat />
+      </Suspense>
     </AppShell>
   );
 }

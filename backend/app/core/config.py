@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
@@ -24,13 +25,32 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["gemini", "openai_compat"] = "gemini"
     llm_model: str = "gemini-3.8-flash"
+    # Works out what a question asks for, so speed matters more than style.
+    llm_fast_model: str = "gemini-3.5-flash-lite"
+    # Each model has its own free allowance, so one more is one more chance.
+    llm_backup_model: str = "gemini-4-hydrogen"
     gemini_api_key: SecretStr = SecretStr("")
+    # Takes over when the free Gemini allowance is used up or the service is busy.
+    groq_api_key: SecretStr = SecretStr("")
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_backup_model: str = "qwen/qwen3.8-27b"
+    groq_fast_model: str = "openai/gpt-oss-20b"
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
 
     embedding_provider: Literal["local_bge", "gemini", "ollama"] = "local_bge"
     embedding_model: str = "BAAI/bge-base-en-v1.5"
     embedding_dimensions: int = Field(default=768, ge=768, le=768)  # matches the vector columns
+    embedding_threads: int = Field(default=4, ge=1, le=64)
+
+    min_similarity_threshold: float = 0.45
+    top_k_retrieval: int = Field(default=6, ge=1, le=20)
+    questions_per_minute: int = 12
+
+    storage_root: Path = Path("../data/storage")
+    max_upload_mb: int = 50
+    extraction_processes: int = Field(default=2, ge=1, le=8)
+    ocr_max_pages: int = 60
 
     allowed_origins: str = "http://localhost:3000"
 
@@ -48,9 +68,8 @@ class Settings(BaseSettings):
 
     @property
     def llm_configured(self) -> bool:
-        if self.llm_provider == "gemini":
-            return bool(self.gemini_api_key.get_secret_value())
-        return bool(self.llm_base_url)
+        keys = (self.gemini_api_key.get_secret_value(), self.groq_api_key.get_secret_value(), self.llm_base_url)
+        return any(keys)
 
 
 @lru_cache

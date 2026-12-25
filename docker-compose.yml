@@ -7,6 +7,10 @@ x-backend: &backend
   environment: &backend-env
     POSTGRES_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     REDIS_URL: redis://redis:6379/0
+    STORAGE_ROOT: /data/storage
+  volumes:
+    - ./data/storage:/data/storage
+    - models:/models  # The embedding model, downloaded once (about 110 MB).
   restart: unless-stopped
 
 services:
@@ -77,4 +81,5 @@ services:
 
 volumes:
   pgdata:
+  models:
   redisdata:

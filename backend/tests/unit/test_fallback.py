@@ -1,0 +1,73 @@
+"""Free models fail often. The reader should not notice."""
+
+import pytest
+
+from app.ai import llm
+from app.ai.llm import FallbackLLM, LLMProvider, LLMUnavailable
+from app.schemas.chat import Plan
+
+
+class Busy(Exception):
+    status_code = 429
+
+    def __init__(self, after: str) -> None:
+        self.response = type("Response", (), {"headers": {"retry-after": after}})()
+
+
+class Model(LLMProvider):
+    def __init__(self, name: str, *results) -> None:
+        self.name, self.results, self.calls = name, list(results), 0
+
+    def _next(self):
+        self.calls += 1
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def generate_json(self, system_prompt, user_prompt, response_schema, temperature=0.0):
+        return Plan(question=self._next())
+
+    async def stream_text(self, system_prompt, user_prompt, temperature=0.1):
+        result = self._next()
+        for part in result if isinstance(result, list) else [result]:
+            if isinstance(part, Exception):
+                raise part
+            yield part
+
+
+async def test_the_next_model_takes_over_and_the_failed_one_rests():
+    first, second, resting = Model("a", Busy("60")), Model("b", "ok"), {}
+    chain = FallbackLLM([first, second], resting)
+    assert (await chain.generate_json("", "", Plan)).question == "ok"
+    assert await chain.generate_text("", "") == "ok"
+    assert (first.calls, second.calls) == (1, 2)
+
+
+async def test_a_short_wait_is_better_than_no_answer(monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(llm.asyncio, "sleep", sleep)
+    model = Model("a", Busy("5"), "ok")
+    assert await FallbackLLM([model], {}).generate_text("", "") == "ok"
+    assert 4 < waits[0] <= 5
+
+
+async def test_a_long_wait_is_reported():
+    with pytest.raises(LLMUnavailable):
+        await FallbackLLM([Model("a", Busy("90"))], {}).generate_text("", "")
+    with pytest.raises(LLMUnavailable):
+        await FallbackLLM([], {}).generate_text("", "")
+
+
+async def test_an_answer_that_breaks_off_is_not_continued_by_another_model():
+    second = Model("b", "other")
+    parts = []
+    with pytest.raises(LLMUnavailable):
+        async for part in FallbackLLM([Model("a", ["half", Busy("1")]), second], {}).stream_text("", ""):
+            parts.append(part)
+    assert parts == ["half"]
+    assert second.calls == 0

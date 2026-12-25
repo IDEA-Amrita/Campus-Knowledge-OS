@@ -9,7 +9,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | Milestone | What it adds | Status |
 |---|---|---|
 | M0 | Accounts, access rules, database, app layout | Done |
-| M1 | Document upload, curriculum and campus answers, chat with memory | Next |
+| M1 | Document upload, curriculum and campus answers, chat with memory | In review |
 | M2 | Curriculum accuracy and a 50-question evaluation | |
 | M3 | Notices with administrator review | |
 | M4 | Question papers | |
@@ -19,7 +19,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 
 You need Docker.
 
-1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. A free [Google AI Studio](https://aistudio.google.com) key goes in `GEMINI_API_KEY`.
+1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. Add a free [Google AI Studio](https://aistudio.google.com) key as `GEMINI_API_KEY` and a free [Groq](https://console.groq.com) key as `GROQ_API_KEY`. One is enough, but free services are often busy and each covers for the other.
 2. Start everything:
    ```
    docker compose up -d --build --wait
@@ -31,6 +31,17 @@ You need Docker.
 4. Open http://localhost:3000. The sign-in page lists the accounts.
 
 The API is at http://localhost:8000, with its reference at http://localhost:8000/docs.
+
+## Add documents
+
+Administrators add PDFs on the Documents page. To add many at once, list them in a file and run:
+
+```
+cd backend
+uv run python scripts/ingest_cli.py --manifest ../data/import/manifest.jsonl
+```
+
+`scripts/ingest_cli.py --help` describes the format. The worker reads them in the background. The first run downloads the search model (about 110 MB). Files that list student roll numbers are refused.
 
 ## Work on it
 
@@ -66,6 +77,8 @@ npm run lint
 npm run typecheck
 ```
 
+With documents loaded, `uv run python ../evaluation/runner.py` asks the running system questions with known answers.
+
 The tests create their own database, `campusos_test`, and never touch your development data.
 
 ## How it is built
@@ -76,8 +89,9 @@ The tests create their own database, `campusos_test`, and never touch your devel
 | API | FastAPI, SQLAlchemy (async) |
 | Database | PostgreSQL 16 with pgvector, 768-dimension vectors and HNSW indexes |
 | Background work | Redis and ARQ |
-| Search vectors | `BAAI/bge-base-en-v1.5`, run locally, so there is no usage limit |
-| Written answers | Gemini free tier, with Groq or a local Ollama model as alternatives |
+| Search vectors | `BAAI/bge-base-en-v1.5` in 8-bit form, run locally, so there is no usage limit |
+| Exact facts | Timetable, exam and course questions are answered from stored records, without waiting for a language model to write |
+| Other answers | Gemini and Groq free tiers, which stand in for each other, or a local Ollama model |
 
 Three rules hold everywhere:
 

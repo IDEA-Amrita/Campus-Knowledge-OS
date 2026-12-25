@@ -9,15 +9,22 @@ dependencies = [
     "asyncpg>=0.30",
     "email-validator>=2.2",
     "fastapi>=0.115",
+    "google-genai>=3.12.0",
+    "huggingface-hub>=2.8.0",
+    "numpy>=2.4.6",
+    "onnxruntime>=1.32.0",
+    "openai>=3.76.1",
     "pgvector>=0.3.6",
     "pwdlib[argon2]>=0.2.1",
     "pydantic-settings>=2.6",
     "pyjwt>=2.10",
-    "pymupdf>=1.24",
+    # Version 2 finds tables with a slow model of its own and splits timetables differently.
+    "pymupdf>=1.28,<2",
     "python-multipart>=0.0.18",
     "redis>=5",
     "sqlalchemy[asyncio]>=2.0.36",
     "structlog>=24.4",
+    "tokenizers>=1.0.1",
     "uvicorn[standard]>=0.32",
 ]
 
@@ -31,14 +38,24 @@ package = false
 line-length = 120
 target-version = "py311"
 # Carried over from the first version; brought in line when each engine is rebuilt.
-extend-exclude = ["app/processing", "tests/unit/test_parsers.py"]
+extend-exclude = [
+    "app/processing/campus/timetable.py",
+    "app/processing/common/html_page.py",
+    "app/processing/common/pdf_reader.py",
+    "app/processing/common/tables.py",
+    "app/processing/common/text_dates.py",
+    "app/processing/curriculum",
+    "app/processing/notices",
+    "app/processing/pyq",
+    "tests/unit/test_parsers.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "RUF"]
 ignore = ["B008", "RUF012"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "E501"]
+"tests/**" = ["S101", "S105", "S106", "E501", "RUF012"]
 # These prepare the environment before the application is imported.
 "tests/conftest.py" = ["E402", "S101"]
 "scripts/*" = ["E402", "T201"]
@@ -51,7 +68,7 @@ plugins = ["pydantic.mypy"]
 exclude = ["app/processing/", "tests/", "alembic/"]
 
 [[tool.mypy.overrides]]
-module = ["app.processing.*", "asyncpg.*", "pymupdf.*", "pgvector.*"]
+module = ["app.processing.*", "asyncpg.*", "pymupdf.*", "pgvector.*", "onnxruntime.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

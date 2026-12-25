@@ -1,0 +1,235 @@
+"""Adding documents: checks, duplicate detection, storage, and the background job that reads them."""
+
+import asyncio
+import hashlib
+from concurrent.futures import Executor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import structlog
+from arq import create_pool
+from arq.connections import ArqRedis, RedisSettings
+from fastapi import Request
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.embeddings import get_embeddings
+from app.core.config import get_settings
+from app.core.database import get_sessionmaker
+from app.core.storage import get_storage
+from app.models import (
+    CampusChunk,
+    CurriculumChunk,
+    CurriculumCourse,
+    CurriculumPrerequisite,
+    Document,
+    ExamEntry,
+    TimetableEntry,
+)
+from app.processing.common.pdf_reader import ExtractionError
+from app.processing.pipeline import Parsed, parse_file
+from app.services import audit
+
+log = structlog.get_logger()
+MIME_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
+SUPPORTED = ("curriculum", "campus")  # Notices and question papers get their own readers in later milestones.
+_pool: ArqRedis | None = None
+
+
+async def get_pool() -> ArqRedis:
+    global _pool
+    if _pool is None:
+        _pool = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+    return _pool
+
+
+async def close_pool() -> None:
+    global _pool
+    if _pool is not None:
+        await _pool.aclose()
+        _pool = None
+
+
+async def enqueue(document_id: UUID) -> None:
+    """The job id stops the same document from being queued twice."""
+    pool = await get_pool()
+    await pool.enqueue_job("ingest_document", str(document_id), _job_id=f"ingest:{document_id}")
+
+
+def problem_with(content: bytes, suffix: str) -> str | None:
+    if not content:
+        return "The file is empty"
+    if suffix not in MIME_TYPES:
+        return "Only PDF, text and Markdown files can be added"
+    if suffix == ".pdf" and b"%PDF-" not in content[:1024]:
+        return "The file is not a PDF"
+    return None
+
+
+async def add_document(
+    db: AsyncSession,
+    *,
+    content: bytes,
+    filename: str,
+    doc_type: str,
+    title: str | None = None,
+    source_url: str | None = None,
+    metadata: dict[str, Any] | None = None,
+    permitted_roles: list[str] | None = None,
+    permitted_departments: list[str] | None = None,
+    origin: str = "admin_upload",
+    uploaded_by: UUID | None = None,
+    request: Request | None = None,
+) -> tuple[UUID, bool]:
+    """Returns the document and whether it is new. A file with the same bytes is never stored twice."""
+    digest = hashlib.sha256(content).hexdigest()
+    document_id, suffix = uuid4(), Path(filename).suffix.lower()
+    key = f"{doc_type}/{document_id}/original{suffix}"
+    values: dict[str, Any] = {
+        "id": document_id,
+        "filename": Path(filename).name[-500:],
+        "title": title,
+        "source_url": source_url,
+        "storage_path": key,
+        "mime_type": MIME_TYPES[suffix],
+        "sha256_hash": digest,
+        "doc_type": doc_type,
+        "source_origin": origin,
+        "file_size_bytes": len(content),
+        "uploaded_by": uploaded_by,
+        "permitted_departments": permitted_departments,
+        "metadata_json": metadata or {},
+    }
+    if permitted_roles is not None:
+        values["permitted_roles"] = permitted_roles
+    created = await db.scalar(
+        pg_insert(Document).values(values).on_conflict_do_nothing(index_elements=["sha256_hash"]).returning(Document.id)
+    )
+    if created is None:
+        existing = (await db.execute(select(Document.id).where(Document.sha256_hash == digest))).scalar_one()
+        audit.record(db, request, "document.duplicate_discarded", uploaded_by, "document", existing)
+        await db.commit()
+        return existing, False
+    # The row is committed after the file, so a row never points to a missing file.
+    await get_storage().save(key, content)
+    audit.record(db, request, "document.uploaded", uploaded_by, "document", document_id, doc_type=doc_type)
+    await db.commit()
+    return document_id, True
+
+
+async def requeue_waiting(ctx: dict[str, Any]) -> None:
+    """Picks up documents whose job was lost, for example when Redis or the worker stopped."""
+    async with get_sessionmaker()() as db:
+        old = datetime.now(UTC) - timedelta(minutes=2)
+        rows = await db.scalars(
+            select(Document.id)
+            .where(Document.status.in_(("pending", "processing")), Document.created_at < old)
+            .order_by(Document.created_at)
+            .limit(500)
+        )
+        for document_id in rows:
+            await enqueue(document_id)
+
+
+async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
+    """Read, embed and store one document. Running it again replaces the earlier result."""
+    async with get_sessionmaker()() as db:
+        document = await db.get(Document, document_id)
+        if document is None or document.status in ("indexed", "discarded"):
+            return "nothing to do"
+        await db.execute(update(Document).where(Document.id == document_id).values(status="processing"))
+        await db.commit()
+        settings, metadata = get_settings(), dict(document.metadata_json)
+        title = document.title or Path(document.filename).stem
+        try:
+            if document.doc_type not in SUPPORTED:
+                raise ExtractionError("This kind of document can't be read yet")
+            if document.doc_type == "curriculum" and not (
+                metadata.get("department_code") and metadata.get("regulation_year")
+            ):
+                raise ExtractionError("A curriculum needs its department and regulation year")
+            path = get_storage().path(document.storage_path)
+            parsed = await asyncio.get_running_loop().run_in_executor(
+                executor,
+                parse_file,
+                path,
+                document.mime_type,
+                document.doc_type,
+                title,
+                metadata,
+                settings.ocr_max_pages,
+            )
+            if not parsed.chunks:
+                raise ExtractionError("No readable text was found")
+            vectors = await get_embeddings().embed_documents([chunk["content"] for chunk in parsed.chunks])
+            await _store(db, document, parsed, vectors)
+            status, error = "indexed", None
+        except Exception as problem:
+            await db.rollback()
+            expected = isinstance(problem, ExtractionError)
+            status = "failed"
+            error = str(problem) if expected else f"Reading failed ({type(problem).__name__}). See the worker log"
+            if not expected:
+                log.exception("ingest_failed", document_id=str(document_id))
+        values: dict[str, Any] = {"status": status, "error_message": error}
+        if status == "indexed":
+            values |= {
+                "page_count": parsed.page_count,
+                "ingested_at": datetime.now(UTC),
+                "metadata_json": {**metadata, "extraction": parsed.report},
+            }
+        await db.execute(update(Document).where(Document.id == document_id).values(values))
+        audit.record(db, None, f"document.{status}", None, "document", document_id)
+        await db.commit()
+        return status
+
+
+async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: list[list[float]]) -> None:
+    for model in (CurriculumChunk, CurriculumCourse, CampusChunk, TimetableEntry, ExamEntry):
+        await db.execute(delete(model).where(model.document_id == document.id))
+    owner = {"document_id": document.id}
+    rows = [{**chunk, **owner, "embedding": vector} for chunk, vector in zip(parsed.chunks, vectors, strict=True)]
+    if document.doc_type == "campus":
+        await db.execute(insert(CampusChunk), rows)
+        if parsed.classes:
+            await db.execute(insert(TimetableEntry), [{**entry, **owner} for entry in parsed.classes])
+        if parsed.exams:
+            await db.execute(insert(ExamEntry), [{**entry, **owner} for entry in parsed.exams])
+        return
+    course_ids = await _store_courses(db, document, parsed.courses)
+    values = []
+    for row in rows:
+        details = row.pop("metadata")
+        values.append({**row, "metadata_json": details, "course_id": course_ids.get(details.get("course_code"))})
+    await db.execute(insert(CurriculumChunk), values)
+
+
+async def _store_courses(db: AsyncSession, document: Document, courses: list[dict[str, Any]]) -> dict[str, UUID]:
+    if not courses:
+        return {}
+    shared = {
+        "document_id": document.id,
+        "department_code": document.metadata_json["department_code"],
+        "regulation_year": document.metadata_json["regulation_year"],
+    }
+    rows = [{**{key: value for key, value in course.items() if key != "prerequisites"}, **shared} for course in courses]
+    # Another document may already hold a course of the same programme and regulation. The first one stays.
+    stored = await db.execute(
+        pg_insert(CurriculumCourse)
+        .on_conflict_do_nothing()
+        .returning(CurriculumCourse.course_code, CurriculumCourse.id),
+        rows,
+    )
+    ids: dict[str, UUID] = {code: course_id for code, course_id in stored}
+    links = [
+        {"course_id": ids[course["course_code"]], "prerequisite_code": code, "prerequisite_id": ids.get(code)}
+        for course in courses
+        if course["course_code"] in ids
+        for code in course["prerequisites"]
+    ]
+    if links:
+        await db.execute(insert(CurriculumPrerequisite), links)
+    return ids

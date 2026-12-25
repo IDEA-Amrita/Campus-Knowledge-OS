@@ -61,7 +61,8 @@ async function renew(used: string): Promise<string | null> {
   });
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** A signed-in request. Fails with a message that can be shown to the reader. */
+export async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const token = readTokens()?.access_token;
   let response = await send(path, init, token);
   if (response.status === 401 && token) {
@@ -69,10 +70,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (fresh) response = await send(path, init, fresh);
     else if (!readTokens()) window.dispatchEvent(new Event("campus-os.signed-out"));
   }
-  if (response.status === 204) return undefined as T;
-  const body = await response.json().catch(() => null);
   if (!response.ok) {
+    const body = await response.json().catch(() => null);
     throw new ApiError(response.status, body?.message ?? "Something went wrong. Try again.");
   }
-  return body as T;
+  return response;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await request(path, init);
+  return response.status === 204 ? (undefined as T) : response.json();
 }

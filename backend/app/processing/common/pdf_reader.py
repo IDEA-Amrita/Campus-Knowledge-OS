@@ -30,6 +30,8 @@ class ExtractedDocument:
     # Text with each table row labelled by its headings, when requested.
     layout: list[str] = field(default_factory=list)
     layout_tables: list[list[list[str | None]]] = field(default_factory=list)
+    # The page of each of those tables.
+    layout_table_pages: list[int] = field(default_factory=list)
     ocr_pages: list[int] = field(default_factory=list)
     unreadable_pages: list[int] = field(default_factory=list)
 
@@ -56,6 +58,7 @@ def _layout(page: pymupdf.Page, scanned: bool, language: str, result: ExtractedD
             return check_dates(_course_codes(_readable(scan_with_table(page, language) or "")))
         content, tables = page_with_tables(page)
         result.layout_tables += tables
+        result.layout_table_pages += [page.number + 1] * len(tables)
         return _readable(content)
     except Exception:
         # Plain text is still available, so an odd table must not fail the document.

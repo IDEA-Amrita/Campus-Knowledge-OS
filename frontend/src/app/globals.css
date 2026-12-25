@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --page: #ffffff;
   --rail: #f6f5f4;
   --raised: #ffffff;
@@ -18,23 +19,22 @@
   --bad: #b3261e;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #191817;
-    --rail: #131211;
-    --raised: #232120;
-    --hover: #2d2a29;
-    --line: #37332f;
-    --ink: #f1eeeb;
-    --soft: #a9a29c;
-    --accent: #ef87a5;
-    --accent-strong: #f6a5bb;
-    --on-accent: #2b0915;
-    --tint: #351b24;
-    --good: #7fd0a4;
-    --warn: #eab464;
-    --bad: #ff9c92;
-  }
+[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #191817;
+  --rail: #131211;
+  --raised: #232120;
+  --hover: #2d2a29;
+  --line: #37332f;
+  --ink: #f1eeeb;
+  --soft: #a9a29c;
+  --accent: #ef87a5;
+  --accent-strong: #f6a5bb;
+  --on-accent: #2b0915;
+  --tint: #351b24;
+  --good: #7fd0a4;
+  --warn: #eab464;
+  --bad: #ff9c92;
 }
 
 @theme inline {
@@ -70,9 +70,130 @@
   }
 }
 
+@layer components {
+  /* A small press on every control, so a click is felt at once. */
+  .press {
+    transition:
+      background-color 0.16s,
+      border-color 0.16s,
+      color 0.16s,
+      opacity 0.16s,
+      transform 0.08s;
+  }
+  .press:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+  .sun,
+  .moon {
+    transform-origin: 12px 12px;
+    transition:
+      opacity 0.3s,
+      transform 0.45s var(--ease);
+  }
+  .moon,
+  [data-theme="dark"] .sun {
+    opacity: 0;
+    transform: rotate(-90deg) scale(0.4);
+  }
+  [data-theme="dark"] .moon {
+    opacity: 1;
+    transform: none;
+  }
+  .rise {
+    animation: rise 0.28s var(--ease) both;
+  }
+  .panel-in {
+    animation: panel-in 0.28s var(--ease) both;
+  }
+  .working {
+    background: linear-gradient(90deg, var(--soft) 35%, var(--ink) 50%, var(--soft) 65%) 0 0 / 250% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: working 1.6s linear infinite;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes working {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+/* The new theme spreads from the switch, see ThemeSwitch. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* Text written by the assistant. */
+.answer {
+  font-size: 15.5px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.answer > * + * {
+  margin-top: 0.75rem;
+}
+.answer ul,
+.answer ol {
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+.answer ol {
+  list-style: decimal;
+}
+.answer li + li {
+  margin-top: 0.3rem;
+}
+.answer li::marker {
+  color: var(--soft);
+}
+.answer :is(h1, h2, h3, strong) {
+  font-weight: 600;
+}
+.answer table {
+  width: 100%;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: normal;
+}
+.answer :is(th, td) {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+.answer td:first-child {
+  white-space: nowrap;
+}
+.answer th {
+  color: var(--soft);
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--rail);
+}
+.answer tbody tr {
+  border-top: 1px solid var(--line);
 }

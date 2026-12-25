@@ -3,8 +3,8 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Numeric, SmallInteger, String, Text, false, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import CheckConstraint, Computed, ForeignKey, Index, Numeric, SmallInteger, String, Text, false, text
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import EMBEDDING_DIMENSIONS, Base, Identified
@@ -48,8 +48,9 @@ class CurriculumCourse(Identified, Base):
     semester: Mapped[int | None] = mapped_column(SmallInteger)
     regulation_year: Mapped[str] = mapped_column(String(10))
     department_code: Mapped[str] = mapped_column(String(20))
-    elective_group_id: Mapped[str | None] = mapped_column(String(50))
+    elective_group_id: Mapped[str | None] = mapped_column(String(120))
     prerequisites_raw: Mapped[str | None] = mapped_column(Text)
+    prerequisites_page: Mapped[int | None]
     ltpc_anomaly: Mapped[bool] = mapped_column(server_default=false())
     source_page: Mapped[int | None]
 
@@ -70,6 +71,7 @@ class CurriculumChunk(Identified, Base):
         CheckConstraint(f"chunk_type IN {CHUNK_TYPES}", name="chunk_type"),
         Index("idx_curriculum_chunks_meta", "metadata", postgresql_using="gin"),
         vector_index("idx_curriculum_chunks_embedding"),
+        Index("idx_curriculum_chunks_search", "search", postgresql_using="gin"),
     )
 
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
@@ -80,3 +82,4 @@ class CurriculumChunk(Identified, Base):
     page_number: Mapped[int]
     metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, server_default=text("'{}'::jsonb"))
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    search: Mapped[Any] = mapped_column(TSVECTOR, Computed("to_tsvector('english', content)", persisted=True))

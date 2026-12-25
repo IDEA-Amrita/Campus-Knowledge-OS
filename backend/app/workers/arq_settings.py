@@ -1,11 +1,30 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from typing import Any, ClassVar
 
-from arq import cron
+import structlog
+from arq import func
 from arq.connections import RedisSettings
 
 from app.api.v1.health import WORKER_HEARTBEAT
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.services.document_service import close_pool, requeue_waiting
+from app.workers.tasks import ingest_document
+
+log = structlog.get_logger()
+
+
+async def every(seconds: float, action: Callable[[dict[str, Any]], Awaitable[None]], ctx: dict[str, Any]) -> None:
+    """Runs beside the jobs. As a cron job it would wait for a free slot, which can take hours during a big import."""
+    while True:
+        try:
+            await action(ctx)
+        except Exception:
+            log.exception("periodic_task_failed", task=action.__name__)
+        await asyncio.sleep(seconds)
 
 
 async def heartbeat(ctx: dict[str, Any]) -> None:
@@ -14,11 +33,28 @@ async def heartbeat(ctx: dict[str, Any]) -> None:
 
 async def startup(ctx: dict[str, Any]) -> None:
     configure_logging()
-    await heartbeat(ctx)
+    # Fresh processes now and then, because the PDF library keeps memory.
+    ctx["executor"] = ProcessPoolExecutor(
+        get_settings().extraction_processes, mp_context=get_context("spawn"), max_tasks_per_child=20
+    )
+    ctx["periodic"] = [
+        asyncio.create_task(every(30, heartbeat, ctx)),
+        asyncio.create_task(every(60, requeue_waiting, ctx)),
+    ]
+
+
+async def shutdown(ctx: dict[str, Any]) -> None:
+    for task in ctx["periodic"]:
+        task.cancel()
+    await asyncio.gather(*ctx["periodic"], return_exceptions=True)
+    ctx["executor"].shutdown(cancel_futures=True)
+    await close_pool()
 
 
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = []
-    cron_jobs: ClassVar[list[Any]] = [cron(heartbeat, second={0, 30})]
+    # keep_result=0, so a document can be queued again as soon as its job ends.
+    functions: ClassVar[list[Any]] = [func(ingest_document, keep_result=0, timeout=3600, max_tries=3)]
     on_startup = startup
+    on_shutdown = shutdown
+    max_jobs = get_settings().extraction_processes + 1
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

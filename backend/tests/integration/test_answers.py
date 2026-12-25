@@ -1,0 +1,545 @@
+"""Upload, reading, lookups and chat together. Only the two AI models are replaced."""
+
+import hashlib
+import json
+import re
+from datetime import date, time
+from uuid import UUID, uuid4
+
+import pymupdf
+import pytest
+from sqlalchemy import delete, func, select, update
+
+from app.ai import embeddings
+from app.ai.llm import LLMProvider, LLMUnavailable
+from app.core.config import get_settings
+from app.core.storage import get_storage
+from app.models import AuditLog, ChatMessage, Document, ExamEntry, TimetableEntry
+from app.schemas.chat import Plan
+from app.services import chat_service, document_service
+
+CSE, ECE, FACULTY = "student.cse@amrita.edu", "student.ece@amrita.edu", "faculty.cse@amrita.edu"
+CSE_ADMIN, ADMIN = "deptadmin.cse@amrita.edu", "admin@amrita.edu"
+
+SYLLABUS = [
+    """SEMESTER IV
+Course Code Course Title L T P Credits
+23CSE211 Design and Analysis of Algorithms 3 0 2 4
+23CSE214 Operating Systems 3 0 2 4
+Total 8
+""",
+    """23CSE211 Design and Analysis of Algorithms 3 0 2 4
+Pre-requisite(s): 23CSE203 Data Structures
+Unit 1
+Asymptotic notation and recurrences
+Unit 2
+Greedy method and dynamic programming
+""",
+]
+
+
+class WordVectors(embeddings.EmbeddingProvider):
+    """Texts that share words are close. Enough to test search without the real model."""
+
+    def _vector(self, text: str) -> list[float]:
+        vector = [1e-6] * 768
+        for word in re.findall(r"[a-z]{4,}", text.lower()):
+            vector[int(hashlib.sha256(word.encode()).hexdigest(), 16) % 768] = 1.0
+        size = sum(value * value for value in vector) ** 0.5
+        return [value / size for value in vector]
+
+    async def embed_documents(self, texts):
+        return [self._vector(text) for text in texts]
+
+    async def embed_query(self, text):
+        return self._vector(text)
+
+
+class Script(LLMProvider):
+    """Plays both roles: the plan is set by the test, the answer too."""
+
+    name = "script"
+    plan: dict = {}
+    answer: str | None = ""
+    prompts: list[str] = []
+
+    async def generate_json(self, system_prompt, user_prompt, response_schema, temperature=0.0):
+        self.prompts.append(user_prompt)
+        return Plan.model_validate(self.plan)
+
+    async def stream_text(self, system_prompt, user_prompt, temperature=0.1):
+        self.prompts.append(user_prompt)
+        if self.answer is None:
+            raise LLMUnavailable
+        for start in range(0, len(self.answer), 7):
+            yield self.answer[start : start + 7]
+
+
+@pytest.fixture(autouse=True)
+def models(monkeypatch, tmp_path):
+    monkeypatch.setattr(get_settings(), "storage_root", tmp_path)
+    get_storage.cache_clear()
+    monkeypatch.setattr(document_service, "get_embeddings", WordVectors)
+    monkeypatch.setattr("app.services.search_service.get_embeddings", WordVectors)
+
+    async def no_queue(document_id):
+        return None
+
+    monkeypatch.setattr(document_service, "enqueue", no_queue)
+    yield
+    get_storage.cache_clear()
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    script = Script()
+    script.prompts = []
+    monkeypatch.setattr(chat_service, "get_llm", lambda fast=False: script)
+    return script
+
+
+@pytest.fixture(autouse=True)
+async def no_documents(db):
+    yield
+    await db.rollback()
+    await db.execute(delete(Document))
+    await db.commit()
+
+
+def pdf(pages: list[str]) -> bytes:
+    document = pymupdf.open()
+    for text in pages:
+        document.new_page().insert_text((50, 60), text, fontsize=10)
+    return document.tobytes()
+
+
+async def add(client, who, content: bytes, **fields):
+    fields = {"doc_type": "curriculum", "department_code": "CSE", "regulation_year": "2023", **fields}
+    files = {"file": (fields.pop("filename", "cse.pdf"), content, "application/pdf")}
+    return await client.post("/admin/documents/upload", data=fields, files=files, headers=who["headers"])
+
+
+async def ready(client, who, content: bytes, **fields) -> UUID:
+    response = await add(client, who, content, **fields)
+    assert response.status_code == 202, response.text
+    document_id = UUID(response.json()["document_id"])
+    assert await document_service.ingest(document_id) == "indexed"
+    return document_id
+
+
+async def ask(client, who, message, conversation_id=None):
+    body = {"message": message, "conversation_id": conversation_id}
+    response = await client.post("/chat", json=body, headers=who["headers"])
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+SLOTS = [
+    {"number": number, "starts": starts, "ends": ends, "pause": pause}
+    for number, starts, ends, pause in [
+        (2, "08:50", "09:40", []),
+        (3, "09:40", "10:30", []),
+        (None, "10:30", "10:45", [1, 2, 3, 4, 5]),
+        (4, "10:45", "11:35", []),
+        (5, "11:35", "12:25", []),
+        (6, "12:25", "13:15", []),
+        (7, "13:15", "14:05", [1, 2, 3, 4, 5]),
+        (8, "14:05", "14:55", []),
+        (9, "14:55", "15:45", []),
+    ]
+]
+
+
+async def add_week(db, section: str = "B", departments: list[str] | None = None) -> UUID:
+    document = Document(
+        filename="week.pdf",
+        title=f"Timetable {section}",
+        storage_path=f"campus/{uuid4()}/original.pdf",
+        sha256_hash=uuid4().hex,
+        doc_type="campus",
+        status="indexed",
+        permitted_departments=departments,
+        metadata_json={
+            "extraction": {"slots": SLOTS, "advisors": {"names": ["Dr. Rao"], "emails": ["rao@example.edu"]}}
+        },
+    )
+    db.add(document)
+    await db.flush()
+    shared = {
+        "document_id": document.id,
+        "degree": "BTech",
+        "department_code": "CSE",
+        "section": section,
+        "semester": 4,
+    }
+    db.add_all([
+        TimetableEntry(**shared, weekday=1, starts_at=time(11, 35), ends_at=time(13, 15), is_lab=True,
+                       title="Design and Analysis of Algorithms (Lab)", course_code="23CSE211", room="PG LAB",
+                       faculty="Dr. Ramraj", helpers="Ms. Sathiya", details_page=2),
+        TimetableEntry(**shared, weekday=2, starts_at=time(8, 50), ends_at=time(9, 40),
+                       title="Operating Systems", course_code="23CSE214"),
+        TimetableEntry(**shared, weekday=4, starts_at=time(14, 5), ends_at=time(15, 45), is_lab=True,
+                       title="Operating Systems (Lab)", course_code="23CSE214"),
+    ])  # fmt: skip
+    await db.commit()
+    return document.id
+
+
+async def test_a_curriculum_becomes_courses_units_and_pages(client, sign_in):
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    document_id = await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+
+    status = (await client.get(f"/admin/documents/{document_id}", headers=admin["headers"])).json()
+    assert (status["status"], status["page_count"]) == ("indexed", 2)
+
+    listed = (await client.get("/curriculum/courses?semester=4", headers=student["headers"])).json()
+    assert [(c["course_code"], c["credits"]) for c in listed["items"]] == [("23CSE211", 4), ("23CSE214", 4)]
+
+    detail = (await client.get("/curriculum/courses/23cse211", headers=student["headers"])).json()
+    assert detail["prerequisites"] == [{"code": "23CSE203", "name": None}]
+    assert [unit["title"] for unit in detail["units"]] == ["Unit 1", "Unit 2"]
+    assert detail["units"][1]["content"] == "Greedy method and dynamic programming"
+    assert detail["units"][1]["page"] == 2
+
+    picture = await client.get(f"/documents/{document_id}/page/2", headers=student["headers"])
+    assert picture.headers["content-type"] == "image/png"
+    assert picture.content.startswith(b"\x89PNG")
+    missing = await client.get(f"/documents/{document_id}/page/3", headers=student["headers"])
+    assert missing.status_code == 404
+
+
+async def test_reading_a_document_again_replaces_its_records(client, sign_in, db):
+    admin = await sign_in(ADMIN)
+    document_id = await ready(client, admin, pdf(SYLLABUS))
+    await db.execute(update(Document).where(Document.id == document_id).values(status="pending"))
+    await db.commit()
+    assert await document_service.ingest(document_id) == "indexed"
+    listed = (await client.get("/curriculum/courses", headers=admin["headers"])).json()
+    assert listed["total"] == 2
+
+
+async def test_the_same_file_is_added_once(client, sign_in):
+    admin, content = await sign_in(ADMIN), pdf(SYLLABUS)
+    first = (await add(client, admin, content)).json()
+    again = await add(client, admin, content, filename="renamed.pdf")
+    assert again.status_code == 200
+    assert again.json()["duplicate"]
+    assert again.json()["document_id"] == first["document_id"]
+
+
+@pytest.mark.parametrize(
+    ("content", "fields", "message"),
+    [
+        (b"MZ not a pdf", {}, "not a PDF"),
+        (b"", {}, "empty"),
+        (b"%PDF-1.7", {"filename": "tool.exe"}, "Only PDF"),
+    ],
+)
+async def test_files_that_are_refused(client, sign_in, content, fields, message):
+    response = await add(client, await sign_in(ADMIN), content, **fields)
+    assert response.status_code == 422
+    assert message in response.json()["message"]
+
+
+async def test_a_broken_file_fails_with_a_reason_and_can_be_retried(client, sign_in):
+    admin = await sign_in(ADMIN)
+    document_id = (await add(client, admin, b"%PDF-1.7 broken")).json()["document_id"]
+    assert await document_service.ingest(UUID(document_id)) == "failed"
+    path = f"/admin/documents/{document_id}"
+    assert (await client.get(path, headers=admin["headers"])).json()["error_message"]
+    assert (await client.post(f"{path}/retry", headers=admin["headers"])).json()["status"] == "pending"
+
+
+async def test_a_list_of_roll_numbers_is_refused(client, sign_in):
+    admin = await sign_in(ADMIN)
+    seats = "\n".join(f"CB.EN.U4CSE2400{number} Hall A" for number in range(1, 9))
+    response = await add(client, admin, pdf([seats]), doc_type="campus")
+    document_id = response.json()["document_id"]
+    assert await document_service.ingest(UUID(document_id)) == "failed"
+    status = (await client.get(f"/admin/documents/{document_id}", headers=admin["headers"])).json()
+    assert "roll numbers" in status["error_message"]
+
+
+async def test_students_cannot_upload(client, sign_in):
+    for who in (CSE, FACULTY):
+        assert (await add(client, await sign_in(who), pdf(SYLLABUS))).status_code == 403
+
+
+async def test_a_department_document_stays_in_its_department(client, sign_in, llm):
+    cse_admin, cse, ece = await sign_in(CSE_ADMIN), await sign_in(CSE), await sign_in(ECE)
+    # The department administrator asks for a wider audience and does not get it.
+    document_id = await ready(client, cse_admin, pdf(SYLLABUS), permitted_departments=["ECE"])
+    page = f"/documents/{document_id}/page/1"
+    assert (await client.get(page, headers=cse["headers"])).status_code == 200
+    assert (await client.get(page, headers=ece["headers"])).status_code == 403
+    assert (await client.get(f"/documents/{uuid4()}/page/1", headers=ece["headers"])).status_code == 403
+    assert (await client.get("/curriculum/courses", headers=ece["headers"])).json()["total"] == 0
+    assert (await client.get("/curriculum/courses/23CSE211", headers=ece["headers"])).status_code == 404
+    assert (await client.get("/curriculum/programmes", headers=ece["headers"])).json()["items"] == []
+
+    llm.answer = "It has 4 credits [1]"
+    for lookup in (
+        {"tool": "courses", "course": "23CSE211"},
+        {"tool": "courses", "programme": "CSE", "semester": 4},
+        {"tool": "search", "query": "greedy method and dynamic programming"},
+    ):
+        llm.plan = {"question": "greedy method and dynamic programming", "lookups": [lookup]}
+        llm.prompts.clear()
+        reply = await ask(client, ece, "Show me the CSE document")
+        assert reply["abstained"], lookup
+        assert reply["citations"] == []
+        assert not any("Greedy method" in prompt or "23CSE214" in prompt for prompt in llm.prompts)
+        assert not (await ask(client, cse, "Show me the CSE document"))["abstained"], lookup
+
+
+async def test_free_time_staff_and_sections(client, sign_in, db, llm):
+    await add_week(db)
+    other = await add_week(db, section="G")
+    await db.execute(delete(TimetableEntry).where(TimetableEntry.document_id == other, TimetableEntry.weekday == 1))
+    await db.commit()
+    student = await sign_in(ECE)
+    cse_b = {"tool": "timetable", "programme": "CSE", "section": "B", "semester": 4}
+    every = {"tool": "timetable", "programme": "CSE", "semester": 4}
+
+    async def said(message, **lookup):
+        llm.answer = "never used"
+        llm.plan = {"question": "q", "lookups": [lookup], "needs_reasoning": True}
+        return await ask(client, student, message)
+
+    free = await said("when do we have free slots on monday", **cse_b, weekdays=["monday"])
+    assert "08:50 to 10:30 (slots 2 and 3)" in free["answer"]
+    assert "10:45 to 11:35 (slot 4)" in free["answer"] and "14:05 to 15:45 (slots 8 and 9)" in free["answer"]
+    assert "Breaks: 10:30 to 10:45 and 13:15 to 14:05" in free["answer"]
+
+    contact = await said("how can i contact our daa faculty", **cse_b, about="contact")
+    assert "taught by **Dr. Ramraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
+    assert "doesn't give their phone number" in contact["answer"]
+    assert [source["page"] for source in contact["citations"]] == [1, 2]
+
+    # The planner asked about one section and missed the slot. The words settle both.
+    none = await said("which sec in cse sem 4 have no class at slot 5 mon", **cse_b, weekdays=["monday"])
+    assert "**section G** [1] has no class on Monday in slot 5 (11:35 to 12:25)" in none["answer"]
+    assert "| **B** [2] | 11:35 to 13:15 | Design and Analysis of Algorithms (Lab) | PG LAB |" in none["answer"]
+
+    late = await said("which session has class after 2pm", **cse_b, after="2:00", weekdays=["thursday"])
+    assert "**sections B and G** [1][2] have a class on Thursday after 14:00" in late["answer"]
+    nobody = await said(
+        "which section has class after 2pm", **every, all_sections=True, after="14:00", weekdays=["friday"]
+    )
+    assert nobody["answer"].startswith("No section of CSE semester 4 has a class on Friday after 14:00.")
+
+    llm.plan = {"question": "q", "lookups": [{**cse_b, "labs_only": True}], "needs_reasoning": False}
+    labs = await ask(client, student, "which days are the labs?")
+    assert "Algorithms (Lab), PG LAB" in labs["answer"]
+    assert "doesn't state the room of every lab" in labs["answer"]
+
+
+async def test_a_follow_up_keeps_the_class_from_the_question_before(client, sign_in, db, llm):
+    await add_week(db)
+    student = await sign_in(ECE)
+    about = {"tool": "timetable", "programme": "CSE", "section": "B", "semester": 4, "labs_only": True}
+    llm.plan = {"question": "Which days does CSE B semester 4 have labs?", "lookups": [about], "needs_reasoning": False}
+    first = await ask(client, student, "for cse b sem 4 which day they have lab classes?")
+    assert first["answer"].startswith("CSE B (semester 4) has labs on Monday and Thursday: [1]")
+    assert "08:50" not in first["answer"]
+    assert first["confidence"] == "high"
+
+    # The planner forgot the course, but the message names it.
+    llm.plan = {"question": "q", "lookups": [about], "needs_reasoning": False}
+    forgot = await ask(client, student, "daa lab which day?")
+    assert "Monday" in forgot["answer"] and "Thursday" not in forgot["answer"]
+
+    # In the same conversation the words are enough, so no model is asked.
+    llm.prompts.clear()
+    second = await ask(client, student, "daa lab which day?", first["conversation_id"])
+    assert "11:35 to 13:15" in second["answer"]
+    assert "Thursday" not in second["answer"]
+    assert llm.prompts == []
+
+    llm.plan = {"question": "q", "lookups": [about], "needs_reasoning": False}
+    await ask(client, student, "is it longer than the os one?", first["conversation_id"])
+    # What was looked up before is given to the model with the new question.
+    assert "for cse b sem 4 which day they have lab classes?" in llm.prompts[-1]
+    assert '"section": "B"' in llm.prompts[-1]
+
+
+async def test_a_course_code_wins_over_a_wrongly_guessed_programme(client, sign_in, db, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+    week = await add_week(db)
+    db.add(
+        ExamEntry(
+            document_id=week, degree="B.Tech", batch_year=2024, exam_type="end_semester", academic_year="2026-2027",
+            exam_date=date(2026, 10, 27), session="Forenoon", programmes=["CIE"], page_number=1,
+            course="23CIE301 - Geotechnical Engineering",
+        )
+    )  # fmt: skip
+    await db.commit()
+    wrong = {"programme": "CSE", "batch_year": 2025, "semester": 3}
+    exam = {"tool": "exams", "course": "23CIE301 Geotechnical Engineering", "exam_type": "end_semester", **wrong}
+    llm.plan = {"question": "q", "lookups": [exam], "needs_reasoning": False}
+    assert "Tuesday 27 October 2026" in (await ask(client, admin, "23CIE301 exam?"))["answer"]
+    course = {"tool": "courses", "course": "23 cse 211 algorithms", "programme": "ECE"}
+    llm.plan = {"question": "q", "lookups": [course], "needs_reasoning": False}
+    absent = await ask(client, admin, "When is the end semester exam for 23CSE999?")
+    assert absent["abstained"] and "23CSE999" in absent["abstention_reason"]
+    reply = await ask(client, admin, "23cse211 credits")
+    assert "**4 credits** (L-T-P 3-0-2) and is in semester 4" in reply["answer"]
+    assert reply["citations"][0]["page"] == 1
+
+
+async def test_a_batch_year_chooses_its_regulation(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+    old = [page.replace("23CSE", "19CSE") for page in SYLLABUS]
+    await ready(client, admin, pdf(old), title="B.Tech CSE 2019", regulation_year="2019")
+    for batch, code in ((2019, "19CSE211"), (2022, "19CSE211"), (2024, "23CSE211")):
+        asked = {"tool": "courses", "programme": "CSE", "semester": 4, "batch_year": batch}
+        llm.plan = {"question": "q", "lookups": [asked], "needs_reasoning": False}
+        assert code in (await ask(client, admin, "semester 4 courses"))["answer"], batch
+
+
+async def test_prerequisites_cite_the_page_that_states_them(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+    asked = {"tool": "courses", "course": "23CSE211", "about": "prerequisites"}
+    llm.plan = {"question": "q", "lookups": [asked], "needs_reasoning": False}
+    reply = await ask(client, admin, "What must I finish before 23CSE211?")
+    assert "23CSE203" in reply["answer"]
+    assert [source["page"] for source in reply["citations"]] == [2]
+
+
+async def test_a_class_that_is_not_settled_is_asked_for(client, sign_in, db, llm):
+    await add_week(db, "A")
+    await add_week(db, "B")
+    llm.plan = {"question": "q", "lookups": [{"tool": "timetable", "programme": "cse", "semester": 4}]}
+    reply = await ask(client, await sign_in(ECE), "cse sem 4 timetable")
+    assert "Which section (A or B)" in reply["answer"]
+    assert reply["suggestions"] == ["CSE A semester 4", "CSE B semester 4"]
+    assert not reply["abstained"]
+
+
+async def test_records_answer_when_no_model_can_write(client, sign_in, db, llm):
+    await add_week(db)
+    lookup = {"tool": "timetable", "programme": "CSE", "section": "B", "semester": 4, "weekdays": ["monday"]}
+    llm.plan, llm.answer = {"question": "q", "lookups": [lookup], "needs_reasoning": True}, None
+    reply = await ask(client, await sign_in(CSE), "monday classes")
+    assert "11:35 to 13:15" in reply["answer"]
+    assert "Operating Systems" not in reply["answer"]
+
+
+async def test_an_invented_fact_never_reaches_the_reader(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Hostel rules\nVisitors may stay until the evening bell."]), doc_type="campus")
+    llm.plan = {
+        "question": "hostel visitors evening",
+        "lookups": [{"tool": "search", "query": "hostel visitors evening"}],
+    }
+    llm.answer = "Visitors may stay until 21:30 [1]"
+    reply = await ask(client, admin, "until when may visitors stay?")
+    assert reply["abstained"]
+    assert "21:30" not in json.dumps(reply)
+    llm.answer = "Until the evening bell [1]."
+    assert (await ask(client, admin, "until when may visitors stay?"))["answer"] == "Until the evening bell [1]."
+
+
+async def test_questions_without_an_answer(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS))
+    llm.plan = {"question": "credits of 23CSE999", "lookups": [{"tool": "courses", "course": "23CSE999"}]}
+    reply = await ask(client, admin, "credits of 23CSE999")
+    assert reply["abstained"]
+    assert "23CSE999" in reply["abstention_reason"]
+    assert len(llm.prompts) == 0  # No model was asked anything.
+    llm.plan = {"question": "zebra migration", "lookups": [{"tool": "search", "query": "zebra migration"}]}
+    assert (await ask(client, admin, "zebra migration"))["abstained"]
+    assert len(llm.prompts) == 1
+    llm.plan = {
+        "question": "algorithms notation",
+        "lookups": [{"tool": "search", "query": "asymptotic notation recurrences"}],
+    }
+    llm.answer = "NOT_FOUND: The syllabus does not say who teaches it."
+    reply = await ask(client, admin, "who teaches it")
+    assert reply["abstention_reason"] == "The syllabus does not say who teaches it."
+
+
+async def test_a_chat_is_private_and_can_be_deleted(client, sign_in, db, llm):
+    llm.plan = {"question": "hi", "reply": "Hello!"}
+    mine, other = await sign_in(CSE), await sign_in(ADMIN)
+    started = await ask(client, mine, "hi")
+    path = f"/chat/conversations/{started['conversation_id']}"
+    assert [m["content"] for m in (await client.get(path, headers=mine["headers"])).json()["messages"]] == [
+        "hi",
+        "Hello!",
+    ]
+    for method in ("GET", "DELETE"):
+        assert (await client.request(method, path, headers=other["headers"])).status_code == 404
+    body = {"message": "hi", "conversation_id": started["conversation_id"]}
+    assert (await client.post("/chat", json=body, headers=other["headers"])).status_code == 404
+    listed = (await client.get("/chat/conversations", headers=other["headers"])).json()["items"]
+    assert started["conversation_id"] not in [item["id"] for item in listed]
+    assert (await client.delete(path, headers=mine["headers"])).status_code == 204
+    assert not await db.scalar(
+        select(func.count()).where(ChatMessage.conversation_id == UUID(started["conversation_id"]))
+    )
+
+
+async def test_streaming_and_the_audit_trail(client, sign_in, db, llm):
+    admin = await sign_in(ADMIN)
+    document_id = await ready(client, admin, pdf(SYLLABUS))
+    llm.plan = {
+        "question": "algorithms notation",
+        "lookups": [{"tool": "search", "query": "asymptotic notation recurrences"}],
+    }
+    llm.answer = "Unit 1 covers asymptotic notation [1]."
+    headers = {**admin["headers"], "Accept": "text/event-stream"}
+    response = await client.post("/chat", json={"message": "what is in unit 1"}, headers=headers)
+    events = [part.split("\n", 1) for part in response.text.strip().split("\n\n")]
+    kinds = [kind.removeprefix("event: ") for kind, _ in events]
+    assert kinds[0] == "status"
+    assert kinds[-1] == "done"
+    written = "".join(json.loads(data[6:])["text"] for kind, data in events if kind == "event: token")
+    assert written == llm.answer
+    row = await db.scalar(
+        select(AuditLog).where(AuditLog.action == "query.executed").order_by(AuditLog.created_at.desc()).limit(1)
+    )
+    assert row.context["document_ids_accessed"] == [str(document_id)]
+    assert "unit 1" not in json.dumps(row.context)
+
+
+async def test_busy_models_are_reported_and_nothing_is_saved(client, sign_in, monkeypatch, db, llm):
+    async def busy(*_, **__):
+        raise LLMUnavailable
+
+    monkeypatch.setattr(llm, "generate_json", busy)
+    before = await db.scalar(select(func.count()).select_from(ChatMessage))
+    response = await client.post("/chat", json={"message": "hi"}, headers=(await sign_in(CSE))["headers"])
+    assert (response.status_code, response.json()["code"]) == (503, "ANSWERS_BUSY")
+    assert await db.scalar(select(func.count()).select_from(ChatMessage)) == before
+
+
+async def test_without_any_model_the_closest_passages_are_shown(client, sign_in, monkeypatch, llm):
+    async def busy(*_, **__):
+        raise LLMUnavailable
+
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(SYLLABUS), title="B.Tech CSE")
+    monkeypatch.setattr(llm, "generate_json", busy)
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)  # The stand-in vectors score lower than real ones.
+    llm.answer = None
+    reply = await ask(client, admin, "asymptotic notation and recurrences, greedy method and dynamic programming")
+    assert "closest passages" in reply["answer"] and "Greedy method and dynamic programming" in reply["answer"]
+    assert reply["confidence"] == "low"
+    assert reply["citations"][0]["page"] == 2
+    far = await client.post("/chat", json={"message": "mobile number of the topper"}, headers=admin["headers"])
+    assert far.status_code == 503
+
+
+async def test_too_many_questions_are_slowed_down(client, sign_in, llm, monkeypatch):
+    monkeypatch.setattr(get_settings(), "questions_per_minute", 2)
+    monkeypatch.setattr(chat_service.time, "time", lambda: 1_000_000.0)
+    llm.plan, student = {"question": "hi", "reply": "Hello!"}, await sign_in(CSE)
+    codes = [
+        (await client.post("/chat", json={"message": "hi"}, headers=student["headers"])).status_code for _ in range(3)
+    ]
+    assert codes == [200, 200, 429]

@@ -1,13 +1,19 @@
 from datetime import datetime
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Form, Query, Request, Response, UploadFile
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DB, Admin, PlatformAdmin
+from app.core.config import get_settings
+from app.core.exceptions import AppError
 from app.models import AuditLog, Document, User
-from app.schemas.admin import AuditItem, AuditList, DocumentItem, DocumentList
+from app.schemas.admin import AuditItem, AuditList, DocumentItem, DocumentList, DocumentStatus, UploadResponse
+from app.schemas.auth import CurrentUser, Role
+from app.services import audit, document_service
 from app.services.rbac import DocType, manager_scope
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -35,6 +41,92 @@ async def documents(
     return DocumentList(
         items=[DocumentItem.model_validate(row) for row in rows], total=total, request_id=request.state.request_id
     )
+
+
+def _departments(user: CurrentUser, asked: list[str]) -> list[str] | None:
+    """Department administrators can only add documents for their own department."""
+    if user.role != "platform_admin":
+        if not user.department_code:
+            raise AppError(403, "FORBIDDEN", "Your account isn't linked to a department")
+        return [user.department_code]
+    return sorted({code.strip().upper() for code in asked if code.strip()}) or None
+
+
+@router.post("/documents/upload", status_code=202)
+async def upload(
+    request: Request,
+    response: Response,
+    db: DB,
+    user: Admin,
+    file: UploadFile,
+    doc_type: Annotated[Literal["curriculum", "campus"], Form()],
+    title: Annotated[str | None, Form(max_length=300)] = None,
+    department_code: Annotated[str | None, Form(max_length=20, pattern=r"^[A-Za-z0-9-]+$")] = None,
+    regulation_year: Annotated[str | None, Form(pattern=r"^20\d{2}$")] = None,
+    permitted_roles: Annotated[list[Role] | None, Form()] = None,
+    permitted_departments: Annotated[list[str] | None, Form()] = None,
+) -> UploadResponse:
+    departments = _departments(user, permitted_departments or [])
+    limit = get_settings().max_upload_mb
+    content = await file.read(limit * 1024 * 1024 + 1)
+    if len(content) > limit * 1024 * 1024:
+        raise AppError(413, "FILE_TOO_LARGE", f"The file is larger than {limit} MB")
+    filename = Path((file.filename or "document").replace("\\", "/")).name
+    if problem := document_service.problem_with(content, Path(filename).suffix.lower()):
+        raise AppError(422, "VALIDATION_ERROR", problem)
+    if doc_type == "curriculum" and not (department_code and regulation_year):
+        raise AppError(422, "VALIDATION_ERROR", "Give the programme code and regulation year of the curriculum")
+    details = {"department_code": department_code and department_code.upper(), "regulation_year": regulation_year}
+    document_id, created = await document_service.add_document(
+        db,
+        content=content,
+        filename=filename,
+        doc_type=doc_type,
+        title=(title or "").strip() or Path(filename).stem,
+        metadata={key: value for key, value in details.items() if value},
+        # Platform administrators see everything, so their role is always kept.
+        permitted_roles=sorted({*permitted_roles, "platform_admin"}) if permitted_roles else None,
+        permitted_departments=departments,
+        uploaded_by=user.id,
+        request=request,
+    )
+    if created:
+        await document_service.enqueue(document_id)
+    else:
+        response.status_code = 200
+    return UploadResponse(
+        document_id=document_id,
+        duplicate=not created,
+        status_url=f"/api/v1/admin/documents/{document_id}",
+        request_id=request.state.request_id,
+    )
+
+
+async def _managed(db: AsyncSession, user: CurrentUser, document_id: UUID) -> Document:
+    document = await db.scalar(select(Document).where(Document.id == document_id, manager_scope(user)))
+    if document is None:
+        raise AppError(404, "NOT_FOUND", "That document doesn't exist or isn't yours to manage")
+    return document
+
+
+@router.get("/documents/{document_id}")
+async def document_status(request: Request, db: DB, user: Admin, document_id: UUID) -> DocumentStatus:
+    document = await _managed(db, user, document_id)
+    item = DocumentItem.model_validate(document).model_dump()
+    return DocumentStatus(**item, metadata_json=document.metadata_json, request_id=request.state.request_id)
+
+
+@router.post("/documents/{document_id}/retry", status_code=202)
+async def retry(request: Request, db: DB, user: Admin, document_id: UUID) -> DocumentStatus:
+    document = await _managed(db, user, document_id)
+    if document.status != "failed":
+        raise AppError(409, "CONFLICT", "Only a document that failed can be read again")
+    await db.execute(update(Document).where(Document.id == document_id).values(status="pending", error_message=None))
+    audit.record(db, request, "document.retried", user.id, "document", document_id)
+    await db.commit()
+    await document_service.enqueue(document_id)
+    await db.refresh(document)
+    return await document_status(request, db, user, document_id)
 
 
 @router.get("/audit-log")

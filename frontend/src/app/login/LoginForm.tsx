@@ -4,10 +4,10 @@ import { LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { Brand } from "@/components/layout/Brand";
+import { ThemeSwitch } from "@/components/layout/ThemeSwitch";
 import { useAuth } from "@/lib/auth";
 
-const showAccounts =
-  process.env.NODE_ENV === "development" || process.env.NEXT_PUBLIC_SHOW_DEV_ACCOUNTS === "true";
+const showAccounts = process.env.NODE_ENV === "development" || process.env.NEXT_PUBLIC_SHOW_DEV_ACCOUNTS === "true";
 const accounts = [
   ["CSE student", "student.cse@amrita.edu"],
   ["ECE student", "student.ece@amrita.edu"],
@@ -45,7 +45,10 @@ export function LoginForm() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
-      <Brand />
+      <div className="flex items-center justify-between">
+        <Brand />
+        <ThemeSwitch />
+      </div>
       <h1 className="mt-8 text-2xl font-semibold tracking-tight">Sign in</h1>
       <p className="mt-1.5 text-[15px] text-soft">Use your university email.</p>
       <form onSubmit={submit} className="mt-6 space-y-4">
@@ -79,7 +82,7 @@ export function LoginForm() {
         )}
         <button
           disabled={busy}
-          className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-[15px] font-medium text-on-accent transition-colors hover:bg-accent-strong disabled:opacity-70"
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-[15px] font-medium text-on-accent press hover:bg-accent-strong disabled:opacity-70"
         >
           {busy && <LoaderCircle size={17} className="animate-spin" />}
           Sign in

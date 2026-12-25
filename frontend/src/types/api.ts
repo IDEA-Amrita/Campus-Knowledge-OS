@@ -43,3 +43,76 @@ export interface Page<T> {
   items: T[];
   total: number;
 }
+
+export interface Citation {
+  number: number;
+  document_id: string;
+  document_name: string;
+  page: number;
+  section: string | null;
+  excerpt: string;
+  source_url: string | null;
+}
+
+export interface Evidence {
+  abstained: boolean;
+  citations: Citation[];
+  confidence: "high" | "medium" | "low" | null;
+  suggestions: string[];
+}
+
+export interface ChatResponse extends Evidence {
+  answer: string | null;
+  abstention_reason: string | null;
+  conversation_id: string;
+  message_id: string;
+}
+
+export interface ConversationItem {
+  id: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface MessageItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  evidence: Evidence | null;
+}
+
+export interface Programme {
+  department_code: string;
+  title: string;
+  regulation_years: string[];
+}
+
+export interface CourseItem {
+  id: string;
+  document_id: string;
+  course_code: string;
+  course_name: string;
+  lecture_hours: number | null;
+  tutorial_hours: number | null;
+  practical_hours: number | null;
+  credits: number | null;
+  course_type: "core" | "PE" | "NPE" | "audit" | "mandatory" | "project";
+  semester: number | null;
+  regulation_year: string;
+  department_code: string;
+  ltpc_anomaly: boolean;
+  source_page: number | null;
+}
+
+export interface CourseDetail extends CourseItem {
+  document_name: string;
+  prerequisites_raw: string | null;
+  prerequisites: { code: string; name: string | null }[];
+  units: { title: string; content: string; page: number }[];
+}
+
+export interface ElectiveGroup {
+  name: string;
+  course_type: "PE" | "NPE";
+  courses: CourseItem[];
+}

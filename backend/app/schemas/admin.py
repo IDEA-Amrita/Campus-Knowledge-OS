@@ -22,6 +22,16 @@ class DocumentItem(BaseModel):
     created_at: datetime
 
 
+class DocumentStatus(DocumentItem, Envelope):
+    metadata_json: dict[str, Any]
+
+
+class UploadResponse(Envelope):
+    document_id: UUID
+    duplicate: bool
+    status_url: str
+
+
 class DocumentList(Envelope):
     items: list[DocumentItem]
     total: int

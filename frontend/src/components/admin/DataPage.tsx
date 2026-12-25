@@ -18,10 +18,25 @@ interface Props<T> {
   path: string;
   columns: Column<T>[];
   empty: string;
+  /** Shown above the table. */
+  children?: ReactNode;
+  /** A new value loads the rows again. */
+  version?: number;
+  /** Keeps loading while any row is unfinished. */
+  unfinished?: (row: T) => boolean;
 }
 
 /** A paged table of server rows. */
-export function DataPage<T extends { id: string }>({ title, description, path, columns, empty }: Props<T>) {
+export function DataPage<T extends { id: string }>({
+  title,
+  description,
+  path,
+  columns,
+  empty,
+  children,
+  version = 0,
+  unfinished,
+}: Props<T>) {
   const [offset, setOffset] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [data, setData] = useState<Page<T> | null>(null);
@@ -38,13 +53,21 @@ export function DataPage<T extends { id: string }>({ title, description, path, c
         if (!request.signal.aborted) setError(problem.message);
       });
     return () => request.abort();
-  }, [path, offset, attempt]);
+  }, [path, offset, attempt, version]);
 
-  const pager = "rounded-lg border border-line px-3 py-1.5 hover:bg-hover disabled:opacity-40";
+  const waiting = Boolean(unfinished && data?.items.some(unfinished));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => document.hidden || setAttempt((count) => count + 1), 5000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+
+  const pager = "press rounded-lg border border-line px-3 py-1.5 hover:bg-hover disabled:opacity-40";
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 md:px-8">
       <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
       <p className="mt-1 text-[15px] text-soft">{description}</p>
+      {children}
       {error ? (
         <div role="alert" className="mt-8">
           <p className="text-bad">{error}</p>

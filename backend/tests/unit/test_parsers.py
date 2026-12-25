@@ -5,13 +5,13 @@ from datetime import date
 from pathlib import Path
 
 import pymupdf
-from app.processing.curriculum.extractor import ExtractionError, _course_codes, _whitened, extract_document
+from app.processing.common.pdf_reader import ExtractionError, _course_codes, _whitened, extract_document
 from app.processing.curriculum.parser import parse_curriculum
 from app.processing.notices.candidates import notice_candidates
 from app.processing.pyq.parser import parse_paper_metadata, parse_questions
 from app.processing.common.tables import _is_noise, _scan_grid, page_with_tables, scan_with_table, table_lines
 from app.processing.common.text_dates import check_dates, find_dates
-from app.processing.campus.timetable import parse_timetable
+from app.processing.campus.timetable import advisors, parse_timetable, parse_week
 
 
 def table_pdf(path: Path) -> None:
@@ -251,7 +251,43 @@ class TimetableTests(unittest.TestCase):
                 ["Monday", "23CSE211 Discussion Hour PG Lab", "23CSE211 - Lab", "23CSE211", "23CSE211 A203"]]
         legend = [["Course Code", "Course Name", "Venue"], ["23CSE211", "Algorithms", "A103"]]
         self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
-                         [("Algorithms – Discussion Hour PG Lab", None), ("Algorithms (Lab)", "A103"), ("Algorithms", "A103"), ("Algorithms", "A203")])
+                         [("Algorithms – Discussion Hour PG Lab", None), ("Algorithms (Lab)", None), ("Algorithms", "A103"), ("Algorithms", "A203")])
+
+    def test_a_lab_has_its_own_room_and_staff(self):
+        rows = [["", "Slot 1", "Slot 2", "Slot 3", "4"], ["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
+                ["Monday", "23CSE211 - Lab", None, "23CSE211", "23CSE211 Achala"]]
+        theory = [["Course Code", "Course Name", "Faculty", "Venue"], ["23CSE211", "Algorithms", "Dr. A", "A103"]]
+        lab = [["Course Code", "Course Name", "Incharge Lab", "Assisting Faculty", "Venue"],
+               ["23CSE211", "Algorithms", "Dr. A", "Ms. B\nDr. C D", "PG LAB"]]
+        week = parse_week([rows, theory, lab], [1, 1, 2])
+        self.assertEqual([(entry["title"], entry["room"], entry["helpers"], entry["details_page"]) for entry in week.entries],
+                         [("Algorithms (Lab)", "PG LAB", "Ms. B; Dr. C D", 2), ("Algorithms", "A103", None, 1), ("Algorithms", "Achala", None, 1)])
+        self.assertEqual([slot["number"] for slot in week.slots], [1, 2, 3, 4])
+
+    def test_lunch_on_one_day_does_not_hide_classes_on_another(self):
+        rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "11.35 - 12.25", "12.25 - 1.15", "Rooms"],
+                ["Monday", "23ECE211 R3", "", "23ECE213", "Lunch Break", "R3-A403"], ["Tuesday", "", "", "Lunch Break", "23ECE212", ""]]
+        week = parse_week([rows])
+        self.assertEqual([(entry["weekday"], entry["course_code"], entry["room"]) for entry in week.entries],
+                         [(1, "23ECE211", "A403"), (1, "23ECE213", None), (2, "23ECE212", None)])
+        self.assertEqual([slot["pause"] for slot in week.slots], [[], [], [2], [1]])
+
+    def test_rooms_for_one_class_and_rooms_used_by_others(self):
+        rows = [["", "Slot 1", "Slot 2", "Slot 3", "4"], ["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
+                ["Monday", "23CSE214", "23CSE214", "Occupied M.Tech Class", "23CSE214 - Lab Occupied III Year Elective (Slot6)"]]
+        legend = [["Course Code", "Course Name", "Venue"], ["23CSE214", "Operating Systems", "A102\nMon Slot 2 - HW Lab"]]
+        self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
+                         [("Operating Systems", "A102"), ("Operating Systems", "HW Lab"), ("Operating Systems (Lab)", None)])
+
+    def test_a_lab_room_in_brackets(self):
+        rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"], ["Monday", "23MEE215 Data Science (CP Lab II)", None, "23MEE215", ""]]
+        legend = [["Course Code", "Course Name"], ["23MEE215", "Data Science"]]
+        self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
+                         [("Data Science (Lab)", "CP Lab II"), ("Data Science", None)])
+
+    def test_class_advisors(self):
+        heading = [["Dept", "Class Advisors:\nDr. M Rao\nMr.S Iyer - 9999999999", "m rao@cb.amrita.edu"]]
+        self.assertEqual(advisors([heading], "m_rao@cb.amrita.edu"), {"names": ["Dr. M Rao", "Mr.S Iyer"], "emails": ["m_rao@cb.amrita.edu"]})
 
     def test_groups_sharing_a_weekday_are_not_guessed(self):
         hours = ["8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"]
