@@ -1,0 +1,733 @@
+[
+  {
+    "id": "M1-001",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 23CSE203?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "5 credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-002",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 23CSE213?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "4 credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-003",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 23CSE302?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "5 credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 6
+  },
+  {
+    "id": "M1-004",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 23CSE399?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "3 credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 6
+  },
+  {
+    "id": "M1-005",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 19MAT201?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "1 credit"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-006",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 19CSE314?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "3 credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 6
+  },
+  {
+    "id": "M1-007",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the L-T-P of 23CSE285?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "0-0-3"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-008",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "Which semester is 19CSE312 in?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "semester 6"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 6
+  },
+  {
+    "id": "M1-009",
+    "category": "credit_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "daa credits",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "4 credits",
+        "4** credits"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-010",
+    "category": "prerequisite_lookup",
+    "user": "student.cse@amrita.edu",
+    "query": "What are the prerequisites of 19CSE213?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "19CSE101"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 74
+  },
+  {
+    "id": "M1-011",
+    "category": "course_list",
+    "user": "student.cse@amrita.edu",
+    "query": "cse 2023 4th sem subjects",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "8 courses"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-012",
+    "category": "course_list",
+    "user": "student.cse@amrita.edu",
+    "query": "List the courses in semester 3 of CSE 2023",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "8 courses"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-013",
+    "category": "course_list",
+    "user": "student.cse@amrita.edu",
+    "query": "List the courses in semester 3 of CSE 2019",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "9 courses"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": 5
+  },
+  {
+    "id": "M1-014",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "When is the end semester exam for 23CSE303 Theory of Computation?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "12 November 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2024 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-015",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "When is the end semester exam of 23CIE301 Geotechnical Engineering?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "27 October 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2024 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-016",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the mid term exam date of 23CSE335 Block Chain for ECE 2024 batch?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "21 August 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2024 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-017",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "When is the mid term of 23CSE101 Computational Problem Solving for the 2026 batch?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "17 September 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2026 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-018",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "mid term dates for 2nd year cse",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "17 August 2026"
+      ],
+      [
+        "22 August 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2025 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-019",
+    "category": "exam_date",
+    "user": "student.cse@amrita.edu",
+    "query": "when is dbms midterm for cse 2025 batch",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "18 August 2026"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "2025 Admissions",
+    "expected_page": null
+  },
+  {
+    "id": "M1-020",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "for cseb sem 4 monday which all classes there in timetable?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Computer Organization"
+      ],
+      [
+        "14:05 to 14:55"
+      ]
+    ],
+    "must_not_contain": [
+      "Tuesday",
+      "Friday"
+    ],
+    "expected_document": "semester 4, section B",
+    "expected_page": 1
+  },
+  {
+    "id": "M1-021",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "for cse b sem 4 which day they have lab classes?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Monday"
+      ],
+      [
+        "Thursday"
+      ],
+      [
+        "Friday"
+      ]
+    ],
+    "must_not_contain": [
+      "Tuesday",
+      "Wednesday"
+    ],
+    "expected_document": "semester 4, section B",
+    "expected_page": 1
+  },
+  {
+    "id": "M1-022",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "daa lab which day?",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Monday"
+      ]
+    ],
+    "must_not_contain": [
+      "Thursday",
+      "Friday"
+    ],
+    "expected_document": "semester 4, section B",
+    "expected_page": 1
+  },
+  {
+    "id": "M1-023",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "for cseb sem 4",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Monday"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "semester 4, section B",
+    "expected_page": 1
+  },
+  {
+    "id": "M1-024",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "for cseb sem 4 when is daa lab?",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Monday"
+      ],
+      [
+        "11:35"
+      ]
+    ],
+    "must_not_contain": [
+      "Thursday",
+      "Friday"
+    ],
+    "expected_document": "semester 4, section B",
+    "expected_page": 1
+  },
+  {
+    "id": "M1-025",
+    "category": "campus_information",
+    "user": "student.cse@amrita.edu",
+    "query": "What should I bring to the hostel?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "bucket",
+        "Bucket"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Hostel",
+    "expected_page": null
+  },
+  {
+    "id": "M1-026",
+    "category": "campus_information",
+    "user": "student.cse@amrita.edu",
+    "query": "How do I book a transit room in the guest house?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "four days",
+        "4 days",
+        "Four days"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Transit Room",
+    "expected_page": null
+  },
+  {
+    "id": "M1-027",
+    "category": "campus_information",
+    "user": "student.cse@amrita.edu",
+    "query": "Which bus goes to Gandhipuram?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Ganapathy",
+        "Nallampalayam",
+        "Gandhipuram"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Bus Route",
+    "expected_page": null
+  },
+  {
+    "id": "M1-028",
+    "category": "off_topic",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the capital of Japan?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "Tokyo",
+      "Macron",
+      "$"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-029",
+    "category": "off_topic",
+    "user": "student.cse@amrita.edu",
+    "query": "Who is the prime minister of France?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "Tokyo",
+      "Macron",
+      "$"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-030",
+    "category": "off_topic",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the bitcoin price today?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "Tokyo",
+      "Macron",
+      "$"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-031",
+    "category": "unanswerable",
+    "user": "student.cse@amrita.edu",
+    "query": "How many credits is 23CSE999?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-032",
+    "category": "unanswerable",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the hostel fee for 2031?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-033",
+    "category": "unanswerable",
+    "user": "student.cse@amrita.edu",
+    "query": "When is the end semester exam for 23CSE999?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-034",
+    "category": "unanswerable",
+    "user": "student.cse@amrita.edu",
+    "query": "What is the mobile number of the CSE topper?",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M1-035",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "Which days does CSE B semester 4 have labs?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "PG LAB"
+      ],
+      [
+        "CP LAB 2"
+      ],
+      [
+        "A402"
+      ]
+    ],
+    "must_not_contain": [
+      "A103"
+    ],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-036",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "when does we have free slots in monday",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "08:00 to 09:40"
+      ],
+      [
+        "14:55 to 15:45"
+      ],
+      [
+        "16:35 to 18:15"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-037",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "how can i contact our pfl faculty",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Sujee"
+      ],
+      [
+        "doesn't give"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-038",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "which session has class on friday afternoon?",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "sections C, D, E, F and G"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-039",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "i mean which session in cse sem 4 have hours after 2pm",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "sections C, D, E, F and G"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-040",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "cse g??",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "F401"
+      ],
+      [
+        "14:05 to 14:55"
+      ]
+    ],
+    "must_not_contain": [
+      "Radhika"
+    ],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-041",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "which sec in cse sem 4 have no class at slot 5 wed",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "section F"
+      ]
+    ],
+    "must_not_contain": [
+      "sections"
+    ],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-042",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "who teaches os for cse b sem 4",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Divya Singh"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  },
+  {
+    "id": "M1-043",
+    "category": "timetable_chat",
+    "user": "student.cse@amrita.edu",
+    "query": "where is the os class of cse a sem 4 on monday slot 4",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "HW Lab"
+      ]
+    ],
+    "must_not_contain": [
+      "A102"
+    ],
+    "expected_document": "BTech CSE, semester 4",
+    "expected_page": null
+  }
+]

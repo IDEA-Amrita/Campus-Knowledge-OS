@@ -1,0 +1,91 @@
+"""Holidays and working Saturdays, asked in chat. No language model is needed."""
+
+from datetime import date, datetime, timedelta
+
+import pytest
+from sqlalchemy import update
+
+from app.models import CampusChunk, Document
+from app.services.chat_service import INDIA
+from app.services.lookup_service import DAYS
+from tests.integration.test_answers import ADMIN, CSE, ask, llm, models, no_documents, pdf, ready  # noqa: F401
+from tests.integration.test_teachers import week  # noqa: F401 - used by name
+
+
+def day(when: date, **changes):
+    plain = {"date": when.isoformat(), "holiday": False, "status": "", "notes": "", "follows": None, "page": 1}
+    return plain | changes
+
+
+@pytest.fixture
+async def calendar(client, sign_in, db, week):  # noqa: F811
+    today = datetime.now(INDIA).date()
+    days = [
+        day(today, notes="Monday's Timetable", follows="Monday"),
+        day(today + timedelta(1), holiday=True, status="Holiday - Christmas"),
+        day(today + timedelta(2)),
+        day(today + timedelta(3), holiday=True, status="Pongal - Holiday"),
+        day(today + timedelta(7), notes="Commencement of Even Sem for All II yr"),
+        day(today + timedelta(8), notes="Mid Term Examinations for All higher semester commences"),
+        *(day(today + timedelta(n), notes="Winter Break") for n in (4, 5, 6)),
+    ]
+    document = await ready(
+        client, await sign_in(ADMIN), pdf(["Academic calendar"]), doc_type="campus", title="Academic calendar",
+        department_code="", regulation_year="",
+    )  # fmt: skip
+    details = {"category": "academic_calendar", "extraction": {"calendar": days}}
+    await db.execute(update(Document).where(Document.id == document).values(metadata_json=details))
+    await db.commit()
+    return today
+
+
+async def test_holidays(client, sign_in, llm, calendar):  # noqa: F811
+    llm.plan = None
+    student = await sign_in(CSE)
+
+    async def say(message):
+        reply = await ask(client, student, message)
+        assert reply["citations"], reply
+        return reply["answer"]
+
+    assert "is a holiday (Christmas)" in await say("is tomorrow a holiday?")
+    assert "follows Monday's timetable" in await say("is today a working day")
+    assert (await say("day after tomorrow is college open?")).endswith("is a working day. [1]")
+    both = await say("upcoming holidays")
+    assert both.index("Christmas") < both.index("Pongal")
+    assert both.count("Winter Break") == 1
+    assert "for All II yr" in await say("when does the 4th semester start")
+    assert "All higher semester" in await say("when do mid sem exams start?")
+    assert (await say("when is the winter break")).startswith("The winter break is from ")
+    assert "Pongal" not in await say("when is the next holiday")
+    off = await say("is ramraj free tomorrow at slot 4")
+    assert "is a holiday (Christmas)" in off and "regular timetable" in off
+    # Today runs as a Monday, whatever day it is.
+    classes = await say("cse b sem 4 classes today")
+    assert "follows Monday's timetable" in classes and "Graphs" in classes and "Systems" not in classes
+
+
+async def test_dates_become_weekdays(client, sign_in, llm, calendar):  # noqa: F811
+    llm.plan = None
+    ahead = next(calendar + timedelta(n) for n in range(4, 12) if (calendar + timedelta(n)).weekday() == 0)
+    reply = await ask(client, await sign_in(CSE), f"cse b sem 4 classes on {ahead.day} {ahead:%B}")
+    assert "Graphs" in reply["answer"] and "Systems" not in reply["answer"] and DAYS[1] in reply["answer"]
+
+
+async def test_office_numbers(client, sign_in, db, llm, no_documents):  # noqa: F811
+    llm.plan = None
+    book = "Intercom\nMs. A, Deputy Librarian | Central Library | extension 5910\nOffice, Central Library | Central Library | extension 5911\nClinic | Emergency | extension 5800"
+    document = await ready(
+        client,
+        await sign_in(ADMIN),
+        pdf(["Intercom"]),
+        doc_type="campus",
+        title="Intercom",
+        department_code="",
+        regulation_year="",
+    )
+    await db.execute(update(Document).where(Document.id == document).values(metadata_json={"category": "intercom"}))
+    await db.execute(update(CampusChunk).where(CampusChunk.document_id == document).values(content=book))
+    await db.commit()
+    answer = (await ask(client, await sign_in(CSE), "what is the intercom number of the library"))["answer"]
+    assert answer.index("5911") < answer.index("5910") and "5800" not in answer

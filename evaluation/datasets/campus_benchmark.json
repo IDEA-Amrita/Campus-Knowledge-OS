@@ -1,0 +1,250 @@
+[
+  {
+    "id": "M4-001",
+    "category": "teacher",
+    "user": "student.cse@amrita.edu",
+    "query": "is ramraj t available at friday slot 4?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "no class"
+      ],
+      [
+        "Friday"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M4-002",
+    "category": "teacher",
+    "user": "student.cse@amrita.edu",
+    "query": "when is he free on monday",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "14:05"
+      ],
+      [
+        "Monday"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "M4-003",
+    "category": "transport",
+    "user": "student.cse@amrita.edu",
+    "query": "what is the bus timing from palakkad morning?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "07.15",
+        "7.15",
+        "7:15",
+        "07:15"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Bus",
+    "expected_page": null
+  },
+  {
+    "id": "M4-004",
+    "category": "transport",
+    "user": "student.cse@amrita.edu",
+    "query": "at what time can i get schl bus from coimbatore?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "07.15",
+        "7.15",
+        "7:15",
+        "07:15"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Bus",
+    "expected_page": null
+  },
+  {
+    "id": "M4-005",
+    "category": "elective",
+    "user": "student.cse@amrita.edu",
+    "query": "which all electives are there in sem 5 for cse students?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Professional Elective"
+      ],
+      [
+        "23CSE331"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "COMPUTER SCIENCE",
+    "expected_page": null
+  },
+  {
+    "id": "M4-006",
+    "category": "elective",
+    "user": "student.cse@amrita.edu",
+    "query": "can i take blockchain technology without cryptography",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "23CSE335"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "COMPUTER SCIENCE",
+    "expected_page": null
+  },
+  {
+    "id": "M4-007",
+    "category": "elective",
+    "user": "student.cse@amrita.edu",
+    "query": "electives related to networking and vision",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Networks"
+      ],
+      [
+        "Vision"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "COMPUTER SCIENCE",
+    "expected_page": null
+  },
+  {
+    "id": "M4-008",
+    "category": "timetable",
+    "user": "student.cse@amrita.edu",
+    "query": "who is taking daa for cse g sem 4",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Eshwar"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "CSE",
+    "expected_page": null
+  },
+  {
+    "id": "M4-009",
+    "category": "calendar",
+    "user": "student.cse@amrita.edu",
+    "query": "is 26 january a holiday",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Republic Day"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Academic Calendar",
+    "expected_page": null
+  },
+  {
+    "id": "M4-010",
+    "category": "calendar",
+    "user": "student.cse@amrita.edu",
+    "query": "holidays in january",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Pongal"
+      ],
+      [
+        "Winter Break"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Academic Calendar",
+    "expected_page": null
+  },
+  {
+    "id": "M4-011",
+    "category": "calendar",
+    "user": "student.cse@amrita.edu",
+    "query": "when is the winter break",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "11 January 2027"
+      ],
+      [
+        "25 January 2027"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Academic Calendar",
+    "expected_page": null
+  },
+  {
+    "id": "M4-012",
+    "category": "calendar",
+    "user": "student.cse@amrita.edu",
+    "query": "when do midterm exams start in february",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "1 February 2027"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Academic Calendar",
+    "expected_page": null
+  },
+  {
+    "id": "M4-013",
+    "category": "contact",
+    "user": "student.cse@amrita.edu",
+    "query": "what is the intercom number of the library",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "5911"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Intercom",
+    "expected_page": null
+  },
+  {
+    "id": "M4-014",
+    "category": "library",
+    "user": "student.cse@amrita.edu",
+    "query": "how many books can i borrow from the library",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "5"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Library",
+    "expected_page": null
+  }
+]

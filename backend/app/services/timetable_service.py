@@ -1,0 +1,498 @@
+"""Answers from the stored weekly timetables: classes, free periods, staff, and sections side by side."""
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, time
+from typing import Any
+
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import CurriculumCourse, Document, TimetableEntry
+from app.schemas.auth import CurrentUser
+from app.schemas.chat import Lookup
+from app.services.lookup_service import DAYS, Found, best, current_semester, evidence_from, listed
+from app.services.programmes import course_named_in, course_score, degree_of, match_programme, year_of_study
+from app.services.rbac import reader_scope
+
+# A class counts as "after 14:00" when at least this much of it is.
+MIN_OVERLAP_MINUTES = 20
+MAX_ROWS = 45
+Window = tuple[time, time]
+
+
+@dataclass
+class Week:
+    """One section's timetable."""
+
+    degree: str
+    code: str
+    section: str
+    semester: int
+    document: Document
+    classes: list[TimetableEntry] = field(default_factory=list)
+    names: dict[str, str] = field(default_factory=dict)  # Official course names from the curricula.
+
+    @property
+    def who(self) -> str:
+        return f"{self.code} {self.section} (semester {self.semester})"
+
+    @property
+    def details(self) -> dict[str, Any]:
+        return self.document.metadata_json.get("extraction") or {}
+
+    @property
+    def slots(self) -> list[dict[str, Any]]:
+        return self.details.get("slots") or []
+
+    def name(self, item: TimetableEntry) -> str:
+        official = self.names.get(item.course_code or "")
+        return f"{item.title} [{official}]" if official and official.lower() not in item.title.lower() else item.title
+
+    def matching(self, course: str) -> list[TimetableEntry]:
+        def score(item: TimetableEntry) -> float:
+            printed = _plain_title(item)
+            official = self.names.get(item.course_code or "", "")
+            return max(course_score(course, item.course_code, name) for name in (printed, official))
+
+        return best(self.classes, score)
+
+    def line(self, item: TimetableEntry) -> str:
+        text = f"{DAYS[item.weekday]} {span(item)}: {self.name(item)}"
+        if item.course_code and item.course_code not in item.title:
+            text += f" ({item.course_code})"
+        if item.room:
+            text += f", room {item.room}"
+        elif item.is_lab:
+            text += ", lab room not stated"
+        if item.faculty:
+            text += f", taught by {item.faculty}"
+        if item.helpers:
+            text += f", with {item.helpers}"
+        return text + (" [LAB]" if item.is_lab else "")
+
+    def sources(self, shown: list[TimetableEntry], lines: list[str]) -> list[Any]:
+        """The grid, and the page that prints the rooms and staff when that is another one."""
+        year = self.classes[0].academic_year
+        title = f"{self.degree} {self.code} section {self.section}, semester {self.semester}, regular weekly timetable"
+        found = [
+            evidence_from(self.document, 1, "Class timetable", "\n".join([f"{title} {year or ''}".strip(), *lines]))
+        ]
+        for page in sorted({item.details_page for item in shown} - {1}):
+            printed = {
+                f"{item.course_code} {self.name(item)}: room {item.room or 'not stated'}"
+                f"; taught by {item.faculty or 'not stated'}" + (f"; with {item.helpers}" if item.helpers else "")
+                for item in shown
+                if item.details_page == page
+            }
+            found.append(evidence_from(self.document, page, "Rooms and staff", "\n".join([title, *sorted(printed)])))
+        return found
+
+
+def settle_year(wanted: Lookup, message: str, today: date) -> Lookup:
+    """ "2nd year" is arithmetic, so it isn't left to a language model, which may read it as semester 2."""
+    year = year_of_study(message)
+    if year is None or wanted.tool not in ("timetable", "exams"):
+        return wanted
+    started = today.year if today.month >= 6 else today.year - 1
+    return wanted.model_copy(update={"batch_year": started - year + 1, "semester": None})
+
+
+def _days_in(text: str, today: date) -> list[str]:
+    """Weekdays the message names, with today and tomorrow worked out."""
+    named = re.findall(r"\b(sun|mon|tue|wed|thu|fri|sat)(?:day|s|sday|nesday|r|rs|rsday|urday)?\b", text)
+    days = [next(day.lower() for day in DAYS if day.lower().startswith(name)) for name in named]
+    now = (today.weekday() + 1) % 7  # Sunday is 0 in the records.
+    if re.search(r"\b(?:tomorrow|tomorow|tmrw|tmr|tmw)\b", text):
+        days.append(DAYS[(now + 1) % 7].lower())
+    elif re.search(r"\btoday\b", text):
+        days.append(DAYS[now].lower())
+    return list(dict.fromkeys(days))
+
+
+def settle(wanted: Lookup, message: str, today: date, previous: dict[str, Any] | None = None) -> Lookup:
+    """Plain words that leave no doubt. The planning model sometimes misses them."""
+    wanted = settle_year(wanted, message, today)
+    if wanted.tool != "timetable":
+        return wanted
+    text, changes = message.lower(), dict[str, Any]()
+    if re.match(r"\W*(?:i mean|i meant|sorry|no i)\b", text) and previous and previous.get("tool") == "timetable":
+        # A correction keeps what it does not mention.
+        kept = {"programme", "semester", "degree", "weekdays"}
+        changes |= {key: value for key, value in previous.items() if key in kept and not getattr(wanted, key)}
+    if days := _days_in(text, today):
+        changes["weekdays"] = days
+    if found := re.search(r"\bslot\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+(?:slot|hour|period)\b", text):
+        changes |= {"slot": int(found[1] or found[2]), "after": None, "before": None, "at": None}
+    elif found := re.search(r"\bat (\d{1,2}(?:[:.]\d{2})?)\s*(?:[ap]\.?m)?\b", text):
+        changes |= {"at": Lookup.clock(found[1]), "after": None, "before": None}
+    if re.search(r"\b(?:which|what|any|all)(?: \w+)? (?:sec|secs|sections?|sessions?)\b", text) or re.search(
+        r"\b(?:which|what) .{0,20}\bsections\b", text
+    ):
+        changes |= {"all_sections": True, "section": None}
+    no_class = r"\b(?:no|without|don'?t have|not have) (?:any )?(?:class|classes|hours)\b"
+    if re.search(rf"\bfree\b(?! elective)|{no_class}", text):
+        changes["free"] = True
+    return wanted.model_copy(update=changes)
+
+
+async def timetable(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date, message: str = "") -> Found:
+    entry = TimetableEntry
+    allowed = select(entry).join(Document, Document.id == entry.document_id).where(reader_scope(user))
+    groups = (
+        await db.execute(
+            allowed.with_only_columns(entry.degree, entry.department_code, entry.section, entry.semester).distinct()
+        )
+    ).all()
+    known = {row.department_code: row.department_code for row in groups}
+    asked_programme = wanted.programme or user.department_code
+    code = match_programme(asked_programme, known)
+    if code is None:
+        if asked_programme:
+            return Found(missing=f"No class timetable for {asked_programme} has been added")
+        return Found(
+            ask="Which class is this for? Tell me the programme, section and semester, such as CSE B semester 4."
+        )
+    options = [row for row in groups if row.department_code == code]
+    degrees = {row.degree for row in options}
+    degree = degree_of(wanted.degree)
+    degree = next((name for name in degrees if name.lower() == (degree or "BTech").lower()), None)
+    if degree:
+        options = [row for row in options if row.degree == degree]
+    semester = wanted.semester
+    if semester is None and (batch := wanted.batch_year or (user.batch_year if not wanted.programme else None)):
+        semester = current_semester(batch, today)
+    section = (wanted.section or "").upper() or None
+    chosen = [row for row in options if semester in (None, row.semester) and section in (None, row.section)]
+    if not chosen:
+        name = " ".join(filter(None, [code, section, f"semester {semester}" if semester else None]))
+        have = sorted({row.semester for row in options if section in (None, row.section)})
+        note = f" There are timetables for semester {listed(have, 'and')}." if have else ""
+        return Found(missing=f"No timetable for {name} has been added.{note}", final=True)
+    if wanted.all_sections and len({(row.degree, row.semester) for row in chosen}) == 1:
+        query = allowed.where(entry.department_code == code, entry.degree == chosen[0].degree)
+        query = query.where(entry.semester == chosen[0].semester)
+        weeks = [week for week in await _weeks(db, user, query) if week.section in {row.section for row in chosen}]
+        return _compare(f"{code} semester {chosen[0].semester}", weeks, wanted)
+    if len(chosen) > 1:
+        sections, semesters = sorted({r.section for r in chosen}), sorted({r.semester for r in chosen})
+        chosen = sorted(chosen, key=lambda row: (row.semester, row.section))
+        parts = []
+        if len(sections) > 1:
+            parts.append(f"section ({listed(sections, 'or')})")
+        if len(semesters) > 1:
+            parts.append(f"semester ({listed(semesters, 'or')})")
+        if len({row.degree for row in chosen}) > 1:
+            parts.append("degree")
+        about = code + (f" semester {semesters[0]}" if len(semesters) == 1 else "")
+        choices = [f"{row.department_code} {row.section} semester {row.semester}" for row in chosen]
+        return Found(ask=f"Which {listed(parts)} of {about}?", choices=choices[:8])
+
+    row = chosen[0]
+    query = allowed.where(entry.department_code == code, entry.degree == row.degree)
+    week = (await _weeks(db, user, query.where(entry.section == row.section, entry.semester == row.semester)))[0]
+    called = [
+        (name, item.course_code or item.title)
+        for item in week.classes
+        for name in (_plain_title(item), week.names.get(item.course_code or "", ""))
+    ]
+    if course := wanted.course or course_named_in(message, called):
+        wanted = wanted.model_copy(update={"course": course})
+    if wanted.about in ("faculty", "contact"):
+        return _staff(week, wanted)
+    if wanted.free:
+        return _free(week, wanted)
+    return _classes(week, wanted)
+
+
+async def _weeks(db: AsyncSession, user: CurrentUser, query: Select[Any]) -> list[Week]:
+    entry = TimetableEntry
+    query = query.order_by(entry.section, entry.weekday, entry.starts_at)
+    weeks: dict[str, Week] = {}
+    for item, document in await db.execute(query.with_only_columns(entry, Document)):
+        start = Week(item.degree, item.department_code, item.section, item.semester, document)
+        weeks.setdefault(item.section, start).classes.append(item)
+    codes = {item.course_code for week in weeks.values() for item in week.classes if item.course_code}
+    names = await _course_names(db, user, codes)
+    for week in weeks.values():
+        week.names = names
+    return list(weeks.values())
+
+
+async def _course_names(db: AsyncSession, user: CurrentUser, codes: set[str]) -> dict[str, str]:
+    rows = await db.execute(
+        select(CurriculumCourse.course_code, CurriculumCourse.course_name)
+        .join(Document, Document.id == CurriculumCourse.document_id)
+        .where(reader_scope(user), CurriculumCourse.course_code.in_(codes))
+        .order_by(CurriculumCourse.regulation_year)
+    )
+    return {code: name for code, name in rows}
+
+
+def _plain_title(item: TimetableEntry) -> str:
+    return re.split(r" \(Lab\)| \u2013 ", item.title)[0]
+
+
+def span(item: TimetableEntry) -> str:
+    return f"{item.starts_at:%H:%M} to {item.ends_at:%H:%M}"
+
+
+def _minutes(value: time) -> int:
+    return value.hour * 60 + value.minute
+
+
+def during(starts: time, ends: time, window: Window | None) -> bool:
+    if window is None:
+        return True
+    shared = min(_minutes(ends), _minutes(window[1])) - max(_minutes(starts), _minutes(window[0]))
+    return shared >= MIN_OVERLAP_MINUTES
+
+
+def window_of(wanted: Lookup, slots: list[dict[str, Any]]) -> tuple[Window | None, str]:
+    """The part of the day asked about, and how to say it."""
+    if wanted.slot is not None:
+        slot = next((slot for slot in slots if slot["number"] == wanted.slot), None)
+        if slot is None:
+            return None, ""
+        window = time.fromisoformat(slot["starts"]), time.fromisoformat(slot["ends"])
+        return window, f" in slot {wanted.slot} ({slot['starts']} to {slot['ends']})"
+    if wanted.at:
+        moment = time.fromisoformat(wanted.at)
+        for slot in slots:
+            window = time.fromisoformat(slot["starts"]), time.fromisoformat(slot["ends"])
+            if window[0] <= moment < window[1]:
+                return window, f" at {wanted.at}"
+    if not wanted.after and not wanted.before:
+        return None, ""
+    window = time.fromisoformat(wanted.after or "00:00"), time.fromisoformat(wanted.before or "23:59")
+    if wanted.after and wanted.before:
+        return window, f" between {wanted.after} and {wanted.before}"
+    return window, f" after {wanted.after}" if wanted.after else f" before {wanted.before}"
+
+
+def days_of(wanted: Lookup) -> list[int]:
+    return [DAYS.index(day.capitalize()) for day in wanted.weekdays]
+
+
+def _marks(sources: list[Any]) -> str:
+    return "".join(f"[{number}]" for number in range(1, len(sources) + 1))
+
+
+def table(heads: list[str], rows: list[list[str]]) -> list[str]:
+    lines = ["| " + " | ".join(heads) + " |", "|" + "---|" * len(heads)]
+    return lines + ["| " + " | ".join(cell.replace("|", "/") for cell in row) + " |" for row in rows]
+
+
+def _classes(week: Week, wanted: Lookup) -> Found:
+    shown, problem, unsure = week.classes, "", False
+    window, when = window_of(wanted, week.slots)
+    if wanted.slot is not None and window is None:
+        return Found(missing=f"The timetable of {week.who} has no slot {wanted.slot}", final=True)
+    if wanted.course:
+        shown = week.matching(wanted.course)
+        if not shown:
+            problem, shown = f"No class named {wanted.course} is in the timetable of {week.who}.", week.classes
+            unsure = True
+    if wanted.labs_only:
+        labs = [item for item in shown if item.is_lab]
+        problem = problem or ("" if labs else "None of these classes is marked as a lab.")
+        shown = labs or shown
+    if days := days_of(wanted):
+        asked = listed([DAYS[day] for day in days])
+        on_days = [item for item in shown if item.weekday in days]
+        problem = problem or ("" if on_days else f"Nothing is scheduled on {asked}.")
+        if not wanted.course and not wanted.labs_only and not on_days:
+            text = f"{week.who} has no classes on {asked}."
+            return Found(week.sources([], [text]), direct=f"{text} [1]", settled=True)
+        shown = on_days or shown
+    if window:
+        then = [item for item in shown if during(item.starts_at, item.ends_at, window)]
+        on = f" on {listed([DAYS[day] for day in days])}" if days else ""
+        problem = problem or ("" if then else f"{week.who} has no class{on}{when}.")
+        shown = then or shown
+    note = problem or f"Listed: {'labs' if wanted.labs_only else 'classes'}{when}."
+    sources = week.sources(shown, [note, *map(week.line, shown)])
+    marks = _marks(sources)
+    on = listed(list(dict.fromkeys(DAYS[item.weekday] for item in shown)))
+    if problem:
+        opening = f"{problem} Here is what it does have: {marks}"
+    elif wanted.course:
+        name = _plain_title(shown[0])
+        kind = " lab" if wanted.labs_only and "lab" not in name.lower() else ""
+        opening = f"{week.who} has {name}{kind} on {on}{when}: {marks}"
+    elif wanted.labs_only:
+        opening = f"{week.who} has labs on {on}{when}: {marks}"
+    elif wanted.weekdays or window:
+        opening = f"{week.who} has these classes on {on}{when}: {marks}"
+    else:
+        opening = f"The week of {week.who}: {marks}"
+    if len(shown) <= 3:
+        lines = [
+            f"- **{DAYS[item.weekday]}**, {span(item)}: {week.name(item)}" + (f", {item.room}" if item.room else "")
+            for item in shown
+        ]
+    else:
+        rows, previous = [], -1
+        for item in shown:
+            day = f"**{DAYS[item.weekday]}**" if item.weekday != previous else ""
+            rows.append([day, span(item), week.name(item), item.room or ""])
+            previous = item.weekday
+        heads = ["Day", "Time", "Class", "Room"]
+        if len({item.weekday for item in shown}) == 1:
+            heads, rows = heads[1:], [row[1:] for row in rows]
+        lines = table(heads, rows)
+    text = "\n".join([opening, "", *lines])
+    if any(item.is_lab and not item.room for item in shown):
+        text += "\n\nThe timetable doesn't state the room of every lab."
+    return Found(sources, direct=text, unsure=unsure)
+
+
+def free_periods(week: Week, day: int, window: Window | None) -> tuple[list[str], list[str]]:
+    """Free time and breaks of one day. Neighbouring free slots are joined."""
+    taken = [item for item in week.classes if item.weekday == day]
+    free: list[dict[str, Any]] = []
+    pauses = []
+    for slot in week.slots:
+        starts, ends = time.fromisoformat(slot["starts"]), time.fromisoformat(slot["ends"])
+        if not during(starts, ends, window) and window is not None:
+            continue
+        if any(item.starts_at < ends and starts < item.ends_at for item in taken):
+            continue
+        if day in slot["pause"]:
+            pauses.append(f"{slot['starts']} to {slot['ends']}")
+        elif free and free[-1]["ends"] == slot["starts"]:
+            free[-1]["ends"] = slot["ends"]
+            free[-1]["numbers"].append(slot["number"])
+        else:
+            free.append({"starts": slot["starts"], "ends": slot["ends"], "numbers": [slot["number"]]})
+
+    def say(period: dict[str, Any]) -> str:
+        numbers = [number for number in period["numbers"] if number]
+        label = f" (slot {numbers[0]})" if len(numbers) == 1 else f" (slots {listed(numbers)})" if numbers else ""
+        return f"{period['starts']} to {period['ends']}{label}"
+
+    return [say(period) for period in free], pauses
+
+
+def _free(week: Week, wanted: Lookup) -> Found:
+    if not week.slots:
+        return _classes(week, wanted)
+    window, when = window_of(wanted, week.slots)
+    days = days_of(wanted) or sorted({item.weekday for item in week.classes})
+    found = {day: free_periods(week, day, window) for day in days}
+    if len(days) == 1:
+        free, pauses = found[days[0]]
+        day = DAYS[days[0]]
+        if free:
+            lines = [f"{week.who} is free on {day}{when} at: [1]", "", *(f"- {period}" for period in free)]
+        else:
+            lines = [f"{week.who} has no free slot on {day}{when}. [1]"]
+            held = [item for item in week.classes if item.weekday == days[0]]
+            held = [item for item in held if window and during(item.starts_at, item.ends_at, window)]
+            lines += ["", *(f"- {span(item)}: {week.name(item)}" for item in held)] if held else []
+        if pauses:
+            lines += ["", f"Breaks: {listed(pauses)}."]
+    else:
+        rows = [[f"**{DAYS[day]}**", "; ".join(free) or "None"] for day, (free, _) in found.items()]
+        lines = [f"The free slots of {week.who}{when}: [1]", "", *table(["Day", "Free"], rows)]
+    taken = [item for item in week.classes if item.weekday in days]
+    return Found(week.sources([], [*lines, *map(week.line, taken)]), direct="\n".join(lines), settled=True)
+
+
+def _staff(week: Week, wanted: Lookup) -> Found:
+    shown = week.matching(wanted.course) if wanted.course else [item for item in week.classes if item.course_code]
+    advisors = week.details.get("advisors") or {"names": [], "emails": []}
+    lines = []
+    if wanted.course and not shown:
+        lines.append(f"No class named {wanted.course} is in the timetable of {week.who}.")
+    people = list(dict.fromkeys((_plain_title(item), item.is_lab, item.faculty, item.helpers) for item in shown))
+    helpers = {name: helpers for name, is_lab, _, helpers in people if is_lab and helpers}
+    teachers: dict[str, list[str]] = {}
+    for name, _, faculty, _ in people:
+        teachers.setdefault(name, [])
+        if faculty and faculty not in teachers[name]:
+            teachers[name].append(faculty)
+    if wanted.course and shown:
+        for name, who in teachers.items():
+            if who:
+                lines.append(f"{name} for {week.who} is taught by **{listed(who)}**.")
+            else:
+                lines.append(f"The timetable of {week.who} doesn't say who teaches {name}.")
+            if name in helpers:
+                lines.append(f"Assisting in the lab: {helpers[name]}.")
+    elif shown and wanted.about == "faculty":
+        rows = [[name, listed(who) if who else "Not stated"] for name, who in teachers.items()]
+        lines.append("\n".join([f"Who teaches {week.who}:", "", *table(["Course", "Faculty"], rows)]))
+    if wanted.about == "contact":
+        if wanted.course:
+            lines.append("The timetable doesn't give their phone number or email.")
+        if advisors["names"]:
+            emails = f" ({listed(advisors['emails'])})" if advisors["emails"] else ""
+            text = f"The class advisors are {listed(advisors['names'])}{emails}"
+            lines.append(text + (", who can help you reach them." if wanted.course else "."))
+    if not lines:
+        return Found(missing=f"The timetable of {week.who} doesn't name them", final=True)
+    sources = week.sources(shown if wanted.course else [], [*lines, *map(week.line, shown)])
+    lines[0] = (
+        lines[0].replace(":\n", f": {_marks(sources)}\n", 1) if "\n" in lines[0] else f"{lines[0]} {_marks(sources)}"
+    )
+    return Found(sources, direct="\n\n".join(lines), settled=True, unsure=bool(wanted.course) and not shown)
+
+
+def _compare(group: str, weeks: list[Week], wanted: Lookup) -> Found:
+    """Which sections have, or don't have, a class at some time."""
+    window, when = window_of(wanted, next((week.slots for week in weeks if week.slots), []))
+    if wanted.slot is not None and window is None:
+        return Found(missing=f"The timetables of {group} have no slot {wanted.slot}", final=True)
+    days = days_of(wanted)
+    if wanted.free and not days:
+        return Found(ask="On which day?", choices=[f"On {day}" for day in DAYS[1:6]])
+    on = f" on {listed([DAYS[day] for day in days])}" if days else ""
+    busy: dict[str, list[TimetableEntry]] = {}
+    for week in weeks:
+        classes = week.matching(wanted.course) if wanted.course else week.classes
+        busy[week.section] = [
+            item
+            for item in classes
+            if (not days or item.weekday in days)
+            and during(item.starts_at, item.ends_at, window)
+            and (item.is_lab or not wanted.labs_only)
+        ]
+    none = [week.section for week in weeks if not busy[week.section]]
+    some = [week.section for week in weeks if busy[week.section]]
+    if sum(map(len, busy.values())) > MAX_ROWS and not days:
+        return Found(ask="That is a long list. On which day?", choices=[f"On {day}" for day in DAYS[1:6]])
+    number = {week.section: place for place, week in enumerate(weeks, 1)}
+
+    def sections(names: list[str]) -> str:
+        marks = "".join(f"[{number[name]}]" for name in names)
+        return f"**{'section' if len(names) == 1 else 'sections'} {listed(names)}** {marks}"
+
+    kind = "lab" if wanted.labs_only else "class"
+    kind = f"{wanted.course} {kind}" if wanted.course else kind
+    if not some:
+        text = f"No section of {group} has a {kind}{on}{when}. {''.join(f'[{place}]' for place in number.values())}"
+    elif wanted.free and none:
+        text = f"In {group}, {sections(none)} {'has' if len(none) == 1 else 'have'} no {kind}{on}{when}."
+    elif wanted.free:
+        text = f"Every section of {group} has a {kind}{on}{when}."
+    else:
+        text = f"In {group}, {sections(some)} {'has' if len(some) == 1 else 'have'} a {kind}{on}{when}."
+    rows = []
+    by_section = {week.section: week for week in weeks}
+    for section in some:
+        for place, item in enumerate(busy[section]):
+            label = f"**{section}** [{number[section]}]" if place == 0 else ""
+            day = [] if len(days) == 1 else [DAYS[item.weekday]]
+            rows.append([label, *day, span(item), by_section[section].name(item), item.room or ""])
+    lines = [text]
+    if rows and len(rows) <= MAX_ROWS:
+        heads = ["Section", *([] if len(days) == 1 else ["Day"]), "Time", "Class", "Room"]
+        lines += ["", *(["The others have:", ""] if wanted.free and none else []), *table(heads, rows)]
+    sources = []
+    for week in weeks:
+        has = busy[week.section]
+        said = f"Asked: {kind}{on}{when}." + ("" if has else " Nothing is scheduled then.")
+        sources += week.sources([], [said, *map(week.line, has)])
+    unknown = bool(wanted.course) and not any(week.matching(wanted.course) for week in weeks if wanted.course)
+    return Found(sources, direct="\n".join(lines), settled=True, unsure=unknown)

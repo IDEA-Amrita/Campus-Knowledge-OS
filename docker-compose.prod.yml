@@ -1,0 +1,83 @@
+# Used on a server together with docker-compose.yml. See docs/DEPLOYMENT.md.
+# Only the web server can be reached from outside. It gets its HTTPS certificate by itself.
+
+x-production: &production
+  environment:
+    APP_ENV: production
+    ALLOWED_ORIGINS: https://${SITE_ADDRESS:?Set SITE_ADDRESS to the name of the website}
+  logging: &logging
+    driver: local
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  postgres:
+    ports: !reset []
+    logging: *logging
+
+  redis:
+    ports: !reset []
+    logging: *logging
+
+  migrate:
+    <<: *production
+
+  backend:
+    <<: *production
+    ports: !reset []
+    # Requests arrive through the web server, which passes on the visitor's address.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+
+  worker:
+    <<: *production
+
+  frontend:
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: https://${SITE_ADDRESS}
+        NEXT_PUBLIC_SHOW_DEV_ACCOUNTS: "false"
+    ports: !reset []
+    logging: *logging
+
+  web:
+    image: caddy:2-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_started }
+    logging: *logging
+    restart: unless-stopped
+
+  backup:
+    image: pgvector/pgvector:pg16
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    volumes: ["./data/backups:/backups"]
+    entrypoint: ["bash", "-c"]
+    # Once a day, kept for 14 days. A copy counts only when it is complete.
+    command:
+      - |
+        while true; do
+          name=/backups/campusos-$$(date +%Y%m%d-%H%M%S).dump
+          if pg_dump -Fc -f "$$name.part" && mv "$$name.part" "$$name"; then
+            echo "Saved $$name"
+            find /backups -name 'campusos-*.dump' -mtime +14 -delete
+          else
+            echo "The backup failed" >&2
+          fi
+          sleep 86400
+        done
+    depends_on:
+      postgres: { condition: service_healthy }
+    logging: *logging
+    restart: unless-stopped
+
+volumes:
+  certificates:

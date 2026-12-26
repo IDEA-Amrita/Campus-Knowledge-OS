@@ -1,0 +1,479 @@
+[
+  {
+    "id": "M3-001",
+    "kind": "deadline extended",
+    "old": {
+      "title": "Supplementary Examination Registration (Odd Semester AY 2026-2027)",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the remedial fee",
+          "deadline": "2026-09-05"
+        }
+      ]
+    },
+    "new": {
+      "title": "Extension of last date - Supplementary Examination Registration (Odd Semester AY 2026-2027)",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the remedial fee",
+          "deadline": "2026-09-12"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Pay the remedial fee"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-002",
+    "kind": "deadline extended, same title",
+    "old": {
+      "title": "Supplementary Examination Registration (Odd Semester AY 2026-2027)",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the remedial fee",
+          "deadline": "2026-09-05"
+        }
+      ]
+    },
+    "new": {
+      "title": "Supplementary Examination Registration (Odd Semester AY 2026-2027)",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the remedial fee",
+          "deadline": "2026-09-10"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Pay the remedial fee"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-003",
+    "kind": "deadline brought forward",
+    "old": {
+      "title": "Tuition Fee Payment and Course Registration — Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the tuition fee",
+          "deadline": "2026-11-14"
+        }
+      ]
+    },
+    "new": {
+      "title": "Revised: Tuition Fee Payment and Course Registration — Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the tuition fee",
+          "deadline": "2026-11-07"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Pay the tuition fee"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-004",
+    "kind": "form open for longer",
+    "old": {
+      "title": "Elective Change (Sem 6) – Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Submit the change form",
+          "deadline": "2026-11-18"
+        }
+      ]
+    },
+    "new": {
+      "title": "Elective Change (Sem 6) – Even Semester AY 2026-2027 - Extended",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Submit the change form",
+          "deadline": "2026-11-20"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Submit the change form"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-005",
+    "kind": "one batch gets a new date",
+    "old": {
+      "title": "Course Registration for Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Register: B.Tech 2023",
+          "deadline": "2026-10-22"
+        },
+        {
+          "action": "Register: B.Tech 2024",
+          "deadline": "2026-10-23"
+        }
+      ]
+    },
+    "new": {
+      "title": "Corrigendum - Course Registration for Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Register: B.Tech 2023",
+          "deadline": "2026-10-22"
+        },
+        {
+          "action": "Register: B.Tech 2024",
+          "deadline": "2026-10-28"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Register: B.Tech 2024"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-006",
+    "kind": "both batches move",
+    "old": {
+      "title": "Course Registration for Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Register: B.Tech 2023",
+          "deadline": "2026-10-22"
+        },
+        {
+          "action": "Register: B.Tech 2024",
+          "deadline": "2026-10-23"
+        }
+      ]
+    },
+    "new": {
+      "title": "Course Registration for Even Semester AY 2026-2027 (Revised)",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Register: B.Tech 2024",
+          "deadline": "2026-10-30"
+        },
+        {
+          "action": "Register: B.Tech 2023",
+          "deadline": "2026-10-29"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Register: B.Tech 2023",
+      "Register: B.Tech 2024"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-007",
+    "kind": "venue changed",
+    "old": {
+      "title": "80th Independence Day Celebration",
+      "venue": "Main Ground",
+      "actions": []
+    },
+    "new": {
+      "title": "80th Independence Day Celebration - Change of Venue",
+      "venue": "Amriteshwari Hall",
+      "actions": []
+    },
+    "same_notice": true,
+    "changed_dates": [],
+    "changed_venue": true
+  },
+  {
+    "id": "M3-008",
+    "kind": "venue changed, same title",
+    "old": {
+      "title": "Placement Orientation for 2024 Batch",
+      "venue": "Anugraha Hall",
+      "actions": []
+    },
+    "new": {
+      "title": "Placement Orientation for 2024 Batch",
+      "venue": "Sudhamani Hall",
+      "actions": []
+    },
+    "same_notice": true,
+    "changed_dates": [],
+    "changed_venue": true
+  },
+  {
+    "id": "M3-009",
+    "kind": "date and venue changed",
+    "old": {
+      "title": "Convocation Rehearsal",
+      "venue": "Main Hall",
+      "actions": [
+        {
+          "action": "Confirm attendance",
+          "deadline": "2026-08-20"
+        }
+      ]
+    },
+    "new": {
+      "title": "Convocation Rehearsal Rescheduled",
+      "venue": "Pandal",
+      "actions": [
+        {
+          "action": "Confirm attendance",
+          "deadline": "2026-08-25"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Confirm attendance"
+    ],
+    "changed_venue": true
+  },
+  {
+    "id": "M3-010",
+    "kind": "exam form extended",
+    "old": {
+      "title": "End Semester Exam Registration",
+      "venue": "Exam Cell",
+      "actions": [
+        {
+          "action": "Submit the form",
+          "deadline": "2027-01-06"
+        }
+      ]
+    },
+    "new": {
+      "title": "End Semester Examination Registration Extended",
+      "venue": "Exam Cell",
+      "actions": [
+        {
+          "action": "Submit the form",
+          "deadline": "2027-01-13"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Submit the form"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-011",
+    "kind": "hostel fee extended",
+    "old": {
+      "title": "Hostel Fee Payment for AY 2026-2027",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the hostel fee",
+          "deadline": "2026-07-10"
+        }
+      ]
+    },
+    "new": {
+      "title": "Hostel Fee Payment for AY 2026-2027 – Extension",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Pay the hostel fee",
+          "deadline": "2026-07-24"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Pay the hostel fee"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-012",
+    "kind": "working day moved",
+    "old": {
+      "title": "Instructional Working Day on Sunday, 02 August 2026",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Attend classes",
+          "deadline": "2026-08-02"
+        }
+      ]
+    },
+    "new": {
+      "title": "Instructional Working Day on Sunday, 09 August 2026 - Postponed",
+      "venue": null,
+      "actions": [
+        {
+          "action": "Attend classes",
+          "deadline": "2026-08-09"
+        }
+      ]
+    },
+    "same_notice": true,
+    "changed_dates": [
+      "Attend classes"
+    ],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-013",
+    "kind": "another semester",
+    "old": {
+      "title": "Elective Change (Sem 6) – Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Elective Change (Sem 4) – Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-014",
+    "kind": "odd and even semester",
+    "old": {
+      "title": "Course Registration for Odd Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Course Registration for Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-015",
+    "kind": "another year",
+    "old": {
+      "title": "Supplementary Examination Registration (Odd Semester AY 2025-2026)",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Supplementary Examination Registration (Odd Semester AY 2026-2027)",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-016",
+    "kind": "fee and registration",
+    "old": {
+      "title": "Tuition Fee Payment and Course Registration — Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Course Registration for Even Semester AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-017",
+    "kind": "mid term and end semester",
+    "old": {
+      "title": "Midterm Examination Schedule",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "End Semester Examination Schedule",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-018",
+    "kind": "another batch",
+    "old": {
+      "title": "Placement Orientation for 2024 Batch",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Placement Orientation for 2025 Batch",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-019",
+    "kind": "another degree",
+    "old": {
+      "title": "B.Tech Project Review Schedule",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "M.Tech Project Review Schedule",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  },
+  {
+    "id": "M3-020",
+    "kind": "unrelated",
+    "old": {
+      "title": "Hostel Fee Payment for AY 2026-2027",
+      "venue": null,
+      "actions": []
+    },
+    "new": {
+      "title": "Working Days — 25th and 28th September 2026",
+      "venue": null,
+      "actions": []
+    },
+    "same_notice": false,
+    "changed_dates": [],
+    "changed_venue": false
+  }
+]

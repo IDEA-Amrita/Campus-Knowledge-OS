@@ -1,0 +1,2 @@
+# Scripts run inside Linux containers, so Windows checkouts must keep LF.
+*.sh text eol=lf
