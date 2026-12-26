@@ -12,7 +12,7 @@ import structlog
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from fastapi import Request
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -205,12 +205,17 @@ async def summarise_waiting(_: dict[str, Any]) -> None:
     """Writes a missing short version later, because the free language models are often busy. One notice at a time."""
     async with get_sessionmaker()() as db:
         tries = func.coalesce(Document.metadata_json["extraction"]["summary_tries"].as_integer(), 0)
+        # Official circulars are live already. The others wait for an administrator.
+        waiting = or_(
+            Notice.status == "pending_verification",
+            and_(Notice.status == "active", Notice.admin_verified.is_(False)),
+        )
         document = await db.scalar(
             select(Document)
             .join(Notice, Notice.document_id == Document.id)
             .where(
                 Document.status == "indexed",
-                Notice.status == "pending_verification",
+                waiting,
                 Notice.plain_summary.is_(None),
                 tries < SUMMARY_TRIES,
             )
@@ -227,7 +232,7 @@ async def summarise_waiting(_: dict[str, Any]) -> None:
         # The dates stay as they are, because an administrator may be checking them right now.
         await db.execute(
             update(Notice)
-            .where(Notice.document_id == document.id, Notice.status == "pending_verification")
+            .where(Notice.document_id == document.id, waiting)
             .values(plain_summary=facts["plain_summary"])
         )
         report["summary_tries"] = report.get("summary_tries", 0) + 1

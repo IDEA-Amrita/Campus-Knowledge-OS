@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from itertools import zip_longest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,9 +16,11 @@ from app.core.security import hash_password
 from app.models import User
 
 PASSWORD = "CampusOS@123"  # noqa: S105 - published development password
-ACCOUNTS = [
+ACCOUNTS: list[tuple[str | int | bool | None, ...]] = [
     ("student.cse@amrita.edu", "CSE Student", "student", "CSE", "2023", 2024),
     ("student.ece@amrita.edu", "ECE Student", "student", "ECE", "2023", 2024),
+    ("student.cseb@amrita.edu", "CSE B Student", "student", "CSE", "2023", 2025, "B"),
+    ("rep.cseb@amrita.edu", "CSE B Representative", "student", "CSE", "2023", 2025, "B", True),
     ("faculty.cse@amrita.edu", "CSE Faculty", "faculty", "CSE", "2023", None),
     ("deptadmin.cse@amrita.edu", "CSE Administrator", "department_admin", "CSE", None, None),
     ("admin@amrita.edu", "Platform Administrator", "platform_admin", None, None, None),
@@ -25,9 +28,24 @@ ACCOUNTS = [
 
 
 async def seed(db: AsyncSession) -> int:
-    columns = ("email", "full_name", "role", "department_code", "regulation_year", "batch_year")
+    columns = (
+        "email",
+        "full_name",
+        "role",
+        "department_code",
+        "regulation_year",
+        "batch_year",
+        "section",
+        "is_class_rep",
+    )
+    password = hash_password(PASSWORD)
     rows = [
-        {**dict(zip(columns, account, strict=True)), "hashed_password": hash_password(PASSWORD)} for account in ACCOUNTS
+        {
+            **dict(zip_longest(columns, account)),
+            "is_class_rep": len(account) == len(columns),
+            "hashed_password": password,
+        }
+        for account in ACCOUNTS
     ]
     added = await db.scalars(insert(User).values(rows).on_conflict_do_nothing().returning(User.id))
     count = len(added.all())

@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   BookOpen,
   CalendarDays,
+  ClipboardList,
   FileQuestion,
   FolderOpen,
   LoaderCircle,
@@ -37,12 +38,13 @@ interface Item {
 const main: Item[] = [
   { label: "New chat", icon: SquarePen, href: "/assistant" },
   { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
+  { label: "Class updates", icon: ClipboardList, href: "/class" },
   { label: "Notices", icon: Megaphone, href: "/notices", count: "due" },
   { label: "Question papers", icon: FileQuestion, href: "/papers" },
   { label: "Timetables", icon: CalendarDays, href: "/timetables" },
 ];
 const manage: Item[] = [
-  { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["department_admin", "platform_admin"] },
+  { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["faculty", "department_admin", "platform_admin"] },
   { label: "Check notices", icon: BadgeCheck, href: "/admin/verify", count: "pending", roles: ["department_admin", "platform_admin"] },
   { label: "Audit log", icon: ScrollText, href: "/admin/audit", roles: ["platform_admin"] },
 ];
@@ -75,7 +77,7 @@ function NavItem({ item, active, count, onNavigate }: { item: Item; active: bool
 
 function Account({ user }: { user: User }) {
   const { signOut } = useAuth();
-  const detail = [roleNames[user.role], user.department_code].filter(Boolean).join(", ");
+  const detail = [user.is_class_rep ? "Class representative" : roleNames[user.role], [user.department_code, user.section].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   return (
     <div className="flex items-center gap-2 border-t border-line px-3 py-3">
       <Link href="/account" title="Your account" className="press -mx-1 min-w-0 flex-1 rounded-lg px-1 py-0.5 hover:bg-hover">

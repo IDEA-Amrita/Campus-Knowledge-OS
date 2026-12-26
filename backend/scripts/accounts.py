@@ -6,7 +6,8 @@
     python scripts/accounts.py disable a@amrita.edu
     python scripts/accounts.py enable a@amrita.edu
 
-A CSV needs the columns email, full_name and role, and may have department_code, regulation_year and batch_year.
+A CSV needs the columns email, full_name and role, and may have department_code, regulation_year,
+batch_year and section.
 Every new account gets its own random password. People change it under their name in the website.
 """
 
@@ -38,6 +39,7 @@ class Person(BaseModel):
     department_code: str | None = Field(default=None, max_length=20)
     regulation_year: str | None = Field(default=None, pattern=r"^20\d{2}$")
     batch_year: int | None = Field(default=None, ge=2000, le=2100)
+    section: str | None = Field(default=None, pattern=r"^[A-Z]$")
 
     @field_validator("*", mode="before")
     @classmethod
@@ -107,7 +109,7 @@ async def main() -> None:
     one = commands.add_parser("add")
     for name in ("email", "name", "role"):
         one.add_argument(f"--{name}", required=True)
-    for name in ("department", "regulation", "batch"):
+    for name in ("department", "regulation", "batch", "section"):
         one.add_argument(f"--{name}")
     many = commands.add_parser("import")
     many.add_argument("file", type=Path)
@@ -120,7 +122,7 @@ async def main() -> None:
             try:
                 person = Person(
                     email=options.email, full_name=options.name, role=options.role, department_code=options.department,
-                    regulation_year=options.regulation, batch_year=options.batch,
+                    regulation_year=options.regulation, batch_year=options.batch, section=options.section,
                 )  # fmt: skip
             except ValidationError as error:
                 raise SystemExit("\n".join(f"{item['loc'][0]}: {item['msg']}" for item in error.errors())) from None

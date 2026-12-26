@@ -52,9 +52,11 @@ def reader_scope(user: CurrentUser, notices: Sequence[str] = ("active",)) -> Col
 
 
 def manager_scope(user: CurrentUser) -> ColumnElement[bool]:
-    """Documents an administrator may manage, in any state. Department administrators manage their own."""
+    """Documents an account may manage, in any state: all, those of the department, or those a teacher added."""
     if user.role == "platform_admin":
         return Document.id.is_not(None)
+    if user.role == "faculty":
+        return Document.uploaded_by == user.id
     if user.role != "department_admin" or not user.department_code:
         return Document.id.is_(None)
     return Document.permitted_departments == [user.department_code]

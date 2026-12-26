@@ -7,6 +7,7 @@ from app.schemas.auth import (
     PasswordRequest,
     ProfileResponse,
     RefreshRequest,
+    SectionRequest,
     TokenResponse,
 )
 from app.services import auth_service
@@ -33,6 +34,12 @@ async def logout(body: LogoutRequest, request: Request, db: DB, user: User, toke
 @router.post("/password")
 async def password(body: PasswordRequest, request: Request, db: DB, user: User) -> TokenResponse:
     return await auth_service.change_password(db, request, user, body.current_password, body.new_password)
+
+
+@router.put("/section")
+async def section(body: SectionRequest, request: Request, db: DB, user: User) -> ProfileResponse:
+    changed = await auth_service.choose_section(db, request, user, body.section)
+    return ProfileResponse(user=changed, request_id=request.state.request_id)
 
 
 @router.get("/me")

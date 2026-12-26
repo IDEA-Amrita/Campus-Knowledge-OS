@@ -1,0 +1,691 @@
+"""Class updates: what teachers and class representatives tell one class, and the study plan made from it."""
+
+import re
+from collections.abc import Sequence
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any
+from uuid import UUID
+
+from fastapi import Request
+from sqlalchemy import ColumnElement, and_, false, func, or_, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import AppError
+from app.models import ClassUpdate, CurriculumCourse, Document, ExamEntry, TimetableEntry, User
+from app.schemas.auth import CurrentUser
+from app.schemas.class_update import (
+    ClassName,
+    ClassOption,
+    Draft,
+    PostingChoices,
+    PostRequest,
+    RepRequest,
+    UpdateItem,
+    UpdateKind,
+    UpdateList,
+)
+from app.services import audit, calendar_service, pyq_service, quick_plan
+from app.services.lookup_service import Found, current_semester, evidence_from
+from app.services.programmes import course_named_in, course_score, initials
+from app.services.rbac import reader_scope
+from app.services.search_service import Evidence
+
+INDIA = timezone(timedelta(hours=5, minutes=30))
+PAGE = "/class"  # Where a source of an answer opens.
+MISSING = AppError(404, "NOT_FOUND", "That update doesn't exist or isn't yours to change")
+NO_SECTION = "I only see updates for your whole batch, because your section isn't set. Choose it under Class updates."
+MOST_IN_CHAT = 15
+MOST_PLANNED_DAYS = 14
+SURE_COURSE = 0.9
+
+
+def _day(value: date) -> str:
+    return f"{value:%A}, {value.day} {value:%B %Y}"
+
+
+def class_name(item: ClassName | ClassUpdate) -> str:
+    section = f" {item.section}" if item.section else ""
+    return f"{item.department_code}{section}, {item.batch_year} batch"
+
+
+# --- Who may do what --------------------------------------------------------------------------------
+
+
+def visible_to(user: CurrentUser) -> ColumnElement[bool]:
+    """Students see their own class. Teachers see what they posted and their department, administrators as usual."""
+    update = ClassUpdate
+    live = update.status == "active"
+    if user.role == "platform_admin":
+        return live
+    if user.role != "student":
+        return and_(live, or_(update.posted_by == user.id, update.department_code == user.department_code))
+    if not user.department_code or not user.batch_year:
+        return false()
+    section = (
+        or_(update.section.is_(None), update.section == user.section) if user.section else update.section.is_(None)
+    )
+    return and_(live, update.department_code == user.department_code, update.batch_year == user.batch_year, section)
+
+
+def may_post(user: CurrentUser, wanted: ClassName) -> bool:
+    if user.role == "student":
+        mine = (user.department_code, user.batch_year, user.section)
+        return user.is_class_rep and mine == (wanted.department_code, wanted.batch_year, wanted.section)
+    # Teachers often teach other departments, so they may write to any class. Their name is shown with it.
+    return user.role != "department_admin" or wanted.department_code == user.department_code
+
+
+def _may_change(user: CurrentUser, update: ClassUpdate) -> bool:
+    if update.posted_by == user.id:
+        return may_post(user, ClassName.model_validate(update, from_attributes=True))
+    if user.role == "department_admin":
+        return update.department_code == user.department_code
+    return user.role == "platform_admin"
+
+
+# --- The page ---------------------------------------------------------------------------------------
+
+
+def _item(update: ClassUpdate, user: CurrentUser) -> UpdateItem:
+    return UpdateItem.model_validate(update).model_copy(update={"can_edit": _may_change(user, update)})
+
+
+async def updates(db: AsyncSession, user: CurrentUser, today: date, past: bool, request_id: str) -> UpdateList:
+    when = ClassUpdate.due_date < today if past else ClassUpdate.due_date >= today
+    order = ClassUpdate.due_date.desc() if past else ClassUpdate.due_date
+    rows = await db.scalars(
+        select(ClassUpdate)
+        .where(visible_to(user), when)
+        .order_by(order, ClassUpdate.due_time.nulls_last(), ClassUpdate.id)
+        .limit(200)
+    )
+    needs = user.role == "student" and not user.section
+    return UpdateList(items=[_item(row, user) for row in rows], needs_section=needs, request_id=request_id)
+
+
+async def choices(db: AsyncSession, user: CurrentUser, today: date, request_id: str) -> PostingChoices:
+    """The classes this account may write to, from the timetables of this semester."""
+    can_post = user.role != "student" or user.is_class_rep
+    classes: list[ClassOption] = []
+    if user.role == "student" and can_post and user.department_code and user.batch_year and user.section:
+        semester = current_semester(user.batch_year, today)
+        classes = [
+            ClassOption(
+                department_code=user.department_code,
+                batch_year=user.batch_year,
+                semester=semester,
+                sections=[user.section],
+            )
+        ]
+    elif can_post:
+        entry = TimetableEntry
+        rows = await db.execute(
+            select(entry.department_code, entry.semester, entry.section)
+            .join(Document, Document.id == entry.document_id)
+            .where(reader_scope(user), func.lower(entry.degree) == "btech")
+            .where(entry.department_code == user.department_code if user.role == "department_admin" else true())
+            .distinct()
+            .order_by(entry.department_code, entry.semester, entry.section)
+        )
+        found: dict[tuple[str, int], list[str]] = {}
+        for code, semester, section in rows:
+            found.setdefault((code, semester), []).append(section)
+        for (code, semester), sections in found.items():
+            batch = batch_in(semester, today)
+            if current_semester(batch, today) == semester:  # Timetables of the last semester are over.
+                option = {"department_code": code, "batch_year": batch, "semester": semester, "sections": sections}
+                classes.append(ClassOption.model_validate(option))
+    return PostingChoices(can_post=can_post, can_appoint=user.role != "student", classes=classes, request_id=request_id)
+
+
+def batch_in(semester: int, today: date) -> int:
+    """The batch that is in this semester now, or in the closest one of the same year."""
+    started = today.year if today.month >= 6 else today.year - 1
+    return started - (semester + 1) // 2 + 1
+
+
+async def _course(
+    db: AsyncSession, user: CurrentUser, department: str, batch: int | None, text: str
+) -> CurriculumCourse | None:
+    """The course that a line of text names, the ones of the running semester first."""
+    course = CurriculumCourse
+    rows = list(
+        await db.scalars(
+            select(course)
+            .join(Document, Document.id == course.document_id)
+            .where(reader_scope(user), course.department_code == department)
+            .order_by(course.regulation_year.desc(), course.course_code)
+        )
+    )
+    fitting = [row for row in rows if batch is None or int(row.regulation_year) <= batch] or rows
+    if not fitting:
+        return None
+    newest = [row for row in fitting if row.regulation_year == fitting[0].regulation_year]
+    if code := re.search(r"\b\d{2}\s?[a-z]{2,4}\s?\d{3}[a-z]?\b", text, re.IGNORECASE):
+        wanted = re.sub(r"\s", "", code[0]).upper()
+        return next((row for row in rows if row.course_code == wanted), None)
+    now = current_semester(batch, calendar_today()) if batch else None
+    for group in ([row for row in newest if now and row.semester == now], [r for r in newest if r.semester], newest):
+        if name := _named(text, group):
+            return max(group, key=lambda row: course_score(name, row.course_code, row.course_name))
+    return None
+
+
+_SHORT_WORDS = set("am an as at be by do go he hi if in is it me my no of on or pm so to up us we".split())
+
+
+def _named(text: str, rows: Sequence[CurriculumCourse]) -> str | None:
+    if name := course_named_in(text, [(row.course_name, row.course_code) for row in rows]):
+        return name
+    # Two letters, such as "os", are too short to look for in every question, but not in one line about a class.
+    for word in re.findall(r"\b[a-z]{2}\b", text.lower()):
+        if word not in _SHORT_WORDS and sum(word in initials(row.course_name) for row in rows) == 1:
+            return str(word)
+    return next((row.course_name for row in rows if course_score(text, None, row.course_name) >= SURE_COURSE), None)
+
+
+def calendar_today() -> date:
+    return datetime.now(INDIA).date()
+
+
+# --- Reading one line -------------------------------------------------------------------------------
+
+_KINDS: tuple[tuple[UpdateKind, re.Pattern[str]], ...] = (
+    (
+        "class_change",
+        re.compile(
+            r"\b(?:no class(?:es)?|class(?:es)? (?:is |are )?(?:cancel\w*|off|shifted|moved|postponed)|extra class"
+            r"|cancel+ed|resched\w+|postponed?|preponed?|compensat\w+ class)\b"
+        ),
+    ),
+    ("assignment", re.compile(r"\b(?:assignments?|submissions?|submit|homework|records?|reports?)\b")),
+    (
+        "evaluation",
+        re.compile(r"\b(?:eval(?:uation)?s?|quiz(?:zes)?|tests?|viva|exams?|reviews?|midterms?|presentations?)\b"),
+    ),
+)
+_WHAT = re.compile(
+    r"\b((?:(?:lab|theory|class|mini|surprise|project|internal|periodical|unit|online|model)\s+){0,2}"
+    r"(?:eval(?:uation)?|quiz|test|viva|exam|review|assignment|submission|record|report|homework|presentation))s?"
+    r"(?:\s*(?:no\.?|number|-|#)?\s*(\d{1,2})(?!\s*(?:am|pm|st|nd|rd|th|[:./]\d)\b))?\b"
+)
+_TOPICS = re.compile(r"\b(?:topics?|portions?|syllabus|covering|covers)\b\s*(?:is|are|includes?)?\s*[:=-]?\s*", re.I)
+_CLOCK = re.compile(
+    r"\b(?:at\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b\.?|\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b", re.I
+)
+_NUMERIC = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}|\d{2}))?\b")
+_WEEKDAY = re.compile(
+    r"\b(?:(next)\s+|this\s+|coming\s+|on\s+)?(mon|tues?|wed(?:nes)?|thurs?|fri|satu?r?|sun)(?:day)?\b", re.I
+)
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_VENUE = re.compile(r"\b(?:venue|room|hall)\s*(?:is|no\.?)?\s*[:=-]?\s*([\w-]+(?:\s+[A-Z]?\d[\w-]*)?)", re.I)
+_BATCH = re.compile(r"\b(20[12]\d)\s*batch\b|\bbatch\s*(?:of\s*)?(20[12]\d)\b", re.I)
+
+
+def _date_in(text: str, today: date) -> date | None:
+    if day := calendar_service.day_named(text, today):
+        return day if day >= today else _on(day.year + 1, day.month, day.day)
+    for found in _NUMERIC.finditer(text):
+        # In India the day comes first.
+        year = int(found[3]) + (2000 if len(found[3]) == 2 else 0) if found[3] else today.year
+        day = _on(year, int(found[2]), int(found[1]))
+        if day and day < today and not found[3]:
+            day = _on(year + 1, int(found[2]), int(found[1]))
+        if day:
+            return day
+    if named := _WEEKDAY.search(text):
+        ahead = (_DAYS.index(named[2][:3].lower()) - today.weekday()) % 7
+        if named[1]:  # "next friday" is the one of next week.
+            ahead += 7 if today.weekday() + ahead <= 6 else 0
+        return today + timedelta(ahead)
+    return None
+
+
+def _on(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _time_in(text: str) -> time | None:
+    found = _CLOCK.search(text)
+    if not found:
+        return None
+    if found[3]:
+        hour = int(found[1]) % 12 + (12 if found[3].lower() == "p" else 0)
+        return time(hour, int(found[2] or 0)) if int(found[1]) <= 12 and int(found[2] or 0) < 60 else None
+    hour = int(found[4])
+    return time(hour + 12 if hour < 8 else hour, int(found[5]))  # Classes start at 8, so 2:00 is after noon.
+
+
+async def read_line(db: AsyncSession, user: CurrentUser, text: str, today: date, request_id: str) -> Draft:
+    """ "jan 7 cseb lab eval 2 daa topic: backtracking + dp" as fields. Only fixed rules, so nothing is made up."""
+    text = " ".join(text.split())
+    about = _TOPICS.split(text, maxsplit=1)
+    head, topics = about[0], about[1].strip(" .") if len(about) == 2 else None
+    plain = head.lower()
+    kind: UpdateKind = next((name for name, words in _KINDS if words.search(plain)), "other")
+    draft = Draft(kind=kind, title=text[:200], topics=topics or None, request_id=request_id)
+    draft.due_date, draft.due_time = _date_in(head, today) or _date_in(text, today), _time_in(head)
+    if venue := _VENUE.search(head):
+        draft.venue = venue[1]
+    if user.role == "student":
+        draft.department_code, draft.batch_year, draft.section = user.department_code, user.batch_year, user.section
+    else:
+        if programme := quick_plan.PROGRAMME.search(plain):
+            draft.department_code = quick_plan.NAMES[programme[1]]
+            draft.section = programme[2].upper() if programme[2] else None
+        draft.department_code = draft.department_code or user.department_code
+        if section := quick_plan.SECTION.search(plain):
+            draft.section = (section[1] or section[2]).upper()
+        if semester := quick_plan.semester_in(plain):
+            draft.batch_year = batch_in(semester, today)
+        elif batch := _BATCH.search(plain):
+            draft.batch_year = int(batch[1] or batch[2])
+    if draft.department_code:
+        course = await _course(db, user, draft.department_code, draft.batch_year, head)
+        if course:
+            draft.course = f"{course.course_code} {course.course_name}"
+            if draft.batch_year is None and course.semester:
+                batch_year = batch_in(course.semester, today)
+                if current_semester(batch_year, today) == course.semester:
+                    draft.batch_year = batch_year
+    if kind in ("evaluation", "assignment") and (what := _WHAT.search(plain)):
+        name = re.sub(r"\beval\b", "evaluation", what[1])
+        draft.title = name[0].upper() + name[1:] + (f" {what[2]}" if what[2] else "")
+    return draft
+
+
+# --- Changing ---------------------------------------------------------------------------------------
+
+
+async def _fill(db: AsyncSession, user: CurrentUser, update: ClassUpdate, asked: PostRequest, today: date) -> None:
+    if not may_post(user, asked):
+        raise AppError(403, "FORBIDDEN", "You can't post to this class")
+    if asked.due_date < today:
+        raise AppError(422, "VALIDATION_ERROR", "This date is already over")
+    if asked.due_date > today + timedelta(366):
+        raise AppError(422, "VALIDATION_ERROR", "This date is more than a year away")
+    same = [
+        ClassUpdate.status == "active",
+        ClassUpdate.department_code == asked.department_code,
+        ClassUpdate.batch_year == asked.batch_year,
+        ClassUpdate.section == asked.section if asked.section else ClassUpdate.section.is_(None),
+        ClassUpdate.due_date == asked.due_date,
+        func.lower(ClassUpdate.title) == asked.title.lower(),
+    ]
+    code, name = None, asked.course
+    if asked.course:
+        found = await _course(db, user, asked.department_code, asked.batch_year, asked.course)
+        if found:
+            code, name = found.course_code, found.course_name
+    same.append(ClassUpdate.course_name == name if name else ClassUpdate.course_name.is_(None))
+    if update.id:
+        same.append(ClassUpdate.id != update.id)
+    if earlier := await db.scalar(select(ClassUpdate).where(*same).limit(1)):
+        raise AppError(409, "CONFLICT", f"{earlier.posted_name} already posted this for the class")
+    for field in ("department_code", "batch_year", "section", "kind", "title", "topics", "due_date", "due_time"):
+        setattr(update, field, getattr(asked, field))
+    update.venue, update.details, update.course_code, update.course_name = asked.venue, asked.details, code, name
+
+
+async def post(db: AsyncSession, request: Request, user: CurrentUser, asked: PostRequest, today: date) -> UpdateItem:
+    update = ClassUpdate(posted_by=user.id, posted_name=user.full_name)
+    await _fill(db, user, update, asked, today)
+    db.add(update)
+    await db.flush()
+    audit.record(db, request, "class_update.posted", user.id, "class_update", update.id, to=class_name(update))
+    await db.commit()
+    await db.refresh(update)
+    return _item(update, user)
+
+
+async def _changeable(db: AsyncSession, user: CurrentUser, update_id: UUID) -> ClassUpdate:
+    update = await db.scalar(
+        select(ClassUpdate).where(ClassUpdate.id == update_id, ClassUpdate.status == "active").with_for_update()
+    )
+    if update is None or not _may_change(user, update):
+        raise MISSING
+    return update
+
+
+async def change(
+    db: AsyncSession, request: Request, user: CurrentUser, update_id: UUID, asked: PostRequest, today: date
+) -> UpdateItem:
+    update = await _changeable(db, user, update_id)
+    await _fill(db, user, update, asked, today)
+    audit.record(db, request, "class_update.changed", user.id, "class_update", update.id, to=class_name(update))
+    await db.commit()
+    await db.refresh(update)
+    return _item(update, user)
+
+
+async def withdraw(db: AsyncSession, request: Request, user: CurrentUser, update_id: UUID) -> None:
+    update = await _changeable(db, user, update_id)
+    update.status = "withdrawn"
+    audit.record(db, request, "class_update.withdrawn", user.id, "class_update", update.id)
+    await db.commit()
+
+
+# --- Class representatives --------------------------------------------------------------------------
+
+
+def _students_of(user: CurrentUser) -> ColumnElement[bool]:
+    """Teachers and department administrators choose among the students of their own department."""
+    own = true() if user.role == "platform_admin" else User.department_code == user.department_code
+    return and_(User.role == "student", User.is_active, own)
+
+
+async def representatives(db: AsyncSession, user: CurrentUser) -> list[User]:
+    query = select(User).where(_students_of(user), User.is_class_rep)
+    return list(await db.scalars(query.order_by(User.batch_year.desc(), User.section, User.full_name)))
+
+
+async def appoint(db: AsyncSession, request: Request, user: CurrentUser, asked: RepRequest) -> None:
+    student = await db.scalar(select(User).where(_students_of(user), func.lower(User.email) == asked.email.lower()))
+    if student is None:
+        raise AppError(404, "NOT_FOUND", "No student of your department has this email address")
+    if not student.department_code or not student.batch_year:
+        raise AppError(409, "CONFLICT", "This account has no department or batch, so it belongs to no class")
+    student.section, student.is_class_rep = asked.section, True
+    audit.record(db, request, "class_rep.appointed", user.id, "user", student.id, section=asked.section)
+    await db.commit()
+
+
+async def dismiss(db: AsyncSession, request: Request, user: CurrentUser, student_id: UUID) -> None:
+    student = await db.scalar(select(User).where(_students_of(user), User.id == student_id, User.is_class_rep))
+    if student is None:
+        raise AppError(404, "NOT_FOUND", "That student isn't a class representative of your department")
+    student.is_class_rep = False
+    audit.record(db, request, "class_rep.removed", user.id, "user", student.id)
+    await db.commit()
+
+
+# --- In the chat ------------------------------------------------------------------------------------
+
+_WORK = (
+    r"(?:evaluations?|evals?|assignments?|submissions?|quiz(?:zes)?|(?:class |lab |unit )?tests?|viva|lab exams?"
+    r"|class updates?)"
+)
+_ASKS = re.compile(rf"\b{_WORK}\b")
+_WHEN = re.compile(
+    r"\b(?:this|next|coming|upcoming|today|tomorrow|week|month|when|due|any|pending|scheduled|have|there|deadlines?"
+    r"|list|show|my|our|mon|tue|wed|thu|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|date|topics?|portions?)\b"
+)
+# How a course is graded is in the curriculum, and a certificate or project submission is in a document.
+_NOT_MINE = re.compile(
+    r"\b(?:patterns?|schemes?|weightage|components?|marks?|policy|rules?|grad(?:e|ing)|revaluation|outcomes?|procedure"
+    r"|syllabus|format|certificates?|credits?|percentage|how (?:is|are|do|does|to|many|much)|registration|fees?|abet)\b"
+)
+_OWN = re.compile(r"\b(?:my|our|evals?|evaluations?|quiz(?:zes)?|class (?:tests?|updates?))\b")
+_PLAN = re.compile(
+    r"\bstudy (?:plan|schedule|planner|timetable)\b|\bplan (?:for )?(?:my|the|this|next|our|a|it)\b.*\b(?:week|study"
+    r"|studies|evals?|evaluations?|tests?|days?|preparation)\b|\bplan (?:my )?(?:week|studies|preparation)\b"
+    r"|\bhow (?:should|do|can) i (?:prepare|plan|study)\b.*\b(?:week|evals?|evaluations?|tests?|quiz\w*|viva)\b"
+)
+_FOLLOWS = re.compile(r"\b(?:plan|schedule|prepare|topics?|portions?|next week|this week|today|tomorrow|when|venue)\b")
+_PAST_QUESTIONS = re.compile(
+    r"\b(?:pyqs?|past questions?|previous (?:year )?(?:questions?|papers?)|question papers?)\b"
+)
+_PIECES = re.compile(r"\s*(?:[,;+&/\n]|\band\b)\s*", re.IGNORECASE)
+
+
+def _window(text: str, today: date) -> tuple[date, date, str] | None:
+    monday = today - timedelta(today.weekday())
+    if re.search(r"\bnext week\b", text):
+        return monday + timedelta(7), monday + timedelta(13), "next week"
+    if re.search(r"\bthis week\b|\bthe week\b|\bmy week\b", text):
+        # On a weekend "this week" is the one that is about to start.
+        ends = monday + timedelta(13 if today.weekday() >= 5 else 6)
+        return today, ends, "this week" if today.weekday() < 5 else "in the coming week"
+    if re.search(r"\b(?:this )?month\b", text):
+        return today, today + timedelta(30), "in the next 30 days"
+    if re.search(r"\bupcoming|any|list|all\b", text) and not _date_in(text, today):
+        return None
+    day = _date_in(text, today)
+    return (day, day, f"on {_day(day)}") if day else None
+
+
+def _evidence(update: ClassUpdate) -> Evidence:
+    lines = [f"{_subject(update)}: {update.title}", f"For {class_name(update)}", f"Date: {_day(update.due_date)}"]
+    if update.due_time:
+        lines.append(f"Time: {update.due_time:%H:%M}")
+    lines += [
+        f"{name}: {value}"
+        for name, value in (("Topics", update.topics), ("Venue", update.venue), ("Note", update.details))
+        if value
+    ]
+    posted = f"{update.created_at.astimezone(INDIA):%d %B %Y}".lstrip("0")
+    lines.append(f"Posted by {update.posted_name} on {posted}")
+    name = f"Class update by {update.posted_name}"
+    return Evidence(update.id, name, 1, _subject(update), "\n".join(lines), PAGE, live=True)
+
+
+def _subject(update: ClassUpdate) -> str:
+    return update.course_name or "Your class"
+
+
+def topics_of(update: ClassUpdate) -> list[str]:
+    return [piece.strip(" .") for piece in _PIECES.split(update.topics or "") if piece.strip(" .")]
+
+
+async def asked_about(
+    db: AsyncSession, user: CurrentUser, message: str, previous: dict[str, Any] | None, today: date
+) -> Found | None:
+    """ "Which evaluations are there this week?", "make a study plan" and the questions after them."""
+    text = " ".join(message.lower().split())
+    after = bool(previous and previous.get("tool") == "class_updates")
+    plans = bool(_PLAN.search(text)) or (after and bool(re.search(r"\b(?:plan|prepare|schedule)\b", text)))
+    papers = after and bool(_PAST_QUESTIONS.search(text))
+    asks = bool(_ASKS.search(text)) and bool(_WHEN.search(text)) and not _NOT_MINE.search(text)
+    follows = after and len(text.split()) <= 8 and bool(_FOLLOWS.search(text)) and not _NOT_MINE.search(text)
+    if not (plans or papers or asks or follows):
+        return None
+    if user.role == "student" and _names_another_class(text, user):
+        return Found(missing="I can only show the updates of your own class", final=True)
+    window = _window(text, today)
+    if window is None and after and previous and previous.get("starts"):
+        window = date.fromisoformat(previous["starts"]), date.fromisoformat(previous["ends"]), previous["said"]
+    starts, ends, said = window or (today, today + timedelta(60), "coming up")
+    rows = list(
+        await db.scalars(
+            select(ClassUpdate)
+            .where(visible_to(user), ClassUpdate.due_date.between(max(starts, today), ends))
+            .order_by(ClassUpdate.due_date, ClassUpdate.due_time.nulls_last(), ClassUpdate.id)
+            .limit(MOST_IN_CHAT)
+        )
+    )
+    course = (previous or {}).get("course") if after and window is None else None
+    named = {row.course_name for row in rows if row.course_name and _mentions(text, row.course_name, row.course_code)}
+    if named or course:
+        wanted = named or {str(course)}
+        rows = [row for row in rows if row.course_name in wanted]
+        course = next(iter(named)) if len(named) == 1 else course
+    exams = await _official_exams(db, user, max(starts, today), ends) if not named and user.role == "student" else []
+    noted = {"tool": "class_updates", "starts": str(starts), "ends": str(ends), "said": said, "course": course}
+    noted = {key: value for key, value in noted.items() if value}
+    if not rows and not exams:
+        if not (plans or after or window or _OWN.search(text)):
+            return None  # "Is there a last date for the submission" may be about a document.
+        if plans and not after and not asks:
+            nothing = f"No evaluation or assignment is posted for your class {said}, so there is nothing to plan around"
+        else:
+            nothing = f"Nothing is posted for your class {said}"
+        needs = f". {NO_SECTION.rstrip('.')}" if user.role == "student" and not user.section else ""
+        return Found(missing=nothing + needs, final=True, noted=noted)
+    if papers:
+        found = await _past_questions(db, user, rows)
+    elif plans:
+        found = await _study_plan(db, user, rows, exams, today)
+    else:
+        found = _list(rows, exams, said, user)
+    found.noted = noted
+    if user.role == "student" and not user.section:
+        found.direct = f"{found.direct}\n\n{NO_SECTION}"
+    return found
+
+
+def _names_another_class(text: str, user: CurrentUser) -> bool:
+    found = quick_plan.PROGRAMME.search(text)
+    if found and quick_plan.NAMES[found[1]] != user.department_code:
+        return True
+    section = (found[2] if found else None) or next((s[1] or s[2] for s in quick_plan.SECTION.finditer(text)), None)
+    return bool(section and user.section and section.upper() != user.section)
+
+
+def _mentions(text: str, name: str, code: str | None) -> bool:
+    if code and code.lower() in text.replace(" ", ""):
+        return True
+    return name.lower() in text or bool(initials(name) & set(re.findall(r"[a-z]+", text)))
+
+
+Exam = tuple[ExamEntry, Document]
+
+
+async def _official_exams(db: AsyncSession, user: CurrentUser, starts: date, ends: date) -> list[Exam]:
+    """The exams of the printed schedules in the same days, so that a plan does not miss them."""
+    if not user.department_code or not user.batch_year:
+        return []
+    rows = await db.execute(
+        select(ExamEntry, Document)
+        .join(Document, Document.id == ExamEntry.document_id)
+        .where(
+            reader_scope(user),
+            ExamEntry.batch_year == user.batch_year,
+            ExamEntry.programmes.contains([user.department_code]),
+            ExamEntry.exam_type != "missed_midterm",
+            ExamEntry.exam_date.between(starts, ends),
+        )
+        .order_by(ExamEntry.exam_date)
+        .limit(MOST_IN_CHAT)
+    )
+    return [row._tuple() for row in rows]
+
+
+def _exam_evidence(item: ExamEntry, document: Document) -> Evidence:
+    text = f"{item.course}\nDate: {_day(item.exam_date)}\n{item.session}"
+    return evidence_from(document, item.page_number, "Exam schedule", text)
+
+
+def _list(rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUser) -> Found:
+    evidence, lines = [], []
+    for update in rows:
+        evidence.append(_evidence(update))
+        line = f"- **{_day(update.due_date)}**{f', {update.due_time:%H:%M}' if update.due_time else ''}: "
+        line += f"**{update.course_name}**, {update.title}" if update.course_name else update.title
+        if user.role != "student":
+            line += f" ({class_name(update)})"
+        if update.topics:
+            line += f". Topics: {update.topics}"
+        if update.venue:
+            line += f". Venue: {update.venue}"
+        lines.append(f"{line} [{len(evidence)}]")
+    for item, document in exams:
+        evidence.append(_exam_evidence(item, document))
+        lines.append(f"- **{_day(item.exam_date)}**: exam, {item.course} [{len(evidence)}]")
+    whose = "your class" if user.role == "student" else "the classes you can see"
+    title = f"This is {'coming up' if said == 'coming up' else 'posted'} for {whose}"
+    title += ":" if said == "coming up" else f" {said}:"
+    can_plan = user.role == "student" and any(row.kind in ("evaluation", "assignment") for row in rows)
+    return Found(
+        evidence, direct=f"{title}\n\n" + "\n".join(lines), choices=["Make a study plan for it"] if can_plan else []
+    )
+
+
+def spread(tasks: Sequence[tuple[date, Sequence[str], str | None]], today: date) -> dict[date, list[tuple[int, str]]]:
+    """Puts the parts of each task on the days before it is due: in order, on the least busy day, the last one free
+    for revision. Returns (number of the task, what to do) for each day."""
+    plan: dict[date, list[tuple[int, str]]] = {}
+    for number, (due, parts, last) in sorted(enumerate(tasks), key=lambda item: item[1][0]):
+        days = [today + timedelta(offset) for offset in range(max((due - today).days, 1))][-MOST_PLANNED_DAYS:]
+        working = days[:-1] if last and len(days) > 1 else days
+        first = 0
+        for position, part in enumerate(parts):
+            # Enough days have to stay for the parts after this one.
+            latest = max(first, len(working) - (len(parts) - position))
+            options = range(first, min(latest, len(working) - 1) + 1)
+            chosen = min(options, key=lambda index: (len(plan.get(working[index], [])), index))
+            plan.setdefault(working[chosen], []).append((number, part))
+            first = min(chosen + 1, len(working) - 1)
+        if last:
+            plan.setdefault(days[-1], []).append((number, last))
+    return dict(sorted(plan.items()))
+
+
+async def _study_plan(
+    db: AsyncSession, user: CurrentUser, rows: list[ClassUpdate], exams: list[Exam], today: date
+) -> Found:
+    evidence: list[Evidence] = []
+    tasks: list[tuple[date, list[str], str | None]] = []
+    names: list[str] = []
+    due: list[str] = []
+    unsaid: list[str] = []
+    for update in rows:
+        if update.kind not in ("evaluation", "assignment"):
+            continue
+        evidence.append(_evidence(update))
+        subject = _subject(update)
+        at = f", {update.due_time:%H:%M}" if update.due_time else ""
+        due.append(f"- **{_day(update.due_date)}**{at}: {subject}, {update.title} [{len(evidence)}]")
+        topics = topics_of(update)
+        if update.kind == "assignment":
+            parts, last = [f"work on {topic}" for topic in topics] or [f"work on {update.title}"], "finish and check it"
+        else:
+            parts, last = [f"study {topic}" for topic in topics], "revise everything and solve past questions"
+            if not topics:
+                parts = [f"study for {update.title}"]
+                unsaid.append(f"{subject}, {update.title}")
+        names.append(subject)
+        tasks.append((update.due_date, parts, last))
+    for item, document in exams:
+        evidence.append(_exam_evidence(item, document))
+        due.append(f"- **{_day(item.exam_date)}**: exam, {item.course} [{len(evidence)}]")
+        names.append(item.course)
+        tasks.append((item.exam_date, ["study for the exam"], "revise everything and solve past questions"))
+    if not tasks:
+        return _list(rows, [], "coming up", user)
+    lines = []
+    for day, doing in spread(tasks, today).items():
+        together: dict[int, list[str]] = {}
+        for number, part in doing:
+            together.setdefault(number, []).append(part)
+        what = "; ".join(f"**{names[number]}**: {', then '.join(parts)}" for number, parts in together.items())
+        lines.append(f"- **{'Today' if day == today else _day(day)}**: {what}")
+    said = "**What is due**\n\n" + "\n".join(due) + "\n\n**A plan for the days before**\n\n" + "\n".join(lines)
+    if unsaid:
+        said += f"\n\nNo topics were posted for {'; '.join(unsaid)}. Ask your teacher which ones count."
+    practice = await _past_questions(db, user, rows, each=1)
+    if practice.evidence:
+        shift = len(evidence)
+        moved = re.sub(r"\[(\d+)\](?=\n|$)", lambda mark: f"[{int(mark[1]) + shift}]", practice.direct or "")
+        said += f"\n\n**To practise**\n\n{moved.partition(chr(10) * 2)[2]}"
+        evidence += practice.evidence
+    choices = ["Show past questions on these topics"] if practice.evidence else []
+    return Found(evidence, direct=said, choices=choices, computed=True)
+
+
+async def _past_questions(db: AsyncSession, user: CurrentUser, rows: list[ClassUpdate], each: int = 3) -> Found:
+    """Questions of earlier papers on the topics that were posted."""
+    evidence: list[Evidence] = []
+    lines: list[str] = []
+    seen: set[UUID] = set()
+    for update in rows:
+        if not update.course_name or update.kind != "evaluation":
+            continue
+        for topic in topics_of(update)[:6]:
+            for question, paper, document in await pyq_service.on_topic(db, user, update.course_name, topic, each):
+                if question.id in seen:
+                    continue
+                seen.add(question.id)
+                name = pyq_service.name_of(paper)
+                evidence.append(
+                    evidence_from(document, question.page_number, "Question paper", f"{name}\n{question.question_text}")
+                )
+                marks = f", {question.marks} marks" if question.marks else ""
+                asked = " ".join(question.question_text.split())
+                asked = asked if len(asked) <= 300 else asked[:300].rsplit(" ", 1)[0] + " ..."
+                lines.append(f"- {topic}: {asked} ({name}{marks}) [{len(evidence)}]")
+    if not lines:
+        return Found(missing="No past questions on these topics are in the papers that have been added", final=True)
+    return Found(evidence, direct="Past questions on these topics:\n\n" + "\n".join(lines), computed=True)

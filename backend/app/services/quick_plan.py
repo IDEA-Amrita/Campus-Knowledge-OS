@@ -20,6 +20,15 @@ _SECTION = re.compile(r"\bsec(?:tion)?\s*-?\s*([a-h])\b|\b([a-h])\s*sec(?:tion)?
 _SEMESTER = re.compile(
     r"\bsem(?:ester)?\s*-?\s*([1-8]|viii|vii|vi|iv|v|iii|ii|i)\b|\b([1-8])\s*(?:st|nd|rd|th)?\s*sem(?:ester)?\b|\bs([1-8])\b"
 )
+PROGRAMME, SECTION, NAMES = _PROGRAMME, _SECTION, _NAMES
+
+
+def semester_in(text: str) -> int | None:
+    found = _SEMESTER.search(text)
+    value = next(filter(None, found.groups())) if found else None
+    return (_ROMAN.get(value) or int(value)) if value else None
+
+
 _DAY = re.compile(
     r"\b(?:sun|mon|tue|wed|thu|fri|sat)(?:day|s|sday|nesday|r|rs|rsday|urday)?s?\b|\b(?:today|tomorrow|tomorow|tmrw|tmr|tmw)\b"
 )

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Form, Query, Request, Response, UploadFile
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import DB, Admin, PlatformAdmin
+from app.api.deps import DB, Admin, PlatformAdmin, Staff
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.models import AuditLog, Document, Notice, User
@@ -54,7 +54,7 @@ async def sync_now(request: Request, db: DB, user: PlatformAdmin) -> SyncReport:
 async def documents(
     request: Request,
     db: DB,
-    user: Admin,
+    user: Staff,
     doc_type: DocType | None = None,
     status: str | None = None,
     limit: Limit = 50,
@@ -84,7 +84,7 @@ async def documents(
 
 
 def _departments(user: CurrentUser, asked: list[str]) -> list[str] | None:
-    """Department administrators can only add documents for their own department."""
+    """Everyone but a platform administrator adds documents for their own department only."""
     if user.role != "platform_admin":
         if not user.department_code:
             raise AppError(403, "FORBIDDEN", "Your account isn't linked to a department")
@@ -97,7 +97,7 @@ async def upload(
     request: Request,
     response: Response,
     db: DB,
-    user: Admin,
+    user: Staff,
     file: UploadFile,
     doc_type: Annotated[Literal["curriculum", "campus", "notice", "pyq"], Form()],
     title: Annotated[str | None, Form(max_length=300)] = None,
@@ -113,6 +113,10 @@ async def upload(
     permitted_departments: Annotated[list[str] | None, Form()] = None,
 ) -> UploadResponse:
     departments = _departments(user, permitted_departments or [])
+    if user.role == "faculty":
+        if doc_type not in ("notice", "pyq"):
+            raise AppError(403, "FORBIDDEN", "Teachers can add notices and question papers")
+        permitted_roles = None
     limit = get_settings().max_upload_mb
     content = await file.read(limit * 1024 * 1024 + 1)
     if len(content) > limit * 1024 * 1024:
@@ -170,14 +174,14 @@ async def _managed(db: AsyncSession, user: CurrentUser, document_id: UUID) -> Do
 
 
 @router.get("/documents/{document_id}")
-async def document_status(request: Request, db: DB, user: Admin, document_id: UUID) -> DocumentStatus:
+async def document_status(request: Request, db: DB, user: Staff, document_id: UUID) -> DocumentStatus:
     document = await _managed(db, user, document_id)
     item = DocumentItem.model_validate(document).model_dump()
     return DocumentStatus(**item, metadata_json=document.metadata_json, request_id=request.state.request_id)
 
 
 @router.post("/documents/{document_id}/retry", status_code=202)
-async def retry(request: Request, db: DB, user: Admin, document_id: UUID) -> DocumentStatus:
+async def retry(request: Request, db: DB, user: Staff, document_id: UUID) -> DocumentStatus:
     document = await _managed(db, user, document_id)
     if document.status != "failed":
         raise AppError(409, "CONFLICT", "Only a document that failed can be read again")

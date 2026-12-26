@@ -9,6 +9,8 @@ interface Auth extends State {
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   retry: () => void;
+  /** Takes over a change the reader made to their own account. */
+  update: (user: User) => void;
 }
 
 const Context = createContext<Auth | null>(null);
@@ -67,7 +69,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void restore().then(setState);
   }, []);
 
-  const value = useMemo(() => ({ ...state, signIn, signOut, retry }), [state, signIn, signOut, retry]);
+  const update = useCallback((user: User) => setState({ status: "ready", user }), []);
+
+  const value = useMemo(
+    () => ({ ...state, signIn, signOut, retry, update }),
+    [state, signIn, signOut, retry, update],
+  );
   return <Context value={value}>{children}</Context>;
 }
 

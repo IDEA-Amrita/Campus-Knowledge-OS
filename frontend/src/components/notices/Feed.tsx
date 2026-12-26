@@ -36,7 +36,7 @@ function Row({ notice }: { notice: NoticeItem }) {
               <span className="text-soft">
                 {" "}
                 ({deadline(next.deadline, next.deadline_time)}
-                {!next.deadline_verified && ", not confirmed"})
+                {!next.deadline_verified && ", read automatically"})
               </span>{" "}
               {next.action_description}
             </p>
@@ -76,7 +76,7 @@ export function Feed() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
       <h1 className="text-2xl font-semibold tracking-tight">Notices</h1>
-      <p className="mt-1 text-[15px] text-soft">Official circulars for you, checked by the administration.</p>
+      <p className="mt-1 text-[15px] text-soft">Official circulars for you.</p>
       <Reminders />
       <label className="relative mt-6 block">
         <Search size={16} className="absolute left-3 top-3 text-soft" aria-hidden />
@@ -97,7 +97,7 @@ export function Feed() {
         <LoaderCircle className="mt-10 animate-spin text-soft" aria-label="Loading" />
       ) : groups.length === 0 ? (
         <p className="mt-8 text-soft">
-          {term ? `No notice matches “${term}”.` : "No notices for you yet. They appear here once they are approved."}
+          {term ? `No notice matches “${term}”.` : "No notices for you yet."}
         </p>
       ) : (
         groups.map((group) => (

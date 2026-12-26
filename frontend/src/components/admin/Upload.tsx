@@ -12,7 +12,9 @@ const field =
 export function Upload({ onAdded }: { onAdded: () => void }) {
   const { user } = useAuth();
   const [file, setFile] = useState<File | null>(null);
-  const [kind, setKind] = useState("curriculum");
+  const teaches = user?.role === "faculty";
+  const first = teaches ? "pyq" : "curriculum";
+  const [kind, setKind] = useState(first);
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ good: boolean; text: string } | null>(null);
@@ -37,12 +39,14 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
       const text = result.duplicate
         ? "This file was already added, so nothing changed."
         : kind === "notice"
-          ? "Added. Once it is read, approve it under Check notices."
+          ? teaches
+            ? "Added. Students see it once your department administrator approves it."
+            : "Added. Once it is read, approve it under Check notices."
           : "Added. It becomes searchable when its status is Ready.";
       setNote({ good: true, text });
       form.reset();
       setFile(null);
-      setKind("curriculum");
+      setKind(first);
       onAdded();
     } catch (problem) {
       setNote({ good: false, text: (problem as Error).message });
@@ -78,10 +82,10 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
         <label>
           Type
           <select name="doc_type" value={kind} onChange={(event) => setKind(event.target.value)} className={field}>
-            <option value="curriculum">Curriculum</option>
+            {!teaches && <option value="curriculum">Curriculum</option>}
             <option value="notice">Notice or circular</option>
             <option value="pyq">Question paper</option>
-            <option value="campus">Campus information</option>
+            {!teaches && <option value="campus">Campus information</option>}
           </select>
         </label>
         <label className="lg:col-span-2">

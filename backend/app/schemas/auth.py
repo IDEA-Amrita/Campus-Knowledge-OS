@@ -20,6 +20,8 @@ class CurrentUser(BaseModel):
     department_code: str | None
     regulation_year: str | None
     batch_year: int | None
+    section: str | None = None
+    is_class_rep: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -34,6 +36,10 @@ class RefreshRequest(BaseModel):
 class PasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=200)
     new_password: str = Field(min_length=10, max_length=200)
+
+
+class SectionRequest(BaseModel):
+    section: str = Field(pattern=r"^[A-Z]$")
 
 
 class LogoutRequest(BaseModel):

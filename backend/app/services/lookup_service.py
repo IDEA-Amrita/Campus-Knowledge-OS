@@ -44,6 +44,8 @@ class Found:
     noted: dict[str, Any] | None = None
     # Something named in the question, such as a course, was not recognised.
     unsure: bool = False
+    # Worked out from the evidence, such as the days of a study plan, so its dates are not all in there.
+    computed: bool = False
 
 
 def listed(values: Sequence[Any], word: str = "and") -> str:

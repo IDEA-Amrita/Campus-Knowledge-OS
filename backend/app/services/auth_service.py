@@ -107,3 +107,16 @@ async def authenticate(db: AsyncSession, encoded: str) -> CurrentUser:
     if user is None or not user.is_active:
         raise unauthorized("Your session has expired. Sign in again.")
     return CurrentUser.model_validate(user)
+
+
+async def choose_section(db: AsyncSession, request: Request, user: CurrentUser, section: str) -> CurrentUser:
+    """Students say which section they are in. A class representative speaks for one, so that one is fixed."""
+    if user.role != "student":
+        raise AppError(403, "FORBIDDEN", "Only students belong to a section")
+    if user.is_class_rep:
+        raise AppError(409, "CONFLICT", "You represent this section. Ask a teacher of your department to change it")
+    account = await db.get_one(User, user.id)
+    account.section = section
+    audit.record(db, request, "account.section_changed", user.id, "user", user.id, section=section)
+    await db.commit()
+    return user.model_copy(update={"section": section})
