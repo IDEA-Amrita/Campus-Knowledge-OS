@@ -55,6 +55,7 @@ export interface Citation {
   section: string | null;
   excerpt: string;
   source_url: string | null;
+  live?: boolean;
 }
 
 export interface Evidence {

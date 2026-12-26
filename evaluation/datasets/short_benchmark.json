@@ -378,8 +378,10 @@
     "user": "student.cse@amrita.edu",
     "query": "mess menu",
     "follows_previous": false,
-    "should_abstain": true,
-    "expected_any": [],
+    "should_abstain": false,
+    "expected_any": [
+      "Breakfast"
+    ],
     "must_not_contain": [
       "7:30",
       "August 2026"
@@ -413,6 +415,50 @@
     "must_not_contain": [
       "7:30",
       "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-023",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "where can i get dosa",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      "Dosa"
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-024",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "canteen timings",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      "Sopanam"
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-025",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "whats for dinner on monday",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      "Lemon Rice"
+    ],
+    "must_not_contain": [
+      "Appam"
     ],
     "expected_document": null,
     "expected_page": null

@@ -48,6 +48,8 @@ class Evidence:
     year: int | None = None
     # The kind of document. Exact lookups leave it out.
     area: str | None = None
+    # Read from a website a moment ago, so there is no stored page to show.
+    live: bool = False
 
 
 def plain_query(query: str) -> str:

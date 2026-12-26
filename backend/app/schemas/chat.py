@@ -103,6 +103,8 @@ class Citation(BaseModel):
     excerpt: str
     source_url: str | None
     verified: bool = True
+    # Read from a website just now. It opens there, because no page of it is stored.
+    live: bool = False
 
 
 class Answer(BaseModel):

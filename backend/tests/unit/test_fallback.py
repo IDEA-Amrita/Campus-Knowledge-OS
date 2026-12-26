@@ -120,3 +120,35 @@ def test_a_local_model_writes_last_and_does_not_plan(monkeypatch):
         assert "gemma4:e4b" not in [provider.name for provider in llm.get_llm(fast=True).providers]
     finally:
         llm._providers.cache_clear()
+
+
+def test_cloudflare_follows_groq_when_both_values_are_set(monkeypatch):
+    from pydantic import SecretStr
+
+    from app.ai import llm
+
+    update = {"groq_api_key": SecretStr("x"), "cloudflare_api_token": SecretStr("x"), "cloudflare_account_id": "abc"}
+    settings = llm.get_settings().model_copy(update=update)
+    monkeypatch.setattr(llm, "get_settings", lambda: settings)
+    llm._providers.cache_clear()
+    try:
+        assert [provider.name for provider in llm.get_llm().providers][:2] == [
+            settings.groq_model,
+            settings.cloudflare_model,
+        ]
+    finally:
+        llm._providers.cache_clear()
+
+
+def test_an_answer_about_a_fee_says_when_no_amount_is_printed():
+    from uuid import uuid4
+
+    from app.services.chat_service import _lacks_the_amount
+    from app.services.search_service import Evidence
+
+    rules = [Evidence(uuid4(), "Hostel rules", 3, None, "Fees must be paid by the due date.", None)]
+    priced = [Evidence(uuid4(), "Fees", 1, None, "Revaluation: Rs. 500 for each course", None)]
+    assert _lacks_the_amount("hostel fees", "Pay by the due date [1].", rules)
+    assert not _lacks_the_amount("revaluation fees", "Pay at the office [1].", priced)
+    assert not _lacks_the_amount("how do i pay hostel fees", "Pay by the due date [1].", rules)
+    assert not _lacks_the_amount("hostel fees", "The amount isn't listed [1].", rules)

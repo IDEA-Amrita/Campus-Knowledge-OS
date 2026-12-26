@@ -914,7 +914,7 @@ The following capabilities are outside the current approved scope but represent 
 
 The backend and frontend can run locally. Scanned-PDF OCR, full query-understanding/RAG behavior, corpus evaluation, and production deployment remain incomplete; see [backend/README.md](backend/README.md) for detailed limits.
 
-For a shared development deployment using Railway, Supabase, and Upstash, follow the [deployment guide](deploy/railway-supabase-upstash.md). It describes the current hosted service configuration; it is not a production-readiness claim.
+For a shared development deployment using Railway, Supabase, and Upstash, follow the [deployment guide](railway-supabase-upstash.md). It describes the current hosted service configuration; it is not a production-readiness claim.
 
 ### Prerequisites
 

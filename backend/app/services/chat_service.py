@@ -29,6 +29,7 @@ from app.services import (
     calendar_service,
     currency,
     directory_service,
+    food_service,
     lookup_service,
     notice_service,
     pyq_service,
@@ -62,7 +63,7 @@ Event = tuple[str, dict[str, Any]]
 EVERYWHERE: list[Area] = ["campus", "curriculum", "notices"]
 OFF_TOPIC = (
     "I can only answer from Amrita's campus documents: courses and syllabus, timetables, exam dates, notices, "
-    "hostel, transport and other campus information. Ask me about any of those."
+    "hostel, food, transport and other campus information. Ask me about any of those."
 )
 _SMALL_TALK = re.compile(
     r"\b(?:hi+|hello|hey|hai|yo|good (?:morning|afternoon|evening|night)|namaste|vanakkam|thanks?|thank you|thx|ty"
@@ -205,14 +206,24 @@ async def _answer(
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
-    off = await calendar_service.asked_about(db, user, message, today) if only is None else None
+    off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA)) if only is None else None
+    if off is None and only is None:
+        off = await calendar_service.asked_about(db, user, message, today)
     if off is None and only is None:
         off = await directory_service.asked_about(db, user, message)
-    if off and (ready := _from_records(off.direct, off.evidence, "campus", [])):
+    noted_off = [off.noted] if off and off.noted else []
+    if off and (off.ask or off.missing):
+        reason = f"{off.missing}." if off.missing else None
+        plain_reply = Answer(answer=off.ask, abstained=off.ask is None, abstention_reason=reason, intent="campus")
+        yield "answer", (plain_reply.model_copy(update={"suggestions": off.choices}), [])
+        return
+    if off and (ready := _from_records(off.direct, off.evidence, "campus", noted_off)):
         yield "answer", (ready, off.evidence)
         return
     plain = calendar_service.with_weekday(message, today)
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
+    if previous and previous.get("tool") == "canteen":
+        previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
     if quick is None and only is None and (quick := quick_plan.read(plain, previous)):
@@ -382,12 +393,23 @@ async def _answer(
         words = _passages(NOT_WORDED, question, close, intent, remembered) if close else abstain(UNVERIFIED)
         yield "answer", (from_records or words, evidence)
         return
-    partial = grounded.PARTIAL in text
     done = _confirmed(checked, evidence, intent, remembered)
+    unpriced = _lacks_the_amount(message, done.answer or "", evidence)
+    if unpriced:
+        done = done.model_copy(update={"answer": f"{done.answer}\n\n{NO_AMOUNT}"})
+    partial = grounded.PARTIAL in text or unpriced
     done = done.model_copy(update={"partial": True, "confidence": "low"}) if partial else done
     if cached:
         await answer_cache.keep(cached, done)
     yield "answer", (done, evidence)
+
+
+def _lacks_the_amount(message: str, answer: str, evidence: list[Evidence]) -> bool:
+    """ "Hostel fees" asks for an amount. When no document gives one, the answer has to say so."""
+    asks = _ASKS_AMOUNT.search(message) and not _ASKS_OTHER.search(message)
+    if not asks or re.search(r"\bamounts?\b", answer, re.IGNORECASE):
+        return False
+    return not any(_AMOUNT.search(text) for text in (answer, *(item.content for item in evidence)))
 
 
 def _undecided(text: str) -> bool:
@@ -404,6 +426,15 @@ def _without_marker(text: str) -> str:
 
 def _unmarked(text: str) -> str:
     return re.sub(rf"{grounded.PARTIAL}\s*", "", text).lstrip()
+
+
+NO_AMOUNT = "The documents I have don't state the amount."
+_ASKS_AMOUNT = re.compile(r"\b(?:fees?|costs?|prices?|charges?)\b", re.IGNORECASE)
+_ASKS_OTHER = re.compile(
+    r"\b(?:how (?:do|to|can)|when|where|who|which|deadline|due|last date|pay|paying|refund|receipt|late)\b",
+    re.IGNORECASE,
+)
+_AMOUNT = re.compile(r"(?:₹|\brs\b\.?|\binr\b|\brupees?\b)\s*\d|\d\s*(?:/-|rupees?\b|lakhs?\b)", re.IGNORECASE)
 
 
 async def _written_again(question: str, evidence: list[Evidence], context: str, problem: str) -> str:

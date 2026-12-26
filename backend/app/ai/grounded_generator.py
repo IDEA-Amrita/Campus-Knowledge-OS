@@ -161,6 +161,7 @@ def check(answer: str, question: str, evidence: list[Evidence]) -> Checked:
             section=evidence[number - 1].section,
             excerpt=excerpt(evidence[number - 1], answer),
             source_url=evidence[number - 1].source_url,
+            live=evidence[number - 1].live,
         )
         for position, number in enumerate(order, 1)
     ]

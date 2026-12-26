@@ -20,7 +20,7 @@ from app.schemas.chat import Answer
 from app.services.rbac import reader_scope
 
 KEEP_SECONDS = 8 * 3600
-VERSION = 2  # Raise it when answers are made differently, so older ones are not shown again.
+VERSION = 3  # Raise it when answers are made differently, so older ones are not shown again.
 
 
 async def key_for(db: AsyncSession, user: CurrentUser, message: str, today: date) -> str:

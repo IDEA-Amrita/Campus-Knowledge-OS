@@ -17,6 +17,7 @@ log = structlog.get_logger()
 T = TypeVar("T", bound=BaseModel)
 TIMEOUT_SECONDS = 45  # For a whole answer.
 GROQ_URL = "https://api.groq.com/openai/v1"
+CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
 MISTRAL_URL = "https://api.mistral.ai/v1"
 LOCAL_REPLY_SECONDS = 100  # A model on a laptop reads the sources for about 40 seconds before it writes.
 FIRST_REPLY_SECONDS = 7  # A model that is slower than this is busy; the next one is asked.
@@ -26,10 +27,10 @@ LONGEST_REST_SECONDS = 1800
 SLOW_COOLDOWN_SECONDS = 300  # A model that hangs costs the reader time, so it rests longer.
 
 
-FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "mistral"]
+FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "cloudflare", "backup", "main", "mistral"]
 # Gemini writes better Tamil, and nobody is watching a cursor while it does.
-WRITER_ORDER = ["main", "fast", "backup", "groq", "groq_backup", "mistral", "custom"]
-MAIN_ORDER = ["groq", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
+WRITER_ORDER = ["main", "fast", "backup", "groq", "cloudflare", "groq_backup", "mistral", "custom"]
+MAIN_ORDER = ["groq", "cloudflare", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
 
 
 class LLMUnavailable(Exception):
@@ -219,6 +220,9 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
         providers["groq"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, reasoning_effort="low")
         providers["groq_fast"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_fast_model, reasoning_effort="low")
         providers["groq_backup"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_backup_model)
+    if (key := settings.cloudflare_api_token.get_secret_value()) and settings.cloudflare_account_id:
+        address = CLOUDFLARE_URL.format(account=settings.cloudflare_account_id)
+        providers["cloudflare"] = OpenAICompatProvider(address, key, settings.cloudflare_model, reasoning_effort="low")
     if key := settings.mistral_api_key.get_secret_value():
         providers["mistral"] = OpenAICompatProvider(MISTRAL_URL, key, settings.mistral_model)
     if settings.llm_base_url:

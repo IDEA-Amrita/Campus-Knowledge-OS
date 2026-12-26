@@ -16,7 +16,7 @@ You need:
    | `SITE_ADDRESS` | The name of the website, without `https://` |
    | `POSTGRES_PASSWORD` | A new password of letters and digits. The development one is refused |
    | `JWT_SECRET_KEY` | A new secret. The file shows how to create one |
-   | `GEMINI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY` | At least one |
+   | `GEMINI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, or `CLOUDFLARE_ACCOUNT_ID` with `CLOUDFLARE_API_TOKEN` | At least one |
 
    Then make the file private: `chmod 600 .env`.
 
@@ -96,6 +96,6 @@ Database changes are applied before the new version starts.
 
 ## Limits to know about
 
-- The free Groq plan allowed 100 requests a day for each model, and the free Gemini plan 20, when checked in December 2026. Timetable, exam, course and holiday answers don't use them. For a whole campus, plan for a paid key or a local model.
+- The free Groq plan allowed 100 requests a day for each model, and the free Gemini plan 20, when checked in December 2026. Cloudflare's free allowance covers roughly 75 answers a day. Timetable, exam, course, holiday and food answers don't use them. For a whole campus, plan for a paid key or a local model.
 - Everything runs on one server. There is no automatic failover.
 - There is no sign-in with the university account and no email for forgotten passwords. An administrator resets them.

@@ -13,7 +13,12 @@ interface Props {
   onAsk?: (question: string) => void;
 }
 
-export function Answer({ text, evidence, onOpen, onAsk }: Props) {
+export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
+  // A menu that was read from a website a moment ago has no stored page, so the website opens.
+  const onOpen = (citation: Citation) =>
+    citation.live && citation.source_url
+      ? window.open(citation.source_url, "_blank", "noopener,noreferrer")
+      : showPage(citation);
   const citations = evidence?.citations ?? [];
   if (evidence?.abstained) {
     return (
@@ -104,7 +109,7 @@ function Sources({ citations, onOpen }: Pick<Props, "onOpen"> & { citations: Cit
     >
       <FileText size={14} className="shrink-0 text-accent" aria-hidden />
       <span className="truncate">{citation.document_name}</span>
-      <span className="shrink-0 text-soft">p. {citation.page}</span>
+      <span className="shrink-0 text-soft">{citation.live ? "website" : `p. ${citation.page}`}</span>
     </button>
   ));
 }

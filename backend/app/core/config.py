@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     mistral_api_key: SecretStr = SecretStr("")
     mistral_model: str = "mistral-medium-latest"
     # A model on the same computer or a campus server. It writes answers when all others are out.
+    # Cloudflare runs the same model as Groq, with its own daily allowance.
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: SecretStr = SecretStr("")
+    cloudflare_model: str = "@cf/openai/gpt-oss-120b"
     llm_base_url: str = ""
     llm_local_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
@@ -58,6 +62,8 @@ class Settings(BaseSettings):
     extraction_processes: int = Field(default=2, ge=1, le=8)
     ocr_max_pages: int = 60
 
+    # The public ordering site of the canteens. Leave it empty to turn their menus off.
+    canteen_site: str = "https://canteen.amrita.ac.in"
     allowed_origins: str = "http://localhost:3000"
 
     @field_validator("jwt_secret_key")
@@ -87,6 +93,7 @@ class Settings(BaseSettings):
             self.gemini_api_key.get_secret_value(),
             self.groq_api_key.get_secret_value(),
             self.mistral_api_key.get_secret_value(),
+            self.cloudflare_account_id and self.cloudflare_api_token.get_secret_value(),
             self.llm_base_url,
         )
         return any(keys)

@@ -19,7 +19,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 
 You need Docker.
 
-1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. Add a free [Google AI Studio](https://aistudio.google.com) key as `GEMINI_API_KEY` and a free [Groq](https://console.groq.com) key as `GROQ_API_KEY`. A local [Ollama](https://ollama.com) model can stand in when both are out: set `LLM_BASE_URL` and `LLM_LOCAL_MODEL`. Without a graphics card, expect 30 to 60 seconds for an answer. One is enough, but free services are often busy and each covers for the other.
+1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. Add a free [Google AI Studio](https://aistudio.google.com) key as `GEMINI_API_KEY` and a free [Groq](https://console.groq.com) key as `GROQ_API_KEY`. [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) also has a free daily allowance: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. A local [Ollama](https://ollama.com) model can stand in when both are out: set `LLM_BASE_URL` and `LLM_LOCAL_MODEL`. Without a graphics card, expect 30 to 60 seconds for an answer. One is enough, but free services are often busy and each covers for the other.
 2. Start everything:
    ```
    docker compose up -d --build --wait
@@ -70,6 +70,10 @@ Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl
 
 These answers come from stored records and need no language model. A teacher's week is put together from the class timetables, so it shows classes only, not meetings. A document with the category `academic_calendar` is read day by day: holidays, working Saturdays that follow another weekday, and the start of semesters and exams.
 
+## Food
+
+A campus document with the category `mess_menu` is read day by day, for questions such as "what's for dinner today". Questions about the canteens are answered from the university's public ordering site: where a dish is sold, its price, and whether it is available now. The site is read only when somebody asks, at most once every five minutes, and is told nothing about the reader. Set `CANTEEN_SITE=` to turn this off.
+
 ## Work on it
 
 You also need [uv](https://docs.astral.sh/uv/) and Node.js 24. The commands are the same on Windows, macOS and Linux.
@@ -118,7 +122,7 @@ The tests create their own database, `campusos_test`, and never touch your devel
 | Background work | Redis and ARQ |
 | Search vectors | `BAAI/bge-base-en-v1.5` in 8-bit form, run locally, so there is no usage limit |
 | Exact facts | Timetable, exam and course questions are answered from stored records, without waiting for a language model to write |
-| Other answers | Gemini and Groq free tiers, which stand in for each other, or a local Ollama model |
+| Other answers | Groq, Cloudflare and Gemini free tiers, which stand in for each other, or a local Ollama model |
 
 Three rules hold everywhere:
 

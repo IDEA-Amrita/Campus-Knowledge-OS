@@ -40,6 +40,8 @@ class Found:
     final: bool = False
     # The direct answer settles the question, so a language model has nothing to add.
     settled: bool = False
+    # What a follow-up question may refer to.
+    noted: dict[str, Any] | None = None
     # Something named in the question, such as a course, was not recognised.
     unsure: bool = False
 
