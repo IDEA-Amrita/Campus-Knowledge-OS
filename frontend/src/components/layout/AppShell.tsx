@@ -22,13 +22,14 @@ import { Conversations } from "@/components/chat/Conversations";
 import { Brand } from "@/components/layout/Brand";
 import { ThemeSwitch } from "@/components/layout/ThemeSwitch";
 import { useAuth } from "@/lib/auth";
+import { roleNames } from "@/lib/roles";
 import { useCounts } from "@/lib/useCounts";
 import type { Role, User } from "@/types/api";
 
 interface Item {
   label: string;
   icon: LucideIcon;
-  href?: string;
+  href: string;
   roles?: Role[];
   /** Which number to show beside it. */
   count?: "due" | "pending";
@@ -45,29 +46,15 @@ const manage: Item[] = [
   { label: "Check notices", icon: BadgeCheck, href: "/admin/verify", count: "pending", roles: ["department_admin", "platform_admin"] },
   { label: "Audit log", icon: ScrollText, href: "/admin/audit", roles: ["platform_admin"] },
 ];
-const roleNames: Record<Role, string> = {
-  student: "Student",
-  faculty: "Faculty",
-  department_admin: "Department administrator",
-  platform_admin: "Platform administrator",
-};
 
-function isActive(path: string, href?: string) {
-  if (!href || href === "/assistant") return false;
+function isActive(path: string, href: string) {
+  if (href === "/assistant") return false;
   return path === href || (href === "/notices" && path.startsWith("/notices/"));
 }
 
 function NavItem({ item, active, count, onNavigate }: { item: Item; active: boolean; count: number; onNavigate: () => void }) {
   const Icon = item.icon;
   const style = "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm";
-  if (!item.href) {
-    return (
-      <span className={`${style} text-soft`}>
-        <Icon size={17} /> {item.label}
-        <span className="ml-auto text-xs">Soon</span>
-      </span>
-    );
-  }
   return (
     <Link
       href={item.href}
@@ -91,10 +78,10 @@ function Account({ user }: { user: User }) {
   const detail = [roleNames[user.role], user.department_code].filter(Boolean).join(", ");
   return (
     <div className="flex items-center gap-2 border-t border-line px-3 py-3">
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{user.full_name}</p>
-        <p className="truncate text-xs text-soft">{detail}</p>
-      </div>
+      <Link href="/account" title="Your account" className="press -mx-1 min-w-0 flex-1 rounded-lg px-1 py-0.5 hover:bg-hover">
+        <span className="block truncate text-sm font-medium">{user.full_name}</span>
+        <span className="block truncate text-xs text-soft">{detail}</span>
+      </Link>
       <ThemeSwitch />
       <button
         onClick={() => void signOut()}

@@ -31,6 +31,11 @@ class RefreshRequest(BaseModel):
     refresh_token: str = Field(max_length=4096)
 
 
+class PasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=10, max_length=200)
+
+
 class LogoutRequest(BaseModel):
     refresh_token: str | None = Field(default=None, max_length=4096)
 

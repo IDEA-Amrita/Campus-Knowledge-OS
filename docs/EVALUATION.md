@@ -1,0 +1,50 @@
+# Evaluation
+
+Measured on 26 December 2026 on a laptop, with 499 documents loaded: 332 campus pages, 152 curricula and 15 notices that wait for approval.
+
+## Questions with known answers
+
+The expected facts were read from the official documents by eye. `evaluation/runner.py` asks the questions and `evaluation/report.py` prints these tables.
+
+| Question set | Passed | Half answered within | 95% within |
+|---|---|---|---|
+| `campus_benchmark` (teachers, holidays, electives, buses) | 14 of 14 | 0.4 s | 5.1 s |
+| `curriculum_benchmark` (credits, syllabus, textbooks, prerequisites) | 60 of 60 | under 0.1 s | 3.3 s |
+| `m1_benchmark` (timetables, exams, course lists, off-topic) | 43 of 43 | 0.1 s | 3.4 s |
+
+## Targets
+
+| Measure | Target | Result | Met |
+|---|---|---|---|
+| Answers that cite the right document and page | at least 90% | 100 of 100 | Yes |
+| Answers with a wrong or missing fact | 0% | 0 of 100 | Yes |
+| Unanswerable questions not answered | at least 85% | 17 of 17 | Yes |
+| "I don't know" replies that were right | at least 90% | 13 of 13 | Yes |
+| Curriculum questions, share that is unanswerable | at least 50, 15% | 60, 17% | Yes |
+| Courses read correctly from the CSE 2023 handbook | 100% | See below | All but one misprint |
+| Documents shown to someone who may not see them | 0 | 0 in the access tests | Yes |
+| Notice ready to be checked after it is added | under 60 s | Median 18 s, longest 56 s, over 15 notices | Yes |
+| Changed notices recognised | 100% | 20 of 20 cases | Yes |
+| Question papers, DBMS and DSA | 3 years, 2 branches | No real papers loaded yet | **No** |
+
+**Courses.** The scheme tables of the handbook were read a second time by another method and compared with the stored records:
+
+- All 206 course codes were found.
+- All 195 rows that print hours and credits match.
+- All 46 courses with a fixed semester are in the right one.
+- One name can't be settled. The handbook prints the code `22AVP218` for both "Yoga Therapy and Lessons" and "Insights into Indian Classical Music". Only the second is stored.
+
+The course type (core, professional elective, open elective) wasn't part of this comparison.
+
+**Access.** The tests sign in with every role and try to reach documents of other departments through search, chat, page pictures, notices, question papers and other people's conversations.
+
+## Automated tests
+
+348 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+
+## What these numbers don't show
+
+- 117 questions are a small sample, and the system was improved while using them. New kinds of questions will do worse.
+- The free AI services allow a limited number of answers a day. When that was used up on 25 December, 7 of the 43 general questions failed: most with a "busy" message, the rest with a labelled quotation in place of a written answer.
+- Question papers were tested with made-up papers only. The real ones can be reached only from the campus network.
+- The notice times are for one notice after another, on one laptop. No load test was done.

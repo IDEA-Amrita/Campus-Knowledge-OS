@@ -12,8 +12,8 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | M1 | Document upload, curriculum and campus answers, chat with memory | Done |
 | M2 | Curriculum accuracy and a 60-question evaluation | Done |
 | M3 | Notices with administrator review | Done |
-| M4 | Question papers, timetable pages, teacher hours and the academic calendar | In review. Real papers are still to be loaded |
-| M5 | Full testing and release | |
+| M4 | Question papers, timetable pages, teacher hours and the academic calendar | Done. Real papers are still to be loaded |
+| M5 | End-to-end tests, evaluation report, production setup and account management | In review |
 
 ## Run it
 
@@ -31,6 +31,8 @@ You need Docker.
 4. Open http://localhost:3000. The sign-in page lists the accounts.
 
 The API is at http://localhost:8000, with its reference at http://localhost:8000/docs.
+
+[docs/DEMO.md](docs/DEMO.md) is a short tour. To run it on a server with HTTPS, backups and real accounts, follow [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Add documents
 
@@ -102,7 +104,7 @@ npm run lint
 npm run typecheck
 ```
 
-With documents loaded, `uv run python ../evaluation/runner.py` asks the running system questions with known answers.
+With documents loaded, `uv run python ../evaluation/runner.py` asks the running system questions with known answers, and `../evaluation/report.py` scores the latest runs against the project's targets. The results are in [docs/EVALUATION.md](docs/EVALUATION.md).
 
 The tests create their own database, `campusos_test`, and never touch your development data.
 

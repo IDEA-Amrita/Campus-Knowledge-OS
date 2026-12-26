@@ -1,8 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -62,6 +62,15 @@ class Settings(BaseSettings):
         if len(secret) < 32 or secret.startswith("change-me"):
             raise ValueError("JWT_SECRET_KEY must be a random value of at least 32 characters")
         return value
+
+    @model_validator(mode="after")
+    def production_is_safe(self) -> Self:
+        if self.app_env == "production":
+            if "campusos_dev_password" in self.postgres_url.get_secret_value():
+                raise ValueError("Set your own POSTGRES_PASSWORD in production")
+            if any(not origin.startswith("https://") for origin in self.cors_origins):
+                raise ValueError("ALLOWED_ORIGINS must be https addresses in production")
+        return self
 
     @property
     def cors_origins(self) -> list[str]:

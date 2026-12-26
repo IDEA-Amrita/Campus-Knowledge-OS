@@ -28,6 +28,7 @@ def verify_password(password: str, hashed: str | None) -> bool:
 class Token:
     user_id: UUID
     jti: str
+    issued_at: datetime
     expires_at: datetime
 
     @property
@@ -42,7 +43,7 @@ def create_token(user_id: UUID, kind: TokenType) -> str:
         if kind == "access"
         else timedelta(days=settings.jwt_refresh_token_expire_days)
     )
-    claims = {"sub": str(user_id), "type": kind, "jti": uuid4().hex, "iat": now, "exp": now + lifetime}
+    claims = {"sub": str(user_id), "type": kind, "jti": uuid4().hex, "iat": now.timestamp(), "exp": now + lifetime}
     return jwt.encode(claims, settings.jwt_secret_key.get_secret_value(), algorithm=settings.jwt_algorithm)
 
 
@@ -57,7 +58,8 @@ def read_token(encoded: str, kind: TokenType) -> Token:
         )
         if claims["type"] != kind:
             raise ValueError("wrong token type")
-        return Token(UUID(claims["sub"]), str(claims["jti"]), datetime.fromtimestamp(claims["exp"], UTC))
+        issued, expires = (datetime.fromtimestamp(claims[name], UTC) for name in ("iat", "exp"))
+        return Token(UUID(claims["sub"]), str(claims["jti"]), issued, expires)
     except (jwt.PyJWTError, ValueError) as exc:
         raise unauthorized("Your session has expired. Sign in again.") from exc
 
@@ -67,5 +69,12 @@ async def revoke(token: Token) -> bool:
     return bool(await get_redis().set(f"revoked:{token.jti}", "1", ex=token.seconds_left, nx=True))
 
 
+async def end_sessions(user_id: UUID) -> None:
+    """Refuse every token this account has been given so far."""
+    lifetime = timedelta(days=get_settings().jwt_refresh_token_expire_days)
+    await get_redis().set(f"sessions_ended:{user_id}", str(datetime.now(UTC).timestamp()), ex=lifetime)
+
+
 async def is_revoked(token: Token) -> bool:
-    return bool(await get_redis().exists(f"revoked:{token.jti}"))
+    revoked, ended = await get_redis().mget(f"revoked:{token.jti}", f"sessions_ended:{token.user_id}")
+    return revoked is not None or (ended is not None and token.issued_at.timestamp() <= float(ended))

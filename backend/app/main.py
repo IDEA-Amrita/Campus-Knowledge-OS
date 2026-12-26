@@ -26,7 +26,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     configure_logging()
-    app = FastAPI(title="Campus Knowledge OS", version="0.2.0", lifespan=lifespan)
+    # The API reference is for development. Without its schema both reference pages are off as well.
+    schema = None if get_settings().app_env == "production" else "/openapi.json"
+    app = FastAPI(title="Campus Knowledge OS", version="1.0.0", lifespan=lifespan, openapi_url=schema)
     install_error_handlers(app)
     app.include_router(router)
     app.add_middleware(RequestContextMiddleware)

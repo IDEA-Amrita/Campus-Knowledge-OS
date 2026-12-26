@@ -37,6 +37,7 @@ export interface AuditItem {
   user_email: string | null;
   action: string;
   entity_type: string | null;
+  entity_name: string | null;
   ip_address: string | null;
   created_at: string;
 }

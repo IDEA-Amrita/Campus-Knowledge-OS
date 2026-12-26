@@ -110,6 +110,10 @@ async def test_audit_log_can_be_filtered(client, sign_in):
     query = {"action": "auth.login", "user_id": session["user"]["id"], "from": "2020-01-01T00:00:00Z"}
     found = (await client.get("/admin/audit-log", params=query, headers=session["headers"])).json()
     assert found["total"] >= 1 and {item["user_email"] for item in found["items"]} == {ROLES["platform_admin"]}
+    assert {item["entity_name"] for item in found["items"]} == {ROLES["platform_admin"]}
+    for account, some in (("ADMIN@", True), ("nobody", False), ("%", False)):
+        listed = await client.get("/admin/audit-log", params={"account": account}, headers=session["headers"])
+        assert bool(listed.json()["total"]) == some, account
     old = {**query, "to": "2021-01-01T00:00:00Z"}
     assert (await client.get("/admin/audit-log", params=old, headers=session["headers"])).json()["total"] == 0
 

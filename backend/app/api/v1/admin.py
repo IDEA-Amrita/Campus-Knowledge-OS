@@ -205,6 +205,20 @@ async def verify_notice(request: Request, db: DB, user: Admin, notice_id: UUID, 
     return await notice_service.review(db, user, notice_id, request.state.request_id)
 
 
+async def _entity_names(db: AsyncSession, rows: list[AuditLog]) -> dict[UUID, str]:
+    """What each row is about, for the documents, notices and accounts that still exist."""
+    sources = {
+        "document": (Document.id, func.coalesce(Document.title, Document.filename)),
+        "notice": (Notice.id, Notice.title),
+        "user": (User.id, User.email),
+    }
+    names: dict[UUID, str] = {}
+    for kind, (key, name) in sources.items():
+        if ids := {row.entity_id for row in rows if row.entity_type == kind and row.entity_id}:
+            names |= {found: label for found, label in await db.execute(select(key, name).where(key.in_(ids)))}
+    return names
+
+
 @router.get("/audit-log")
 async def audit_log(
     request: Request,
@@ -213,6 +227,7 @@ async def audit_log(
     user_id: UUID | None = None,
     action: str | None = None,
     entity_type: str | None = None,
+    account: Annotated[str | None, Query(max_length=255, description="Part of the email address")] = None,
     since: Annotated[datetime | None, Query(alias="from")] = None,
     until: Annotated[datetime | None, Query(alias="to")] = None,
     limit: Limit = 50,
@@ -224,8 +239,11 @@ async def audit_log(
         conditions.append(AuditLog.created_at >= since)
     if until:
         conditions.append(AuditLog.created_at <= until)
+    if account:
+        people = select(User.id).where(User.email.icontains(account.strip(), autoescape=True))
+        conditions.append(AuditLog.user_id.in_(people))
     total = await db.scalar(select(func.count()).select_from(AuditLog).where(*conditions)) or 0
-    rows = await db.execute(
+    found = await db.execute(
         select(AuditLog, User.email)
         .outerjoin(User, User.id == AuditLog.user_id)
         .where(*conditions)
@@ -233,6 +251,8 @@ async def audit_log(
         .limit(limit)
         .offset(offset)
     )
+    rows = [(row, email) for row, email in found]
+    names = await _entity_names(db, [row for row, _ in rows])
     items = [
         AuditItem(
             id=row.id,
@@ -240,6 +260,7 @@ async def audit_log(
             action=row.action,
             entity_type=row.entity_type,
             entity_id=row.entity_id,
+            entity_name=names.get(row.entity_id) if row.entity_id else None,
             context=row.context,
             ip_address=str(row.ip_address) if row.ip_address else None,
             request_id=row.request_id,

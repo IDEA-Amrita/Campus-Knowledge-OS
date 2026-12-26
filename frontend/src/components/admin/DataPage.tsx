@@ -16,6 +16,8 @@ interface Props<T> {
   title: string;
   description: string;
   path: string;
+  /** Only rows that match, such as "action=auth.login". */
+  filter?: string;
   columns: Column<T>[];
   empty: string;
   /** Shown above the table. */
@@ -31,6 +33,7 @@ export function DataPage<T extends { id: string }>({
   title,
   description,
   path,
+  filter = "",
   columns,
   empty,
   children,
@@ -38,13 +41,18 @@ export function DataPage<T extends { id: string }>({
   unfinished,
 }: Props<T>) {
   const [offset, setOffset] = useState(0);
+  const [shown, setShown] = useState(filter);
+  if (shown !== filter) {
+    setShown(filter);
+    setOffset(0);
+  }
   const [attempt, setAttempt] = useState(0);
   const [data, setData] = useState<Page<T> | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     const request = new AbortController();
-    api<Page<T>>(`${path}?limit=${SIZE}&offset=${offset}`, { signal: request.signal })
+    api<Page<T>>(`${path}?limit=${SIZE}&offset=${offset}${filter && `&${filter}`}`, { signal: request.signal })
       .then((page) => {
         setData(page);
         setError("");
@@ -53,7 +61,7 @@ export function DataPage<T extends { id: string }>({
         if (!request.signal.aborted) setError(problem.message);
       });
     return () => request.abort();
-  }, [path, offset, attempt, version]);
+  }, [path, filter, offset, attempt, version]);
 
   const waiting = Boolean(unfinished && data?.items.some(unfinished));
   useEffect(() => {

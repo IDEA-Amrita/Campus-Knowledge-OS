@@ -45,6 +45,7 @@ class AuditItem(BaseModel):
     action: str
     entity_type: str | None
     entity_id: UUID | None
+    entity_name: str | None
     context: dict[str, Any]
     ip_address: str | None
     request_id: UUID | None

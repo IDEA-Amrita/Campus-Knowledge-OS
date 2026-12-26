@@ -51,3 +51,22 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  production:
+    runs-on: ubuntu-latest
+    env:
+      SITE_ADDRESS: localhost
+      COMPOSE_FILE: docker-compose.yml:docker-compose.prod.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare settings
+        run: |
+          sed -e "s/^JWT_SECRET_KEY=.*/JWT_SECRET_KEY=$(openssl rand -hex 32)/" \
+              -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 12)/" .env.example > .env
+          mkdir -p data/storage data/inbox data/backups
+          sudo chown -R 10001 data/storage data/inbox
+      - run: docker compose up -d --build --wait
+      - run: curl --fail --insecure --retry 10 --retry-all-errors --retry-delay 3 https://localhost/api/v1/health
+      - run: curl --fail --insecure --silent --output /dev/null https://localhost/login
+      - if: failure()
+        run: docker compose logs

@@ -1,13 +1,16 @@
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
 import pytest
-from sqlalchemy import select, update
+from pydantic import ValidationError
+from sqlalchemy import delete, select, update
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models import AuditLog, User
+from scripts import accounts
 from scripts.seed import ACCOUNTS, PASSWORD
 
 
@@ -96,3 +99,88 @@ async def test_audit_rows_hold_no_secrets(client, sign_in, db):
     session = await sign_in("faculty.cse@amrita.edu")
     row = await db.scalar(select(AuditLog).where(AuditLog.request_id == session["request_id"]))
     assert row.action == "auth.login" and row.context == {}
+
+
+async def test_changing_a_password_signs_out_other_devices(client, sign_in, db):
+    email = "faculty.cse@amrita.edu"
+    before = await db.scalar(select(User.hashed_password).where(User.email == email))
+    here, elsewhere = await sign_in(email), await sign_in(email)
+
+    async def change(current, new):
+        body = {"current_password": current, "new_password": new}
+        return await client.post("/auth/password", json=body, headers=here["headers"])
+
+    try:
+        assert (await change("wrong", "a new long password")).status_code == 422
+        assert (await change(PASSWORD, "short")).status_code == 422
+        assert (await change(PASSWORD, PASSWORD)).status_code == 422
+        changed = await change(PASSWORD, "a new long password")
+        assert changed.status_code == 200
+        fresh = {"Authorization": f"Bearer {changed.json()['access_token']}"}
+        assert (await client.get("/auth/me", headers=fresh)).status_code == 200
+        for old in (here, elsewhere):
+            assert (await client.get("/auth/me", headers=old["headers"])).status_code == 401
+            body = {"refresh_token": old["refresh_token"]}
+            assert (await client.post("/auth/refresh", json=body)).status_code == 401
+        old_password = await client.post("/auth/login", json={"email": email, "password": PASSWORD})
+        assert old_password.status_code == 401
+    finally:
+        await db.execute(update(User).where(User.email == email).values(hashed_password=before))
+        await db.commit()
+
+
+async def test_the_current_password_cannot_be_guessed(client, sign_in):
+    session = await sign_in("student.ece@amrita.edu")
+    body = {"current_password": "wrong", "new_password": "a new long password"}
+    codes = [(await client.post("/auth/password", json=body, headers=session["headers"])).status_code for _ in range(6)]
+    assert codes == [422] * 5 + [429]
+
+
+async def test_accounts_are_managed_from_the_command_line(client, db, tmp_path):
+    people = tmp_path / "people.csv"
+    people.write_text(
+        "email,full_name,role,department_code,regulation_year,batch_year\n"
+        "New.Student@amrita.edu,New Student,student,cse,2023,2024\nstudent.cse@amrita.edu,X,platform_admin,,,\n",
+        encoding="utf-8",
+    )
+    made = await accounts.add(db, accounts.read_people(people))
+    assert list(made) == ["new.student@amrita.edu"]  # An existing account keeps its role.
+    email, password = next(iter(made.items()))
+
+    async def login(password):
+        return await client.post("/auth/login", json={"email": email, "password": password})
+
+    session = (await login(password)).json()
+    assert (session["user"]["role"], session["user"]["department_code"]) == ("student", "CSE")
+    headers = {"Authorization": f"Bearer {session['access_token']}"}
+    await accounts.change(db, email, "disable")
+    assert (await login(password)).status_code == 401
+    await accounts.change(db, email, "enable")
+    assert (await client.get("/auth/me", headers=headers)).status_code == 401
+    replaced = await accounts.change(db, email, "reset")
+    assert (await login(password)).status_code == 401 and (await login(replaced)).status_code == 200
+    people.write_text("email,full_name,role\nnot-an-email,Y,king\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="Line 2: check email, role"):
+        accounts.read_people(people)
+    await db.execute(delete(User).where(User.email == email))
+    await db.commit()
+
+
+@pytest.mark.parametrize(
+    ("changes", "fine"),
+    [
+        ({}, True),
+        ({"postgres_url": "postgresql+asyncpg://u:campusos_dev_password@db/x"}, False),
+        ({"allowed_origins": "http://localhost:3000"}, False),
+        ({"jwt_secret_key": "change-me"}, False),
+    ],
+)
+def test_production_refuses_development_settings(changes, fine):
+    values = {
+        "app_env": "production",
+        "postgres_url": "postgresql+asyncpg://u:own@db/x",
+        "allowed_origins": "https://campus.example",
+        "jwt_secret_key": "k" * 40,
+    } | changes
+    with nullcontext() if fine else pytest.raises(ValidationError):
+        Settings(_env_file=None, **values)

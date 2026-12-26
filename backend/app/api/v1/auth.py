@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Request, Response
 
 from app.api.deps import DB, AccessToken, User
-from app.schemas.auth import LoginRequest, LogoutRequest, ProfileResponse, RefreshRequest, TokenResponse
+from app.schemas.auth import (
+    LoginRequest,
+    LogoutRequest,
+    PasswordRequest,
+    ProfileResponse,
+    RefreshRequest,
+    TokenResponse,
+)
 from app.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -21,6 +28,11 @@ async def refresh(body: RefreshRequest, request: Request, db: DB) -> TokenRespon
 async def logout(body: LogoutRequest, request: Request, db: DB, user: User, token: AccessToken) -> Response:
     await auth_service.logout(db, request, user, token, body.refresh_token)
     return Response(status_code=204)
+
+
+@router.post("/password")
+async def password(body: PasswordRequest, request: Request, db: DB, user: User) -> TokenResponse:
+    return await auth_service.change_password(db, request, user, body.current_password, body.new_password)
 
 
 @router.get("/me")
