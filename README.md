@@ -62,13 +62,15 @@ Teachers and class representatives write one line under **Class updates**, such 
 - A teacher can post to any class, with their name shown. A department administrator posts to their department, and a class representative only to their own class.
 - Teachers and administrators choose the class representatives of their department on the same page.
 - Students choose their section once. They see their own class only.
-- Students can ask "which evaluations are there this week?" and then "make a study plan for it". The plan spreads the posted topics over the days that are left and adds past questions on them, when papers of that course are stored.
+- Students can ask "which evaluations are there this week?" and then "make a study plan for it". The plan spreads the posted topics over the days that are left, names the unit of the syllabus for each and adds a past question on it, when papers of that course are stored. The day before is for revision and a whole paper.
+- Students say "I finished k-map but not counters" or tick topics on the page, and the plan is made again from what is left. Asked on a later day, it moves what was missed to the days that remain. Only the student sees their own ticks.
+- After a list of past questions, "answer the first one" writes a worked solution. Papers hold no answers, so a model writes it from what it knows: this is the only answer that does not come from a document, and it says so. The app calculates the sums in it again and a different model reviews the reasoning. Mistakes are sent back for correction, and whatever is still doubtful is named below the solution. Numbers inside tables are not checked. When the stronger models are used up, it says so instead of giving a weak solution.
 
 Teachers can also add notices and question papers for their department on the Documents page. An administrator still approves those notices.
 
 ## Question papers
 
-Add a paper on the Documents page or drop it into `data/inbox/pyq/`. Each question is stored with its marks, unit and the place on the page where it is printed, so students see the original question with its figures. Scans are read as well and marked as such. A unit is shown only when the syllabus makes it clear.
+Add a paper on the Documents page or drop it into `data/inbox/pyq/`. Each question is stored with its marks, unit and the place on the page where it is printed, so students see the original question with its figures. Scans are read as well and marked as such. Word files (.docx) work for papers too. A file that holds several papers is refused: add each of them as its own file. Check papers for handwritten names or roll numbers before adding them. A unit is shown only when the syllabus makes it clear.
 
 `backend/scripts/fetch_papers.py` downloads papers from the university repository, one request a second. The repository can only be reached from the campus network:
 

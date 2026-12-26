@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import EMBEDDING_DIMENSIONS, Base, Identified
 from app.models.curriculum import vector_index
 
-EXAM_TYPES = ("mid_semester", "end_semester", "supplementary", "model", "other")
+EXAM_TYPES = ("mid_semester", "end_semester", "lab_evaluation", "supplementary", "model", "other")
 
 
 class PyqPaper(Identified, Base):

@@ -20,22 +20,24 @@ from app.schemas.class_update import (
     PostingChoices,
     PostRequest,
     RepRequest,
+    TopicItem,
+    TopicTick,
     UpdateItem,
     UpdateKind,
     UpdateList,
 )
-from app.services import audit, calendar_service, pyq_service, quick_plan
+from app.services import audit, calendar_service, quick_plan, study_service
 from app.services.lookup_service import Found, current_semester, evidence_from
 from app.services.programmes import course_named_in, course_score, initials
 from app.services.rbac import reader_scope
 from app.services.search_service import Evidence
 
+Exam = tuple[ExamEntry, Document]
 INDIA = timezone(timedelta(hours=5, minutes=30))
 PAGE = "/class"  # Where a source of an answer opens.
 MISSING = AppError(404, "NOT_FOUND", "That update doesn't exist or isn't yours to change")
 NO_SECTION = "I only see updates for your whole batch, because your section isn't set. Choose it under Class updates."
 MOST_IN_CHAT = 15
-MOST_PLANNED_DAYS = 14
 SURE_COURSE = 0.9
 
 
@@ -93,14 +95,41 @@ def _item(update: ClassUpdate, user: CurrentUser) -> UpdateItem:
 async def updates(db: AsyncSession, user: CurrentUser, today: date, past: bool, request_id: str) -> UpdateList:
     when = ClassUpdate.due_date < today if past else ClassUpdate.due_date >= today
     order = ClassUpdate.due_date.desc() if past else ClassUpdate.due_date
-    rows = await db.scalars(
+    found = await db.scalars(
         select(ClassUpdate)
         .where(visible_to(user), when)
         .order_by(order, ClassUpdate.due_time.nulls_last(), ClassUpdate.id)
         .limit(200)
     )
+    rows = found.all()
     needs = user.role == "student" and not user.section
-    return UpdateList(items=[_item(row, user) for row in rows], needs_section=needs, request_id=request_id)
+    items = [_item(row, user) for row in rows]
+    if user.role == "student" and not past:
+        for row, item in zip(rows, items, strict=True):
+            item.study = await _to_study(db, user, row)
+    return UpdateList(items=items, needs_section=needs, request_id=request_id)
+
+
+async def _to_study(db: AsyncSession, user: CurrentUser, update: ClassUpdate) -> list[TopicItem]:
+    if update.kind not in ("evaluation", "assignment"):
+        return []
+    task = await study_service.task_from(db, user, update, _evidence(update))
+    await study_service.remember(db, user, [task])
+    return [TopicItem(name=part.name, covers=part.covers, done=part.done_on is not None) for part in task.parts]
+
+
+async def tick(db: AsyncSession, user: CurrentUser, update_id: UUID, asked: TopicTick, today: date) -> UpdateItem:
+    update = await db.scalar(select(ClassUpdate).where(ClassUpdate.id == update_id, visible_to(user)))
+    if update is None or user.role != "student":
+        raise AppError(404, "NOT_FOUND", "That update doesn't exist or isn't for your class")
+    task = await study_service.task_from(db, user, update, _evidence(update))
+    if not await study_service.mark(db, user, task, asked.topic, asked.done, today):
+        raise AppError(404, "NOT_FOUND", "This topic isn't part of the update any more. Load the page again")
+    await db.commit()
+    await db.refresh(update)
+    item = _item(update, user)
+    item.study = await _to_study(db, user, update)
+    return item
 
 
 async def choices(db: AsyncSession, user: CurrentUser, today: date, request_id: str) -> PostingChoices:
@@ -422,13 +451,24 @@ _OWN = re.compile(r"\b(?:my|our|evals?|evaluations?|quiz(?:zes)?|class (?:tests?
 _PLAN = re.compile(
     r"\bstudy (?:plan|schedule|planner|timetable)\b|\bplan (?:for )?(?:my|the|this|next|our|a|it)\b.*\b(?:week|study"
     r"|studies|evals?|evaluations?|tests?|days?|preparation)\b|\bplan (?:my )?(?:week|studies|preparation)\b"
+    r"|\b(?:my|the|study) (?:study )?plan\b|\bre-?plan\b"
+    r"|\bwhat (?:all )?(?:should|shall|do|can|must) i (?:study|revise|prepare|learn|cover)\b"
     r"|\bhow (?:should|do|can) i (?:prepare|plan|study)\b.*\b(?:week|evals?|evaluations?|tests?|quiz\w*|viva)\b"
+)
+# "What should I study today" names the day of studying, not the day of a test.
+_STUDY_DAY = re.compile(
+    r"\b(?:study|revise|prepare|learn|cover|plan)\b(?: (?:for|on|is|by))? (?:me )?(today|tonight|now|tomorrow)\b"
+    r"|\b(today|tonight|tomorrow)(?:'?s)? (?:study )?plan\b"
+)
+_PROGRESS = re.compile(
+    r"\bmy (?:study )?progress\b|\bhow (?:much|many\b.*) (?:have|did) i (?:finish|cover|complet|stud|done)\w*"
+    r"|\bwhat(?:'?s| is| all is| topics are| all)? (?:left|remaining|pending)"
+    r"(?: (?:to|for me to) (?:study|cover|do))?\s*\??$"
 )
 _FOLLOWS = re.compile(r"\b(?:plan|schedule|prepare|topics?|portions?|next week|this week|today|tomorrow|when|venue)\b")
 _PAST_QUESTIONS = re.compile(
     r"\b(?:pyqs?|past questions?|previous (?:year )?(?:questions?|papers?)|question papers?)\b"
 )
-_PIECES = re.compile(r"\s*(?:[,;+&/\n]|\band\b)\s*", re.IGNORECASE)
 
 
 def _window(text: str, today: date) -> tuple[date, date, str] | None:
@@ -466,38 +506,34 @@ def _subject(update: ClassUpdate) -> str:
     return update.course_name or "Your class"
 
 
-def topics_of(update: ClassUpdate) -> list[str]:
-    return [piece.strip(" .") for piece in _PIECES.split(update.topics or "") if piece.strip(" .")]
-
-
 async def asked_about(
     db: AsyncSession, user: CurrentUser, message: str, previous: dict[str, Any] | None, today: date
 ) -> Found | None:
     """ "Which evaluations are there this week?", "make a study plan" and the questions after them."""
     text = " ".join(message.lower().split())
     after = bool(previous and previous.get("tool") == "class_updates")
+    student = user.role == "student"
+    if student and (after or len(text) <= 300) and study_service.reports(text):
+        if heard := await _heard(db, user, text, previous if after else None, today):
+            return heard
+    progress = student and bool(_PROGRESS.search(text))
     plans = bool(_PLAN.search(text)) or (after and bool(re.search(r"\b(?:plan|prepare|schedule)\b", text)))
     papers = after and bool(_PAST_QUESTIONS.search(text))
     asks = bool(_ASKS.search(text)) and bool(_WHEN.search(text)) and not _NOT_MINE.search(text)
     follows = after and len(text.split()) <= 8 and bool(_FOLLOWS.search(text)) and not _NOT_MINE.search(text)
-    if not (plans or papers or asks or follows):
+    if not (plans or papers or asks or follows or progress):
         return None
     if user.role == "student" and _names_another_class(text, user):
         return Found(missing="I can only show the updates of your own class", final=True)
-    window = _window(text, today)
+    study_day = _STUDY_DAY.search(text) if plans else None
+    window = _window(text, today) if study_day is None else None
     if window is None and after and previous and previous.get("starts"):
         window = date.fromisoformat(previous["starts"]), date.fromisoformat(previous["ends"]), previous["said"]
     starts, ends, said = window or (today, today + timedelta(60), "coming up")
-    rows = list(
-        await db.scalars(
-            select(ClassUpdate)
-            .where(visible_to(user), ClassUpdate.due_date.between(max(starts, today), ends))
-            .order_by(ClassUpdate.due_date, ClassUpdate.due_time.nulls_last(), ClassUpdate.id)
-            .limit(MOST_IN_CHAT)
-        )
-    )
+    rows = await _upcoming(db, user, max(starts, today), ends)
     course = (previous or {}).get("course") if after and window is None else None
     named = {row.course_name for row in rows if row.course_name and _mentions(text, row.course_name, row.course_code)}
+    named = named or _named_by_a_word(text, {row.course_name for row in rows if row.course_name})
     if named or course:
         wanted = named or {str(course)}
         rows = [row for row in rows if row.course_name in wanted]
@@ -506,6 +542,8 @@ async def asked_about(
     noted = {"tool": "class_updates", "starts": str(starts), "ends": str(ends), "said": said, "course": course}
     noted = {key: value for key, value in noted.items() if value}
     if not rows and not exams:
+        if progress and not after:
+            return None
         if not (plans or after or window or _OWN.search(text)):
             return None  # "Is there a last date for the submission" may be about a document.
         if plans and not after and not asks:
@@ -515,15 +553,72 @@ async def asked_about(
         needs = f". {NO_SECTION.rstrip('.')}" if user.role == "student" and not user.section else ""
         return Found(missing=nothing + needs, final=True, noted=noted)
     if papers:
-        found = await _past_questions(db, user, rows)
-    elif plans:
-        found = await _study_plan(db, user, rows, exams, today)
+        about = study_service.narrowed(text, await _tasks(db, user, rows, []))
+        if about is None:
+            return None  # A topic that nobody posted: all papers are searched for it.
+        found = await study_service.past_questions(db, user, about)
+    elif progress or plans:
+        tasks = await _tasks(db, user, rows, exams)
+        if not tasks:
+            found = _list(rows, [], said, user)
+        elif progress:
+            found = await study_service.progress(db, user, tasks)
+        else:
+            later = study_day and "tomorrow" in study_day[0]
+            only = (today + timedelta(1) if later else today) if study_day else None
+            found = await study_service.plan(db, user, tasks, today, only)
     else:
         found = _list(rows, exams, said, user)
     found.noted = noted
     if user.role == "student" and not user.section:
         found.direct = f"{found.direct}\n\n{NO_SECTION}"
     return found
+
+
+async def _tasks(
+    db: AsyncSession, user: CurrentUser, rows: list[ClassUpdate], exams: list[Exam]
+) -> list[study_service.Task]:
+    """What there is to study for, the next one first."""
+    work = [row for row in rows if row.kind in ("evaluation", "assignment")]
+    tasks = [await study_service.task_from(db, user, row, _evidence(row)) for row in work]
+    tasks += [await study_service.exam_task(db, user, item, _exam_evidence(item, document)) for item, document in exams]
+    return sorted(tasks, key=lambda task: task.due)
+
+
+async def _heard(
+    db: AsyncSession, user: CurrentUser, text: str, previous: dict[str, Any] | None, today: date
+) -> Found | None:
+    """ "I finished normalization but not joins": writes it down and plans the rest again."""
+    window = (today, today + timedelta(60), "coming up")
+    rows = await _upcoming(db, user, today, window[1])
+    tasks = await _tasks(db, user, rows, await _official_exams(db, user, today, window[1]))
+    if not tasks:
+        return None
+    said = await study_service.told(db, user, text, tasks, today)
+    if said is None:
+        if previous is None:
+            return None
+        open_topics = [f"I finished {part.name}" for task in tasks for part in task.open]
+        ask = "Which topic did you finish? Name it the way it stands in the plan."
+        return Found(ask=ask, choices=open_topics[:4], noted=previous)
+    if previous and previous.get("ends"):
+        ends = date.fromisoformat(previous["ends"])
+        shown = [task for task in tasks if task.due <= ends]
+        window = (today, ends, previous["said"]) if shown else window
+        tasks = shown or tasks
+    found = await study_service.plan(db, user, tasks, today, first=said)
+    found.noted = {"tool": "class_updates", "starts": str(window[0]), "ends": str(window[1]), "said": window[2]}
+    return found
+
+
+async def _upcoming(db: AsyncSession, user: CurrentUser, starts: date, ends: date) -> list[ClassUpdate]:
+    rows = await db.scalars(
+        select(ClassUpdate)
+        .where(visible_to(user), ClassUpdate.due_date.between(starts, ends))
+        .order_by(ClassUpdate.due_date, ClassUpdate.due_time.nulls_last(), ClassUpdate.id)
+        .limit(MOST_IN_CHAT)
+    )
+    return list(rows)
 
 
 def _names_another_class(text: str, user: CurrentUser) -> bool:
@@ -540,7 +635,18 @@ def _mentions(text: str, name: str, code: str | None) -> bool:
     return name.lower() in text or bool(initials(name) & set(re.findall(r"[a-z]+", text)))
 
 
-Exam = tuple[ExamEntry, Document]
+_COMMON = set(
+    "design analysis management systems system introduction techniques computer science engineering advanced theory"
+    " applied fundamentals principles basic class project study plan week test work software programming".split()
+)
+
+
+def _named_by_a_word(text: str, names: set[str]) -> set[str]:
+    """ "The digital quiz" is about Digital Electronics when no other course of the list has that word."""
+    said = set(re.findall(r"[a-z]{4,}", text)) - _COMMON
+    words = {name: set(re.findall(r"[a-z]{4,}", name.lower())) for name in names}
+    found = {word: [name for name in names if word in words[name]] for word in said}
+    return {having[0] for having in found.values() if len(having) == 1}
 
 
 async def _official_exams(db: AsyncSession, user: CurrentUser, starts: date, ends: date) -> list[Exam]:
@@ -591,101 +697,3 @@ def _list(rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUs
     return Found(
         evidence, direct=f"{title}\n\n" + "\n".join(lines), choices=["Make a study plan for it"] if can_plan else []
     )
-
-
-def spread(tasks: Sequence[tuple[date, Sequence[str], str | None]], today: date) -> dict[date, list[tuple[int, str]]]:
-    """Puts the parts of each task on the days before it is due: in order, on the least busy day, the last one free
-    for revision. Returns (number of the task, what to do) for each day."""
-    plan: dict[date, list[tuple[int, str]]] = {}
-    for number, (due, parts, last) in sorted(enumerate(tasks), key=lambda item: item[1][0]):
-        days = [today + timedelta(offset) for offset in range(max((due - today).days, 1))][-MOST_PLANNED_DAYS:]
-        working = days[:-1] if last and len(days) > 1 else days
-        first = 0
-        for position, part in enumerate(parts):
-            # Enough days have to stay for the parts after this one.
-            latest = max(first, len(working) - (len(parts) - position))
-            options = range(first, min(latest, len(working) - 1) + 1)
-            chosen = min(options, key=lambda index: (len(plan.get(working[index], [])), index))
-            plan.setdefault(working[chosen], []).append((number, part))
-            first = min(chosen + 1, len(working) - 1)
-        if last:
-            plan.setdefault(days[-1], []).append((number, last))
-    return dict(sorted(plan.items()))
-
-
-async def _study_plan(
-    db: AsyncSession, user: CurrentUser, rows: list[ClassUpdate], exams: list[Exam], today: date
-) -> Found:
-    evidence: list[Evidence] = []
-    tasks: list[tuple[date, list[str], str | None]] = []
-    names: list[str] = []
-    due: list[str] = []
-    unsaid: list[str] = []
-    for update in rows:
-        if update.kind not in ("evaluation", "assignment"):
-            continue
-        evidence.append(_evidence(update))
-        subject = _subject(update)
-        at = f", {update.due_time:%H:%M}" if update.due_time else ""
-        due.append(f"- **{_day(update.due_date)}**{at}: {subject}, {update.title} [{len(evidence)}]")
-        topics = topics_of(update)
-        if update.kind == "assignment":
-            parts, last = [f"work on {topic}" for topic in topics] or [f"work on {update.title}"], "finish and check it"
-        else:
-            parts, last = [f"study {topic}" for topic in topics], "revise everything and solve past questions"
-            if not topics:
-                parts = [f"study for {update.title}"]
-                unsaid.append(f"{subject}, {update.title}")
-        names.append(subject)
-        tasks.append((update.due_date, parts, last))
-    for item, document in exams:
-        evidence.append(_exam_evidence(item, document))
-        due.append(f"- **{_day(item.exam_date)}**: exam, {item.course} [{len(evidence)}]")
-        names.append(item.course)
-        tasks.append((item.exam_date, ["study for the exam"], "revise everything and solve past questions"))
-    if not tasks:
-        return _list(rows, [], "coming up", user)
-    lines = []
-    for day, doing in spread(tasks, today).items():
-        together: dict[int, list[str]] = {}
-        for number, part in doing:
-            together.setdefault(number, []).append(part)
-        what = "; ".join(f"**{names[number]}**: {', then '.join(parts)}" for number, parts in together.items())
-        lines.append(f"- **{'Today' if day == today else _day(day)}**: {what}")
-    said = "**What is due**\n\n" + "\n".join(due) + "\n\n**A plan for the days before**\n\n" + "\n".join(lines)
-    if unsaid:
-        said += f"\n\nNo topics were posted for {'; '.join(unsaid)}. Ask your teacher which ones count."
-    practice = await _past_questions(db, user, rows, each=1)
-    if practice.evidence:
-        shift = len(evidence)
-        moved = re.sub(r"\[(\d+)\](?=\n|$)", lambda mark: f"[{int(mark[1]) + shift}]", practice.direct or "")
-        said += f"\n\n**To practise**\n\n{moved.partition(chr(10) * 2)[2]}"
-        evidence += practice.evidence
-    choices = ["Show past questions on these topics"] if practice.evidence else []
-    return Found(evidence, direct=said, choices=choices, computed=True)
-
-
-async def _past_questions(db: AsyncSession, user: CurrentUser, rows: list[ClassUpdate], each: int = 3) -> Found:
-    """Questions of earlier papers on the topics that were posted."""
-    evidence: list[Evidence] = []
-    lines: list[str] = []
-    seen: set[UUID] = set()
-    for update in rows:
-        if not update.course_name or update.kind != "evaluation":
-            continue
-        for topic in topics_of(update)[:6]:
-            for question, paper, document in await pyq_service.on_topic(db, user, update.course_name, topic, each):
-                if question.id in seen:
-                    continue
-                seen.add(question.id)
-                name = pyq_service.name_of(paper)
-                evidence.append(
-                    evidence_from(document, question.page_number, "Question paper", f"{name}\n{question.question_text}")
-                )
-                marks = f", {question.marks} marks" if question.marks else ""
-                asked = " ".join(question.question_text.split())
-                asked = asked if len(asked) <= 300 else asked[:300].rsplit(" ", 1)[0] + " ..."
-                lines.append(f"- {topic}: {asked} ({name}{marks}) [{len(evidence)}]")
-    if not lines:
-        return Found(missing="No past questions on these topics are in the papers that have been added", final=True)
-    return Found(evidence, direct="Past questions on these topics:\n\n" + "\n".join(lines), computed=True)

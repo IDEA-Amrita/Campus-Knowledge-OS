@@ -32,6 +32,14 @@ SLOW_SECONDS = 60  # A slow model is asked last for so long. It is never left ou
 FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "cloudflare", "backup", "main", "mistral"]
 # Gemini writes better Tamil, and nobody is watching a cursor while it does.
 WRITER_ORDER = ["main", "fast", "backup", "groq", "cloudflare", "groq_backup", "mistral", "custom"]
+# Only models that solve examination problems well. Measured on problems with known answers: the smaller ones make
+# mistakes, and more thinking made the one of Cloudflare slower but not better.
+CAREFUL_ORDER = ["groq_careful", "cloudflare_careful", "main"]
+# Others than the writers, because a model seldom sees its own mistake.
+REVIEW_ORDER = ["fast", "groq_backup", "backup", "groq_fast"]
+THINKING: dict[str, Any] = {"max_completion_tokens": 6000, "timeout": 90, "reasoning_effort": "medium"}
+BRIEFLY = {**THINKING, "reasoning_effort": "low"}
+CAREFUL_REPLY_SECONDS = 30  # They write nothing while they think.
 MAIN_ORDER = ["groq", "cloudflare", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
 
 
@@ -134,6 +142,8 @@ class OpenAICompatProvider(LLMProvider):
         async for part in stream:
             if part.choices and (text := part.choices[0].delta.content):
                 yield text
+            if part.choices and part.choices[0].finish_reason == "length":
+                raise ValueError("the reply was cut off")
 
 
 def _rest_seconds(error: Exception) -> float:
@@ -205,6 +215,23 @@ class FallbackLLM(LLMProvider):
                 self._failed(provider, error, late)
         raise LLMUnavailable
 
+    async def generate_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+        """Nobody has read a part of it yet, so another model can start again when one breaks off."""
+        late: list[str] = []
+        async for provider, patience in self._turns(late):
+            try:
+                stream = provider.stream_text(system_prompt, user_prompt, temperature)
+                async with asyncio.timeout(patience):
+                    text = await anext(stream, "")
+                async for part in stream:
+                    text += part
+                if text.strip():
+                    return text
+                raise ValueError("empty reply")
+            except Exception as error:
+                self._failed(provider, error, late)
+        raise LLMUnavailable
+
     async def stream_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> AsyncIterator[str]:
         late: list[str] = []
         async for provider, patience in self._turns(late):
@@ -237,11 +264,13 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
     providers: dict[str, LLMProvider] = dict(found)
     if key := settings.groq_api_key.get_secret_value():
         providers["groq"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, reasoning_effort="low")
+        providers["groq_careful"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, **THINKING)
         providers["groq_fast"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_fast_model, reasoning_effort="low")
         providers["groq_backup"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_backup_model)
     if (key := settings.cloudflare_api_token.get_secret_value()) and settings.cloudflare_account_id:
         address = CLOUDFLARE_URL.format(account=settings.cloudflare_account_id)
         providers["cloudflare"] = OpenAICompatProvider(address, key, settings.cloudflare_model, reasoning_effort="low")
+        providers["cloudflare_careful"] = OpenAICompatProvider(address, key, settings.cloudflare_model, **BRIEFLY)
     if key := settings.mistral_api_key.get_secret_value():
         providers["mistral"] = OpenAICompatProvider(MISTRAL_URL, key, settings.mistral_model)
     if settings.llm_base_url:
@@ -256,8 +285,26 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
     return providers, {}
 
 
-def get_llm(fast: bool = False, *, writer: bool = False, patience: float = FIRST_REPLY_SECONDS) -> LLMProvider:
-    order = WRITER_ORDER if writer else FAST_ORDER if fast else MAIN_ORDER
+def get_llm(
+    fast: bool = False,
+    *,
+    writer: bool = False,
+    careful: bool = False,
+    review: bool = False,
+    patience: float = FIRST_REPLY_SECONDS,
+) -> LLMProvider:
+    order = (
+        REVIEW_ORDER
+        if review
+        else CAREFUL_ORDER
+        if careful
+        else WRITER_ORDER
+        if writer
+        else FAST_ORDER
+        if fast
+        else MAIN_ORDER
+    )
+    patience = max(patience, CAREFUL_REPLY_SECONDS) if careful else patience
     if get_settings().llm_provider == "openai_compat":
         order = ["custom", *(name for name in order if name != "custom")]
     providers, resting = _providers()

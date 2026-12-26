@@ -7,6 +7,7 @@ from app.models.curriculum import CurriculumChunk, CurriculumCourse, CurriculumP
 from app.models.document import Document
 from app.models.notice import Notice, NoticeChunk, NoticeExtractedAction, StudentReminder
 from app.models.pyq import PyqPaper, PyqQuestion
+from app.models.study import StudyTopic
 from app.models.user import User
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "PyqPaper",
     "PyqQuestion",
     "StudentReminder",
+    "StudyTopic",
     "TimetableEntry",
     "User",
 ]

@@ -55,6 +55,19 @@ class Draft(Envelope):
     section: str | None = None
 
 
+class TopicItem(BaseModel):
+    """A topic to study, and whether this student has ticked it. Nobody else sees the ticks."""
+
+    name: str
+    covers: list[str]
+    done: bool
+
+
+class TopicTick(BaseModel):
+    topic: str = Field(min_length=1, max_length=300)
+    done: bool
+
+
 class UpdateItem(ClassName):
     model_config = ConfigDict(from_attributes=True)
 
@@ -71,6 +84,7 @@ class UpdateItem(ClassName):
     posted_name: str
     created_at: datetime
     can_edit: bool = False
+    study: list[TopicItem] = []
 
 
 class UpdateList(Envelope):

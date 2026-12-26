@@ -35,6 +35,7 @@ from app.services import (
     notice_service,
     pyq_service,
     quick_plan,
+    solution_service,
     teacher_service,
     timetable_service,
 )
@@ -209,6 +210,11 @@ async def _answer(
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
+    if only is None and (solving := await solution_service.wanted(db, user, message, history)):
+        yield "status", {"text": "Working out the solution"}
+        async for kind, data in solution_service.solve(db, user, *solving):
+            yield kind, (data, []) if kind == "answer" else data
+        return
     off = await class_service.asked_about(db, user, message, previous, today) if only is None else None
     if off is None and only is None:
         off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA))
@@ -223,12 +229,12 @@ async def _answer(
         yield "answer", (plain_reply.model_copy(update={"suggestions": off.choices, "lookups": noted_off}), [])
         return
     if off and (ready := _from_records(off.direct, off.evidence, "campus", noted_off, off.computed)):
-        ready = ready.model_copy(update={"suggestions": off.choices})
+        ready = ready.model_copy(update={"suggestions": off.choices, "questions": off.questions})
         yield "answer", (ready, off.evidence)
         return
     plain = calendar_service.with_weekday(message, today)
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
-    if previous and previous.get("tool") in ("canteen", "class_updates"):
+    if previous and previous.get("tool") in ("canteen", "class_updates", "solution"):
         previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
@@ -253,6 +259,7 @@ async def _answer(
             yield "answer", (missing_answer, [])
             return
         if not found.unsure and (ready := _from_records(found.direct, found.evidence, quick.tool, noted)):
+            ready = ready.model_copy(update={"suggestions": found.choices, "questions": found.questions})
             yield "answer", (ready, found.evidence)
             return
     judged = quick_plan.course_judged(message) if only is None and quick is None else None
@@ -322,6 +329,8 @@ async def _answer(
     final = False
     direct: str | None = None
     settled = False
+    questions: list[str] = []
+    choices: list[str] = []
     for lookup in lookups:
         yield "status", {"text": _status(lookup)}
         found = await _look_up(db, user, lookup, question, today, message, only)
@@ -334,6 +343,7 @@ async def _answer(
         # Its evidence numbers only fit when it is the only lookup.
         direct = found.direct if len(lookups) == 1 else None
         settled = found.settled
+        questions, choices = found.questions, found.choices
         if found.missing:
             missing.append(found.missing)
     if not evidence and not final and any(lookup.tool != "search" for lookup in lookups):
@@ -352,6 +362,7 @@ async def _answer(
         rated = f"{NOT_RATED}\n\n{from_records.answer}"
         from_records = from_records.model_copy(update={"answer": rated, "partial": True, "confidence": "low"})
     if from_records and not judged and (settled or not plan.needs_reasoning):
+        from_records = from_records.model_copy(update={"suggestions": choices, "questions": questions})
         yield "answer", (from_records, evidence)
         return
     unique = {(item.document_id, item.page, item.content): item for item in evidence}

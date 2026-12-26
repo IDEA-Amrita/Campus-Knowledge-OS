@@ -19,6 +19,14 @@ _DATED = re.compile(rf"(?<![a-z]){_MONTH}\W{{0,3}}(?:\d{{1,2}}\W{{1,3}})?((?:19[
 _YEAR_FIRST = re.compile(rf"(?<!\d)((?:19[89]|20[0-4])\d)\W?{_MONTH}(?![a-z])", re.IGNORECASE)
 _YEAR = re.compile(r"(?<!\d)((?:19[89]|20[0-4])\d)(?!\d)")
 _EXAMS = (
+    (
+        "lab_evaluation",
+        re.compile(
+            r"\blab(?:oratory)?\s+(?:eval(?:uation)?|exam(?:ination)?|test)\b|\blab\b[\s\-\u2013]+question paper"
+            r"|\bevaluation\s*[-\u2013]?\s*\d\b",
+            re.IGNORECASE,
+        ),
+    ),
     ("supplementary", re.compile(r"supplement|arrear|make\s?-?up|re-?exam", re.IGNORECASE)),
     ("model", re.compile(r"\bmodel\s+(?:question|exam|paper)", re.IGNORECASE)),
     (
@@ -85,6 +93,19 @@ def _branches(text: str) -> list[str]:
     return sorted(found)
 
 
+_AGAIN = re.compile(r"\b(?:amrita|at?m?.?ita|anuita)\s+vis\w+\s+vid", re.IGNORECASE)
+
+
+def papers_in(pages: list[str]) -> int:
+    """How many papers one file holds. Old papers are often bound together, and their years would be mixed up."""
+    seen = set()
+    for page in pages:
+        top = page[:600]
+        if _AGAIN.search(top) and (year := _year(top)):
+            seen.add((year, _exam(top)))
+    return len(seen)
+
+
 def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
     """The printed header comes first. The hints are the names of the file and its collection in the archive."""
     header = header[:30]
@@ -106,7 +127,8 @@ def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
                 ]
                 name = next((value for text in around if (value := _name(text))), None)
                 break
-    branches = _branches(printed)
+    # "Introduction to Electrical and Electronics Engineering" is a course here, not a branch.
+    branches = _branches(printed.replace(name, " ") if name else printed)
     return {
         "subject_code": code,
         "subject_name": name,

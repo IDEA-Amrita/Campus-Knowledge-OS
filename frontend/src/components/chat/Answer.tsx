@@ -20,6 +20,8 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
       ? window.open(citation.source_url, "_blank", "noopener,noreferrer")
       : showPage(citation);
   const citations = evidence?.citations ?? [];
+  // Only the question of a solution has a source. Later brackets belong to the code, such as dp[1].
+  const solution = evidence?.intent === "solution";
   if (evidence?.abstained) {
     return (
       <div className="rise">
@@ -67,7 +69,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
             ),
           }}
         >
-          {text.replace(/\[(\d{1,2})\](?!\()/g, "[$1](#source-$1)")}
+          {evidence ? text.replace(solution ? /\[(1)\]/ : /\[(\d{1,2})\](?!\()/g, "[$1](#source-$1)") : text}
         </Markdown>
       </div>
       {evidence?.confidence === "low" && (
@@ -93,7 +95,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
       {citations.length > 0 && (
         <div className="rise mt-3 flex flex-wrap items-center gap-2">
           <Sources citations={citations} onOpen={onOpen} />
-          <CopyButton text={text} />
+          <CopyButton text={solution ? text.replace(" [1]", "") : text.replace(/\s*\[\d{1,2}\]/g, "")} />
         </div>
       )}
     </div>
@@ -118,7 +120,7 @@ function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text.replace(/\s*\[\d{1,2}\]/g, ""));
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {

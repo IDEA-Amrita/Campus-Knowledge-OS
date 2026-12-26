@@ -7,25 +7,37 @@ from typing import Any
 
 from app.processing.pyq.lines import Box, Line, PaperPages
 
-_NUMBER = re.compile(r"^\s*(?:Q(?:uestion)?\s*\.?\s*(?:No\s*\.?\s*)?)?(\d{1,2})\s*[.):]\s*(.*)$", re.IGNORECASE)
+# Punched holes and dust in front of a number are read as dots.
+_NUMBER = re.compile(
+    r"^[\s\u2022\u00b7*~]*(?:Q(?:uestion)?\s*\.?\s*(?:No\s*\.?\s*)?)?(\d{1,2})\s*[.):]\s*,?\s*(.*)$", re.IGNORECASE
+)
+_MISREAD_ONE = re.compile(r"^\s*[Il]\s*\.\s+(?=[A-Z])")
 _BARE_NUMBER = re.compile(r"^\s*(?:Q(?:uestion)?\s*\.?\s*)?(\d{1,2})\s+((?:\(?[a-h]\s*[).]\s*)?[A-Z(\"\u201c].*)$")
-_LETTER = re.compile(r"^\s*(?:\(\s*([a-h])\s*\)|([a-h])\s*[).](?=\s))\s*(.*)$")
+_LETTER = re.compile(r"^\s*(?:\(\s*([a-h])\s*\)|([a-h])\s*(?:[).](?=\s)|\)(?=[A-Z])))\s*(.*)$")
 _ROMAN = re.compile(r"^\s*(?:\(\s*(i{1,3}|iv|vi{0,3}|ix|x)\s*\)|(i{1,3}|iv|vi{0,3}|ix|x)\s*[).](?=\s))\s*(.*)$")
 _ROMANS = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
 _OR = re.compile(r"^\W*OR\W*$")
+# Lab papers come in sets, each with its own questions.
+_SET = re.compile(r"^(?:.{0,40}[(\s])?set\s*[-\u2013\u2014:]?\s*(\d{1,2}|[a-f])\s*\)?\W*$", re.IGNORECASE)
 _PART = re.compile(r"^\s*(?:part|section)\s*[-\u2013\u2014:]?\s*(?:[a-e]|i{1,3}|iv|v|\d)\b", re.IGNORECASE)
 _NOISE = re.compile(
-    r"^\s*(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*/\s*\d+|-?\s*\d{1,2}\s*-?|[*_\-\u2013\u2014=\s.]+|p\.?\s?t\.?\s?o\.?"
+    r"^\s*(?:(?:R\s+)?page\s*\d+(?:\s*of\s*\d+)?|R|\d+\s*/\s*\d+|-?\s*\d{1,2}\s*-?|[*_\-\u2013\u2014=\s.]+|p\.?\s?t\.?\s?o\.?"
     r"|answer\s+(?:all|any)\b.*|\(?\s*(?:turn over|contd\.?.*)\s*\)?|\W*end of (?:question )?paper\W*|roll\s*no.*"
     r"|marks?|q\.?\s*no\.?.*marks.*)\s*$",
+    re.IGNORECASE,
+)
+# Tables printed after the questions, such as the marks for each course outcome.
+_CLOSING = re.compile(
+    r"^\W*(?:course\s+outcomes?\s*/\s*bloom.*|co\s+marks\s+btl\s+marks|bloom.?s\s+taxonomy\s+levels?\b.*"
+    r"|(?:evaluation\s+scheme|rubrics?)\W*)$",
     re.IGNORECASE,
 )
 _TIMES = re.compile(r"\b(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2})\s*=\s*(\d{1,3})\b")
 _EACH = re.compile(r"\beach\s+(?:question\s+)?carr(?:y|ies)\s+(\d{1,2})\s*marks?", re.IGNORECASE)
 # Course outcome and Bloom level labels, such as [CO1] [BTL3], stand beside the marks.
-_KIND = r"(?:CO|BTL|BT|BL|PO|K|L)"
+_KIND = r"(?:CO|BTL|BLT|BT|BL|PO|K|L)"
 _LABEL = rf"[\[(]?\s*\b{_KIND}\s*[-:]?\s*\d{{1,2}}(?:\s*[,/&]\s*{_KIND}?\s*\d{{1,2}})*\s*[\])]?"
-_LABELLED = re.compile(rf"(?:^|\s)(?:{_LABEL}[\s,;|]*)+$")
+_LABELLED = re.compile(rf"(?:^|\s|(?<=[\])]))(?:{_LABEL}[\s,;|]*)+$")
 _LABELLED_MARKS = re.compile(rf"(?:^|\s)(?:{_LABEL}[\s,;|]*)+\s(\d{{1,2}})$")
 _MARKS = re.compile(
     r"(?:^|\s)(?:[\[(]\s*(\d{1,2}(?:\s*\+\s*\d{1,2})*)\s*(?i:m|marks?)?\.?\s*[\])]|(\d{1,2})\s*(?:M|[Mm]arks?))\s*$"
@@ -88,7 +100,11 @@ def _running_heads(pages: PaperPages) -> set[str]:
     seen: dict[str, set[int]] = {}
     for line in pages.lines:
         height = pages.heights[line.page - 1] if pages.heights else 0
-        if height and (line.box[3] < 0.09 * height or line.box[1] > 0.91 * height):
+        if (
+            height
+            and not re.search(r"\(\d+ marks?\)", line.text, re.IGNORECASE)
+            and (line.box[3] < 0.09 * height or line.box[1] > 0.91 * height)
+        ):
             seen.setdefault(_pattern(line.text), set()).add(line.page)
     return {text for text, where in seen.items() if len(where) > 1}
 
@@ -107,13 +123,26 @@ class _Reader:
         self.usual_marks: int | None = None
         self.new_part = False
         self.after_or = False
+        self.closed = False
+        self.lettered_q = False  # Whether the questions are written "Q1", so a bare number is something else.
 
     def read(self, line: Line) -> None:
         text = line.text.strip()
+        if _CLOSING.match(text):
+            self.closed = True
+            return
+        if _SET.match(text):
+            self.usual_marks, self.new_part, self.closed = None, True, False
+            if not self.questions:
+                self.header.append(text)
+            return
         times = _TIMES.search(text)
         if _PART.match(text) or (times and len(text) < 60 and not _NUMBER.match(text)):
             right = times is not None and int(times[1]) * int(times[2]) == int(times[3])
             self.usual_marks, self.new_part = int(times[2]) if times and right else None, True
+            self.closed = False
+            return
+        if self.closed:
             return
         if each := _EACH.search(text):
             self.usual_marks = int(each[1])
@@ -130,7 +159,8 @@ class _Reader:
         text = self._roman(text)
         node = self.questions[-1].deepest()
         text, marks = _marked(text)
-        node.marks = marks if marks is not None else node.marks
+        if marks is not None:  # A question can carry marks after each of its steps.
+            node.marks = marks + (node.marks or 0)
         node.lines.append(Line(text, line.page, line.box, line.confidence))
 
     def _add(self, siblings: list[_Node], label: str) -> None:
@@ -138,8 +168,13 @@ class _Reader:
         self.after_or = False
 
     def _question(self, text: str) -> str:
+        if not self.questions:
+            text = _MISREAD_ONE.sub("1. ", text)
         found = _NUMBER.match(text) or _BARE_NUMBER.match(text)
         if not found:
+            return text
+        with_q = text.lstrip()[:1] in "Qq"
+        if self.lettered_q and not with_q:
             return text
         value, rest = int(found[1]), found[2]
         current = self.questions[-1] if self.questions else None
@@ -149,11 +184,14 @@ class _Reader:
         only_rules = _only_rules(self.questions)
         restarts = value == 1 and number > 0 and (self.new_part or only_rules)
         skips = self.new_part and number < value <= number + 10
-        if not (value == number + 1 or (self.after_or and value == number) or restarts or skips):
+        # One number can be lost in a scan.
+        missed = current is not None and value == number + 2 and _NUMBER.match(text) is not None
+        if not (value == number + 1 or missed or (self.after_or and value == number) or restarts or skips):
             return text
         if restarts and only_rules:
             self.questions.clear()
         self.new_part = False
+        self.lettered_q = with_q and (self.lettered_q or not self.questions or restarts)
         self._add(self.questions, str(value))
         return rest
 
@@ -183,7 +221,8 @@ class _Reader:
 def _only_rules(questions: list[_Node]) -> bool:
     """Numbered instructions at the top of a paper look like questions until the real first one comes."""
     return 0 < len(questions) <= 8 and all(
-        question.marks is None and _RULE.search(_text(question.every_line())) for question in questions
+        question.marks is None and _RULE.search(words := _text(question.every_line())) and len(words.split()) < 40
+        for question in questions
     )
 
 
@@ -232,7 +271,8 @@ def _pieces(question: _Node) -> list[_Piece]:
         return next((inner.marks for inner in reversed(list(node.walk())) if inner.marks is not None), None)
 
     if not _separate(question.parts):
-        marks = question.marks if question.marks is not None else marks_of(question)
+        given = [node.marks for node in question.walk() if node.marks is not None]
+        marks = sum(given) if given else None
         return [
             _Piece(
                 question.label,
@@ -274,13 +314,52 @@ def _region(own: list[Line], figures: list[Box], below: float | None) -> tuple[B
     return (round(region[0], 1), round(region[1], 1), round(region[2], 1), round(region[3], 1)), bool(drawn)
 
 
+# What a set says before its first question, when it is one exercise with a story instead of separate questions.
+STORY_WORDS = 12
+_WORTH = re.compile(r"[\[(](?:[\d\s*x\u00d7]*=)?\s*(\d{1,2})\s*marks?\s*[\])]|\[(\d{1,2})\]", re.IGNORECASE)
+
+
+def _sets(lines: list[Line]) -> tuple[list[_Piece], list[str]] | None:
+    """A lab paper whose sets each tell one story and ask for work on it. Every set is one question."""
+    found: list[tuple[str, list[Line]]] = []
+    header: list[str] = []
+    closed = False
+    for line in lines:
+        text = line.text.strip()
+        if named := _SET.match(text):
+            if not found:
+                header.append(text)
+            found.append((named[1].upper(), []))
+            closed = False
+        elif _CLOSING.match(text):
+            closed = True
+        elif not found:
+            header.append(text)
+        elif not closed and not _NOISE.match(text):
+            found[-1][1].append(line)
+    if not found:
+        return None
+    for _, own in found:
+        first = next((index for index, line in enumerate(own) if _NUMBER.match(line.text.strip())), len(own))
+        if len(_text(own[:first]).split()) < STORY_WORDS:
+            return None
+    pieces = []
+    for name, own in found:
+        worth = [int(one or other) for one, other in _WORTH.findall(_text(own))]
+        pieces.append(_Piece(f"Set {name}", _Node(name, lines=own), None, [], False, sum(worth) or None))
+    return pieces, header
+
+
 def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
     """The questions in printed order, and the lines above the first one."""
     reader, heads = _Reader(), _running_heads(pages)
-    for line in pages.lines:
-        if line.text.strip() and _pattern(line.text) not in heads:
+    lines = [line for line in pages.lines if line.text.strip() and _pattern(line.text) not in heads]
+    if exercises := _sets(lines):
+        pieces, reader.header = exercises
+    else:
+        for line in lines:
             reader.read(line)
-    pieces = [piece for question in reader.questions for piece in _pieces(question) if piece.node.every_line()]
+        pieces = [piece for question in reader.questions for piece in _pieces(question) if piece.node.every_line()]
     pieces = [piece for piece in pieces if re.search(r"[A-Za-z]{2}", piece.text)]
     found: list[dict[str, Any]] = []
     for position, piece in enumerate(pieces):

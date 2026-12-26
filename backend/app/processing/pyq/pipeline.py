@@ -5,7 +5,7 @@ from typing import Any
 
 from app.processing.common.pdf_reader import ExtractionError
 from app.processing.pyq.boundary_detector import split_paper
-from app.processing.pyq.header import read_header
+from app.processing.pyq.header import papers_in, read_header
 from app.processing.pyq.lines import read_lines
 
 FACTS = ("subject_code", "subject_name", "branch", "academic_year", "exam_type", "semester", "regulation_year")
@@ -16,6 +16,11 @@ def read_paper(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     """The paper, its questions, a report, and all of its text. Facts given by a person win over printed ones."""
     pages = read_lines(path, mime_type, ocr_pages)
+    printed: dict[int, str] = {}
+    for line in pages.lines:
+        printed[line.page] = f"{printed.get(line.page, '')}{line.text}\n"
+    if (count := papers_in(list(printed.values()))) > 1:
+        raise ExtractionError(f"This file holds {count} papers. Add each of them as its own file")
     questions, header = split_paper(pages)
     if not questions:
         raise ExtractionError("No numbered questions were found")

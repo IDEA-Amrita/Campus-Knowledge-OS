@@ -7,6 +7,7 @@ import { Compose, EditUpdate } from "@/components/classes/Compose";
 import { className } from "@/components/classes/fields";
 import { Representatives } from "@/components/classes/Representatives";
 import { SectionChoice } from "@/components/classes/SectionChoice";
+import { Topics } from "@/components/classes/Topics";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { inDays, longDate } from "@/lib/dates";
@@ -59,7 +60,7 @@ function Row({ item, classes, own, past, onChanged }: { item: ClassUpdate; class
           {place && `, ${place}`}
         </span>
       </p>
-      {item.topics && <p className="mt-1.5 text-sm">Topics: {item.topics}</p>}
+      {own && !past && item.study.length > 0 ? <Topics item={item} /> : item.topics && <p className="mt-1.5 text-sm">Topics: {item.topics}</p>}
       {item.details && <p className="mt-1.5 text-sm">{item.details}</p>}
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 text-sm text-soft">
         <span>

@@ -4,8 +4,8 @@ import pymupdf
 import pytest
 
 from app.processing.pyq.boundary_detector import split_paper
-from app.processing.pyq.header import read_header
-from app.processing.pyq.lines import Line, PaperPages, read_lines
+from app.processing.pyq.header import papers_in, read_header
+from app.processing.pyq.lines import _HOLDS, _POWER, Line, PaperPages, read_lines
 from app.processing.pyq.topic_tagger import Unit, tag
 from app.services.quick_plan import _papers
 
@@ -62,6 +62,74 @@ Q3. Draw an ER diagram for a library. CO3 BTL4 8
         ("3", "Draw an ER diagram for a library.", 8, False),
         ("4", "Compare L1 and L2 cache.", 8, False),
     ]
+
+
+def test_the_layout_of_the_current_papers():
+    assert read(
+        """23CSE205 Digital Electronics
+Answer all questions
+1. Convert 9 to binary. [7][CO03][BTL 3]
+2. Minimize the function [6][CO04][BLT 1]
+f(a, b) = ab + a
+3. Convert the flip-flop. [10] [CO4]
+a. Give the characteristic
+table of it too. [4][CO4][BTL 3]
+• 4. Explain counters. [8][CO04] [BTL2]
+b)An example of one. [2][CO04]
+CO Marks BTL Marks
+CO01 4 BTL 1
+1 7 8 9
+Course Outcome /Bloom's Taxonomy Level (BTL) Mark Distribution Table"""
+    ) == [
+        ("1", "Convert 9 to binary.", 7, False),
+        ("2", "Minimize the function f(a, b) = ab + a", 6, False),
+        ("3", "Convert the flip-flop. (a) Give the characteristic table of it too.", 14, False),
+        ("4", "Explain counters. b)An example of one.", 10, False),
+    ]
+
+
+def test_a_lab_paper_with_a_table_in_it():
+    text = """Rubrics
+Q1 Marks Q2 Marks
+SET 1
+Q1. [10][CO01][BTL3]
+Write a program.
+Q2. [20][CO03]
+Read this table.
+3 Despicable Me
+4 Moana"""
+    assert read(text) == [
+        ("1", "Write a program.", 10, False),
+        ("2", "Read this table. 3 Despicable Me 4 Moana", 20, False),
+    ]
+
+
+def test_a_lab_paper_that_tells_a_story():
+    story = "A library wants to keep its books, its members and everything they borrow in one database."
+    text = f"""23CSE202 Database Management Systems
+Lab evaluation 1
+Set 1
+{story}
+a) Create a schema diagram. (5 Marks)
+b) Answer in SQL. (10 x 1 = 10 Marks)
+1. Display all books.
+2. Display all members.
+(SET-2)
+{story.replace("library", "hotel")}
+1. Create the tables. [2]
+2. Display all rooms. [3]
+Evaluation Scheme
+Correct 5"""
+    found = read(text)
+    assert [(number, marks) for number, _, marks, _ in found] == [("Set 1", 15), ("Set 2", 5)]
+    assert found[0][1].endswith("Display all members.") and found[1][1].endswith("Display all rooms. [3]")
+    assert read_header(split_paper(paper(text))[1])["exam_type"] == "lab_evaluation"
+
+
+def test_papers_bound_together_are_noticed():
+    first = "Amrita Vishwa Vidyapeetham\nB.Tech. Degree Examinations - Dec 2014\nCSE340 Database Management Systems"
+    assert papers_in([first, "11. A question of 2013", first]) == 1
+    assert papers_in([first, first.replace("2014", "2015")]) == 2
 
 
 def test_options_and_lists_stay_in_one_question():
@@ -131,12 +199,34 @@ def test_alternative_questions(separator):
             ("15ECE212", "Digital Signal Processing", "ECE,EEE", 2017, "mid_semester", 4),
         ),
         ("Max 100 Marks", "2010NOV_FIRST_CHY100 First semester 2010", ("CHY100", None, None, 2010, None, 1)),
+        (
+            "B.Tech. Degree Examinations - November 2024\nFirst Semester\nComputer Science and Engineering\n"
+            "23EEE104 Introduction to Electrical and Electronics Engineering",
+            "",
+            ("23EEE104", "Introduction to Electrical and Electronics Engineering", "CSE", 2024, "end_semester", 1),
+        ),
         ("Supplementary Examination\n2012 2013", "", (None, None, None, None, "supplementary", None)),
         ("", "", (None, None, None, None, None, None)),
     ],
 )
 def test_the_header(header, hints, expected):
     assert tuple(read_header(header.splitlines(), hints).values()) == expected
+
+
+def test_powers_and_indexes_are_kept(tmp_path):
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        for y, text, small, shift in ((80, "1. Minimize f = x", "3", -5), (120, "2. Take the point x", "1", 4)):
+            page.insert_text((60, y), text, fontsize=12)
+            page.insert_text((60 + pymupdf.get_text_length(text, fontsize=12), y + shift), small, fontsize=7)
+        page.insert_text((60, 160), "3. An ordinary sentence with 12 words.", fontsize=12)
+        pdf.save(tmp_path / "powers.pdf")
+    lines = [line.text for line in read_lines(tmp_path / "powers.pdf", "application/pdf", 0).lines]
+    assert lines[-1] == "3. An ordinary sentence with 12 words."
+    assert _POWER.sub(r"\1^\2", "2x_1 2 + 2x_2 2") == "2x_1^2 + 2x_2^2"
+    assert _HOLDS.search("x") and _HOLDS.search("(x+1)") and not _HOLDS.search("\u220f")
+    joined = " ".join(lines)
+    assert "x^3" in joined and "x_1" in joined, lines
 
 
 def test_regions_and_figures(tmp_path):
