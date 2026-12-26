@@ -33,6 +33,7 @@ from app.services import (
     food_service,
     lookup_service,
     notice_service,
+    place_service,
     pyq_service,
     quick_plan,
     solution_service,
@@ -215,7 +216,9 @@ async def _answer(
         async for kind, data in solution_service.solve(db, user, *solving):
             yield kind, (data, []) if kind == "answer" else data
         return
-    off = await class_service.asked_about(db, user, message, previous, today) if only is None else None
+    off = place_service.asked_about(message, previous) if only is None else None
+    if off is None and only is None:
+        off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
         off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA))
     if off is None and only is None:
@@ -234,7 +237,7 @@ async def _answer(
         return
     plain = calendar_service.with_weekday(message, today)
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
-    if previous and previous.get("tool") in ("canteen", "class_updates", "solution"):
+    if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place"):
         previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
@@ -349,6 +352,10 @@ async def _answer(
     if not evidence and not final and any(lookup.tool != "search" for lookup in lookups):
         yield "status", {"text": "Searching campus documents"}
         evidence = await _search(db, user, question, EVERYWHERE, None, message)
+
+    if only is None and intent == "search":
+        # A longer question about a place. The documents seldom say where anything is.
+        evidence = [*place_service.mentioned(message), *evidence]
 
     def abstain(reason: str) -> Answer:
         return Answer(answer=None, abstained=True, abstention_reason=reason, intent=intent, lookups=remembered)

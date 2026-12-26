@@ -1,0 +1,253 @@
+[
+  {
+    "id": "P-001",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is the library?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "next to Academic Block 2"
+      ],
+      [
+        "ECE"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-002",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "how do i go there from the main gate",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "From the main gate to the Central Library"
+      ],
+      [
+        "840 m"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-003",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "which block is the cse department in",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "AB3"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-004",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is ece dept",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "AB2"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-005",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is academic block 4",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "north of the main ground"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-006",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "nearest atm to ab2",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Dhanlaxmi Bank ATM"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-007",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "im in ab3, where is the nearest canteen",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "IT Canteen"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-008",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is C304",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "second floor"
+      ],
+      [
+        "which block"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-009",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "ab3",
+    "follows_previous": true,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Academic Block 3"
+      ],
+      [
+        "second floor"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-010",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where can i take a printout",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "ground floor of the Central Library"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-011",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "list the girls hostels",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Mythreyi"
+      ],
+      [
+        "Gargi"
+      ],
+      [
+        "Savithri"
+      ],
+      [
+        "Adithi"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-012",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is the exam office",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "W-201"
+      ],
+      [
+        "AB1"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-013",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "where is the clinic",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Common Amenities Complex"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-014",
+    "category": "places",
+    "user": "student.cse@amrita.edu",
+    "query": "my parents are coming by car tomorrow and they are old, where can they park and stay",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Guest House"
+      ],
+      [
+        "main gate"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  }
+]
