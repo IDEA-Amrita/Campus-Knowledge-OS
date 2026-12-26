@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import Envelope
 
-ExamKind = Literal["mid_semester", "end_semester", "supplementary", "model", "other"]
+ExamKind = Literal["mid_semester", "end_semester", "lab_evaluation", "supplementary", "model", "other"]
 
 
 class PaperItem(BaseModel):

@@ -89,6 +89,13 @@ class Plan(BaseModel):
         return value or []
 
 
+class Review(BaseModel):
+    """What a second model says about a worked solution."""
+
+    steps_checked: str = ""
+    mistakes: list[str]
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: UUID | None = None
@@ -120,6 +127,8 @@ class Answer(BaseModel):
     confidence: Literal["high", "medium", "low"] | None = None
     suggestions: list[str] = Field(default_factory=list)
     lookups: list[dict[str, Any]] = Field(default_factory=list)
+    # The past questions that are listed, in their order, for "answer the second one".
+    questions: list[str] = Field(default_factory=list)
 
 
 class ChatResponse(Answer, Envelope):

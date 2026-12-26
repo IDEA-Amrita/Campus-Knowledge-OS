@@ -61,6 +61,7 @@ export interface Citation {
 }
 
 export interface Evidence {
+  intent?: string;
   abstained: boolean;
   partial?: boolean;
   citations: Citation[];
@@ -231,7 +232,7 @@ export interface Reminder {
   replaced_by: NoticeLink | null;
 }
 
-export type ExamKind = "mid_semester" | "end_semester" | "supplementary" | "model" | "other";
+export type ExamKind = "mid_semester" | "end_semester" | "lab_evaluation" | "supplementary" | "model" | "other";
 
 export interface PaperQuestion {
   id: string;
@@ -335,6 +336,7 @@ export interface ClassUpdate {
   posted_name: string;
   created_at: string;
   can_edit: boolean;
+  study: { name: string; covers: string[]; done: boolean }[];
 }
 
 /** What was understood from one typed line. */

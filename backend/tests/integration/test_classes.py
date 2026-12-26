@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import delete, select, update
 
-from app.models import AuditLog, ClassUpdate, CurriculumCourse, Document, ExamEntry, User
+from app.models import AuditLog, ClassUpdate, CurriculumChunk, CurriculumCourse, Document, ExamEntry, StudyTopic, User
 from app.services import class_service
 
 FACULTY, REP, STUDENT = "faculty.cse@amrita.edu", "rep.cseb@amrita.edu", "student.cseb@amrita.edu"
@@ -34,6 +34,7 @@ async def add_document(db, doc_type, title):
 async def curriculum(db, monkeypatch):
     monkeypatch.setattr(class_service, "calendar_today", lambda: TODAY)
 
+    await db.execute(delete(StudyTopic))
     await db.execute(delete(ClassUpdate))
     document = await add_document(db, "curriculum", "CSE curriculum for classes")
     for code, name in (("23CSE211", "Design and Analysis of Algorithms"), ("23CSE214", "Operating Systems")):
@@ -133,9 +134,9 @@ async def test_representatives_are_chosen_by_their_department(as_user, client, s
     assert (await as_user(OTHER_BATCH, "POST", "/updates", **refused)).status_code == 403
 
 
-async def ask(db, email, message, previous=None):
+async def ask(db, email, message, previous=None, today=TODAY):
     user = class_service.CurrentUser.model_validate(await db.scalar(select(User).where(User.email == email)))
-    return await class_service.asked_about(db, user, message, previous, TODAY)
+    return await class_service.asked_about(db, user, message, previous, today)
 
 
 async def test_the_chat_lists_plans_and_practises(as_user, db):
@@ -163,6 +164,56 @@ async def test_the_chat_lists_plans_and_practises(as_user, db):
         assert await ask(db, STUDENT, other) is None or "submission" in other
 
 
+@pytest.fixture
+async def units(db, curriculum):
+    course = await db.scalar(select(CurriculumCourse.id).where(CurriculumCourse.course_code == "23CSE211"))
+    for number, topics in ((2, "Greedy Algorithm - Dynamic Programming: 0-1 Knapsack problem"), (3, "Backtracking")):
+        db.add(CurriculumChunk(
+            document_id=curriculum, course_id=course, chunk_type="syllabus_unit", page_number=4,
+            content=f"23CSE211 Design and Analysis of Algorithms\nUnit {number}: {topics}",
+            metadata_json={"unit_number": number, "order": number}, embedding=[1.0] + [0.0] * 767,
+        ))  # fmt: skip
+    await db.commit()
+
+
+async def test_the_plan_follows_what_was_finished(as_user, db, units):
+    three = "backtracking, dynamic programming, greedy"
+    made = (await as_user(FACULTY, "POST", "/updates", **{**EVAL, "topics": three})).json()
+    plan = await ask(db, STUDENT, "make a study plan for this week")
+    assert "study backtracking (syllabus unit 3" in plan.direct and "0-1 Knapsack problem" in plan.direct
+    assert plan.computed and any("Unit 2" in item.content for item in plan.evidence)
+
+    heard = await ask(db, STUDENT, "i finished backtracking but not greedy", plan.noted)
+    assert "Noted as finished: backtracking. Still to do: greedy." in heard.direct
+    assert "finished 1 of 3" in heard.direct and "study backtracking" not in heard.direct
+
+    # Two days later in a new chat: what was missed starts again today.
+    later = await ask(db, STUDENT, "what should i study today", today=TODAY + timedelta(2))
+    assert "Planned for an earlier day and not marked as finished: dynamic programming" in later.direct
+    assert "study dynamic programming" in later.direct and "study backtracking" not in later.direct
+    left = await ask(db, STUDENT, "what is left", later.noted, TODAY + timedelta(2))
+    assert "Finished: backtracking" in left.direct and "Left: dynamic programming, greedy" in left.direct
+
+    undone = await ask(db, STUDENT, "actually i didn't finish backtracking", left.noted, TODAY + timedelta(2))
+    assert "Still to do: backtracking" in undone.direct and "study backtracking" in undone.direct
+    assert await ask(db, STUDENT, "i finished my hostel form") is None
+
+    # Everybody has their own progress, and the page shows the same as the chat.
+    await db.commit()  # As the chat does after each answer. The page would wait for it otherwise.
+    path = f"/updates/{made['id']}/topics"
+    ticked = await as_user(STUDENT, "PUT", path, topic="greedy", done=True)
+    assert [item["done"] for item in ticked.json()["study"]] == [False, False, True]
+    for email, done in ((STUDENT, [False, False, True]), (REP, [False, False, False])):
+        page = (await as_user(email, "GET", "/updates")).json()["items"]
+        assert [item["done"] for item in page[0]["study"]] == done
+    assert (await as_user(FACULTY, "GET", "/updates")).json()["items"][0]["study"] == []
+    assert (await as_user(STUDENT, "PUT", path, topic="graphs", done=True)).status_code == 404
+    for email in (ECE, OTHER_BATCH, FACULTY):
+        assert (await as_user(email, "PUT", path, topic="greedy", done=True)).status_code == 404
+    owners = set(await db.scalars(select(StudyTopic.user_id).where(StudyTopic.done_on.is_not(None))))
+    assert owners == {await db.scalar(select(User.id).where(User.email == STUDENT))}
+
+
 async def test_a_question_goes_through_the_chat(as_user, client, sign_in, monkeypatch, db):
     soon = class_service.datetime.now(class_service.INDIA).date() + timedelta(2)
     monkeypatch.setattr(class_service, "calendar_today", lambda: soon - timedelta(2))
@@ -173,7 +224,7 @@ async def test_a_question_goes_through_the_chat(as_user, client, sign_in, monkey
     assert first["citations"][0]["source_url"] == "/class"
     follow = {"message": first["suggestions"][0], "conversation_id": first["conversation_id"]}
     second = (await client.post("/chat", headers=headers, json=follow)).json()
-    assert "A plan for the days before" in second["answer"], second
+    assert "**Your plan**" in second["answer"], second
 
 
 async def test_official_exams_are_part_of_the_week(db):

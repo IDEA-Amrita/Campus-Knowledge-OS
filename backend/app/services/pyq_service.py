@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Text, cast, func, insert, select, text, true
+from sqlalchemy import ColumnElement, Text, and_, cast, func, insert, or_, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -34,6 +34,7 @@ MISSING = AppError(404, "NOT_FOUND", "That question doesn't exist or isn't for y
 EXAM_NAMES = {
     "mid_semester": "Mid semester",
     "end_semester": "End semester",
+    "lab_evaluation": "Lab evaluation",
     "supplementary": "Supplementary",
     "model": "Model paper",
     "other": "Exam",
@@ -44,6 +45,16 @@ CLOSE = 0.65
 SAME_COURSE = 0.85
 IN_CHAT = 8
 MIN_NAME_SIMILARITY = 0.6
+MISPRINTED_NAME = 0.35  # Enough when the code is the same.
+
+
+CHECK_FORMULAS = (
+    "Fractions and other formulas can come out wrong in this text. Open the source to see the question as printed."
+)
+
+
+def has_formulas(text: str) -> bool:
+    return re.search(r"[\U0001d400-\U0001d7ff\u2211\u222b^]", text) is not None
 
 
 def name_of(paper: PyqPaper) -> str:
@@ -58,7 +69,7 @@ def number_of(question: PyqQuestion) -> str:
 # --- Storing ---
 
 
-async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], str | None]:
+async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], str | None, str]:
     """The units of the course the paper belongs to, from the newest curriculum that describes it."""
     course, chunk = CurriculumCourse, CurriculumChunk
     described = (
@@ -73,15 +84,17 @@ async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], s
     likeness = func.similarity(course.course_name, paper["subject_name"])
     # The name has to agree as well: old codes are gone from the curricula, and some now belong to another course.
     named = paper["subject_name"] != paper["subject_code"]
-    query = select(course).where(described, likeness >= MIN_NAME_SIMILARITY if named else true())
     same_code = course.course_code == paper["subject_code"]
+    # Papers misprint names: "Object Oriented System" for the code of Object Oriented Programming.
+    close = or_(likeness >= MIN_NAME_SIMILARITY, and_(same_code, likeness >= MISPRINTED_NAME))
+    query = select(course).where(described, close if named else true())
     found = await db.scalar(
         query.where(true() if named else same_code)
         .order_by(same_code.desc().nulls_last(), likeness.desc(), course.regulation_year.desc(), course.department_code)
         .limit(1)
     )
     if found is None:
-        return [], None
+        return [], None, paper["subject_name"]
     rows = await db.scalars(
         select(chunk).where(
             chunk.course_id == found.id,
@@ -94,7 +107,9 @@ async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], s
         _, heading, *body = row.content.split("\n")
         text = "\n".join([heading.partition(": ")[2], *body])
         units.append(Unit(int(row.metadata_json["unit_number"]), text, [float(x) for x in row.embedding]))
-    return units, f"{found.course_code} {found.course_name}, {found.regulation_year} regulation"
+    # All papers of a course are found under one name, however each of them prints it.
+    name = found.course_name if found.course_code == paper["subject_code"] else paper["subject_name"]
+    return units, f"{found.course_code} {found.course_name}, {found.regulation_year} regulation", name
 
 
 async def store(
@@ -105,10 +120,10 @@ async def store(
     vectors: list[list[float]],
 ) -> dict[str, Any]:
     """Saves the paper and returns what to add to its report."""
-    paper = PyqPaper(document_id=document.id, **facts)
+    units, units_from, name = await _units(db, facts)
+    paper = PyqPaper(document_id=document.id, **{**facts, "subject_name": name})
     db.add(paper)
     await db.flush()
-    units, units_from = await _units(db, facts)
     rows = []
     for position, (question, vector) in enumerate(zip(questions, vectors, strict=True)):
         unit, topic = tag(question["question_text"], vector, units)
@@ -245,10 +260,43 @@ async def _find(
     return rows, total, course, await _topics(db, rules) if course else []
 
 
-async def on_topic(db: AsyncSession, user: CurrentUser, course: str, topic: str, limit: int) -> list[Row]:
-    """The questions of one course that are closest to a topic."""
-    rows, _, _, _ = await _find(db, user, PaperSearch(query=topic[:300], subject=course[:255], limit=limit))
-    return rows
+async def on_topic(db: AsyncSession, user: CurrentUser, course: str, names: Sequence[str], limit: int) -> list[Row]:
+    """The questions of one course that are closest to a topic. The names of the topic count in their order."""
+    found: dict[UUID, Row] = {}
+    for name in names:
+        asked = PaperSearch(query=name[:300], subject=course[:255], limit=limit)
+        for row in (await _find(db, user, asked))[0]:
+            found.setdefault(row[0].id, row)
+        if len(found) >= limit:
+            break
+    # Questions that name the topic come before those that only sound alike.
+    named = [row for row in found.values() if any(_says(row[0].question_text, name) for name in names)]
+    others = [row for row in found.values() if all(row is not other for other in named)]
+    return (named + others)[:limit]
+
+
+def _says(text: str, name: str) -> bool:
+    plain = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+    words = [word.removesuffix("s") for word in re.findall(r"[a-z0-9]+", name.lower()) if word not in ("of", "the")]
+    return bool(words) and all(re.search(rf"\b{word}", plain) for word in words)
+
+
+async def newest(db: AsyncSession, user: CurrentUser, course: str, lab: bool) -> tuple[PyqPaper, Document] | None:
+    """The latest paper of a course to practise with. A lab evaluation is only like another one."""
+    name = _course(course, await _subjects(db, user))
+    if name is None:
+        return None
+    kind = PyqPaper.exam_type == "lab_evaluation"
+    row = (
+        await db.execute(
+            select(PyqPaper, Document)
+            .join(Document, Document.id == PyqPaper.document_id)
+            .where(reader_scope(user), func.lower(PyqPaper.subject_name) == name.lower(), kind if lab else ~kind)
+            .order_by(PyqPaper.academic_year.desc(), PyqPaper.exam_type != "end_semester", PyqPaper.id)
+            .limit(1)
+        )
+    ).first()
+    return row._tuple() if row else None
 
 
 async def _ranked(db: AsyncSession, base: Any, query: str, course: str | None) -> list[Row]:
@@ -405,7 +453,8 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     if not rows:
         when = (f" for {branch}" if branch else "") + (f" from {wanted.paper_year}" if wanted.paper_year else "")
         return Found(missing=f"I found no question about {about}{when} in the papers that have been added", final=True)
-    evidence, lines, sources = [], [], {}
+    evidence, sources = [], {}
+    lines: list[str] = []
     for found, paper, document in rows:
         key = (document.id, found.page_number)
         said = f"{number_of(found)}. {found.question_text}" + (f" [{found.marks} marks]" if found.marks else "")
@@ -419,9 +468,17 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
             if len(found.question_text) <= 320
             else found.question_text[:320].rsplit(" ", 1)[0] + " ..."
         )
-        lines.append(f"- {shown} ({name_of(paper)}{marks}) [{evidence.index(sources[key]) + 1}]")
+        lines.append(f"{len(lines) + 1}. {shown} ({name_of(paper)}{marks}) [{evidence.index(sources[key]) + 1}]")
     more = f"\n\nThe Question papers page shows all {total}, with the original of each." if total > len(rows) else ""
     intro = "This question matches:" if total == 1 else "These questions match:"
     if any(found.ocr_confidence is not None for found, _, _ in rows):
         more += "\n\nSome were read from a scanned page, so check the original for symbols and formulas."
-    return Found(evidence, direct=f"{intro}\n\n" + "\n".join(lines) + more, settled=True)
+    elif any(has_formulas(found.question_text) for found, _, _ in rows):
+        more += f"\n\n{CHECK_FORMULAS}"
+    return Found(
+        evidence,
+        direct=f"{intro}\n\n" + "\n".join(lines) + more,
+        settled=True,
+        questions=[str(row[0].id) for row in rows],
+        choices=["Answer question 1"],
+    )

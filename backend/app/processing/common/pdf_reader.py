@@ -102,6 +102,13 @@ def _course_codes(content: str) -> str:
 MAX_IMAGE_PIXELS = 60_000_000
 
 
+WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def file_kind(mime_type: str) -> str:
+    return "docx" if mime_type == WORD else "pdf"
+
+
 def image_as_pdf(path: Path) -> pymupdf.Document:
     """A photo of a notice as a one-page PDF, so it is read like any scanned page."""
     with pymupdf.open(path) as picture:

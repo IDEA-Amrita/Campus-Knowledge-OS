@@ -33,7 +33,7 @@ from app.models import (
     PyqPaper,
     TimetableEntry,
 )
-from app.processing.common.pdf_reader import ExtractionError
+from app.processing.common.pdf_reader import WORD, ExtractionError
 from app.processing.notices.metadata_extractor import read_notice, title_from_filename
 from app.processing.pipeline import Parsed, parse_file
 from app.services import audit, notice_service, pyq_service
@@ -41,6 +41,7 @@ from app.services import audit, notice_service, pyq_service
 log = structlog.get_logger()
 MIME_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
 PICTURES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  # For notices and papers.
+PAPERS_ONLY = {".docx": WORD}  # Lab questions are often written in Word.
 WITH_PICTURES = ("notice", "pyq")
 INBOXES = (("notices", "notice"), ("pyq", "pyq"))
 SUMMARY_TRIES = 4
@@ -78,6 +79,10 @@ def problem_with(content: bytes, suffix: str, doc_type: str = "") -> str | None:
     if doc_type in WITH_PICTURES and suffix in PICTURES:
         real = content.startswith(b"\xff\xd8\xff" if suffix != ".png" else b"\x89PNG\r\n\x1a\n")
         return None if real else "The file is not a picture"
+    if doc_type == "pyq" and suffix in PAPERS_ONLY:
+        return None if content.startswith(b"PK\x03\x04") else "The file is not a Word document"
+    if doc_type == "pyq" and suffix not in MIME_TYPES:
+        return "Only PDF, Word (.docx), JPG, PNG, text and Markdown files can be added"
     if doc_type in WITH_PICTURES and suffix not in MIME_TYPES:
         return "Only PDF, JPG, PNG, text and Markdown files can be added"
     if suffix not in MIME_TYPES:
@@ -112,7 +117,7 @@ async def add_document(
         "title": title,
         "source_url": source_url,
         "storage_path": key,
-        "mime_type": (MIME_TYPES | PICTURES)[suffix],
+        "mime_type": (MIME_TYPES | PICTURES | PAPERS_ONLY)[suffix],
         "sha256_hash": digest,
         "doc_type": doc_type,
         "source_origin": origin,

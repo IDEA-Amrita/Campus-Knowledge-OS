@@ -46,6 +46,8 @@ class Found:
     unsure: bool = False
     # Worked out from the evidence, such as the days of a study plan, so its dates are not all in there.
     computed: bool = False
+    # The past questions that are listed, in their order.
+    questions: list[str] = field(default_factory=list)
 
 
 def listed(values: Sequence[Any], word: str = "and") -> str:

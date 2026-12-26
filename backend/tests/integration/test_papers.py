@@ -1,18 +1,22 @@
 """Question papers from upload to search and chat. The papers here are made up."""
 
-from uuid import UUID
+import zipfile
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pymupdf
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.config import get_settings
-from app.models import Document, PyqPaper, PyqQuestion
-from app.services import document_service, pyq_service
+from app.models import Document, PyqPaper, PyqQuestion, User
+from app.schemas.auth import CurrentUser
+from app.services import document_service, pyq_service, solution_service
 from tests.integration.test_answers import (  # noqa: F401 - the fixtures are used by name
     ADMIN,
     CSE,
     ECE,
+    Script,
     WordVectors,
     ask,
     llm,
@@ -141,6 +145,37 @@ async def test_reading_again_replaces_the_questions(client, sign_in, db):
     assert await db.scalar(select(func.count(PyqPaper.id))) == 1
 
 
+async def test_a_word_file_is_read_as_a_paper_only(client, sign_in, tmp_path):
+    lines = paper().split("\n")
+    body = "".join(f"<w:p><w:r><w:t>{line}</w:t></w:r></w:p>" for line in lines)
+    name = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    kinds = "http://schemas.openxmlformats.org/package/2006"
+    office = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    with zipfile.ZipFile(tmp_path / "paper.docx", "w") as made:
+        made.writestr(
+            "[Content_Types].xml",
+            f'<Types xmlns="{kinds}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-'
+            f'package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="{office}.main+xml"/></Types>',
+        )
+        made.writestr(
+            "_rels/.rels",
+            f'<Relationships xmlns="{kinds}/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+        )
+        made.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="{kinds}/relationships"/>')
+        made.writestr("word/document.xml", f'<w:document xmlns:w="{name}"><w:body>{body}</w:body></w:document>')
+    admin = await sign_in(ADMIN)
+    content = (tmp_path / "paper.docx").read_bytes()
+    await upload(client, admin, content, filename="paper.docx")
+    found = await search(client, admin, query="deadlock detection")
+    assert "Explain deadlock detection" in found["items"][0]["text"]
+    files = {"file": ("notice.docx", content, office)}
+    refused = await client.post(
+        "/admin/documents/upload", data={"doc_type": "campus"}, files=files, headers=admin["headers"]
+    )
+    assert refused.status_code >= 400
+
+
 async def test_the_chat_lists_questions_without_a_model(client, sign_in):
     admin, student = await sign_in(ADMIN), await sign_in(CSE)
     assert (
@@ -164,3 +199,105 @@ async def test_papers_dropped_into_the_folder(tmp_path, monkeypatch, db):
     document = await db.scalar(select(Document))
     assert (document.doc_type, document.source_origin) == ("pyq", "watched_folder")
     assert await document_service.ingest(document.id) == "indexed"
+
+
+class Reviewer(Script):
+    """Says what the test tells it, one answer for each solution."""
+
+    def __init__(self, *said: list[str]):
+        self.said = list(said)
+
+    async def generate_json(self, system_prompt, user_prompt, response_schema, temperature=0.0):
+        return response_schema(mistakes=self.said.pop(0) if self.said else [])
+
+
+async def test_a_listed_question_is_solved_and_labelled(client, sign_in, llm, monkeypatch, db):
+    monkeypatch.setattr(solution_service, "get_llm", lambda careful=False, review=False: Reviewer() if review else llm)
+    llm.answer = "Use dp[1] = 2. Then stop."
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    document = await upload(client, admin)
+
+    async def say(message, chat=None, who=student):
+        body = {"message": message, "conversation_id": chat}
+        return (await client.post("/chat", headers=who["headers"], json=body)).json()
+
+    listed = await say("previous year questions on deadlock in dbms")
+    chat = listed["conversation_id"]
+    assert "1. Explain deadlock" in listed["answer"] and listed["suggestions"] == ["Answer question 1"]
+    solved = await say("answer the first qn", chat)
+    assert solved["intent"] == "solution" and "Written by AI" in solved["answer"]
+    assert "dp[1] = 2" in solved["answer"] and "> Explain deadlock" in solved["answer"]
+    assert [item["page"] for item in solved["citations"]] == [1]
+    assert "Explain deadlock" in llm.prompts[-1] and "student" not in llm.prompts[-1].lower()
+
+    asked = len(llm.prompts)
+    assert (await say("answer the first qn", chat))["answer"] == solved["answer"]
+    assert len(llm.prompts) == asked  # The same question is not worked out twice.
+    following = await say("next question answer", chat)
+    assert "> Explain deadlock" in following["answer"] and following["answer"] != solved["answer"]
+    assert "Which question" in (await say("solve question 40", chat))["answer"]
+    named = await say("explain the prevention one", chat)
+    assert "> Explain deadlock prevention." in named["answer"]
+
+    # The access is checked again when the question is opened.
+    await db.execute(update(Document).where(Document.id == UUID(document)).values(permitted_departments=["ECE"]))
+    await db.commit()
+    assert (await say("answer the first qn", chat))["abstained"]
+
+
+async def test_other_messages_are_no_requests_for_a_solution(db):
+    student = CurrentUser.model_validate(await db.scalar(select(User).where(User.email == CSE)))
+    history = [SimpleNamespace(role="assistant", evidence={"questions": [str(uuid4()), str(uuid4())]})]
+    older = [*history, SimpleNamespace(role="assistant", evidence={})]
+    for text in (
+        "previous year questions on joins",
+        "explain the first year fees",
+        "how to answer the first semester exam",
+    ):
+        assert await solution_service.wanted(db, student, text, history) is None, text
+    assert await solution_service.wanted(db, student, "answer the first qn", []) is None
+    assert (await solution_service.wanted(db, student, "answer the first qn", older))[1] == 1
+    for text, number in (
+        ("solve q2", 2),
+        ("ans 2nd question", 2),
+        ("solution for the last one", 2),
+        ("answer it", None),
+    ):
+        assert (await solution_service.wanted(db, student, text, history))[1] == number, text
+
+
+async def test_wrong_sums_of_a_solution_are_corrected_or_named(client, sign_in, monkeypatch):
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    await upload(client, admin)
+    drafts: list[str] = []
+    prompts: list[str] = []
+
+    class Tutor(Script):
+        async def stream_text(self, system_prompt, user_prompt, temperature=0.1):
+            prompts.append(user_prompt)
+            yield drafts.pop(0)
+
+    reviewer = Reviewer()
+    monkeypatch.setattr(
+        solution_service, "get_llm", lambda careful=False, review=False: reviewer if review else Tutor()
+    )
+
+    async def solve(number, *written):
+        drafts[:] = written
+        body = {"message": "previous year questions on deadlock in dbms"}
+        chat = (await client.post("/chat", headers=student["headers"], json=body)).json()["conversation_id"]
+        body = {"message": f"answer question {number}", "conversation_id": chat}
+        return (await client.post("/chat", headers=student["headers"], json=body)).json()["answer"]
+
+    answer = await solve(1, "x = 12 / 4 = 5", "x = 12 / 4 = 3")
+    assert "= 3" in answer and "= 5" not in answer and "did not add up" not in answer
+    assert "the left side is 3" in prompts[1]
+    answer = await solve(2, "x = 12 / 4 = 5", "x = 12 / 4 = 6", "x = 12 / 4 = 7")
+    assert "did not add up" in answer and "12 / 4 = 7" in answer
+    reviewer.said = [["Step 3 comes after step 1."], []]
+    answer = await solve(2, "T1 reads first.", "T2 reads first.")
+    assert "T2 reads first." in answer and "doubts" not in answer and "Step 3 comes after step 1." in prompts[-1]
+    monkeypatch.setattr(solution_service, "VERSION", "doubted")
+    reviewer.said = [["Wrong order."]] * 3
+    answer = await solve(2, "T1 reads first.", "T1 reads first!", "T1 still reads first.")
+    assert "A second AI check doubts" in answer and "- Wrong order." in answer

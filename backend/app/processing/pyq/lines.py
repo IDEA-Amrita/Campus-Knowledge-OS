@@ -1,5 +1,6 @@
 """The printed lines of a question paper with their place on the page. Scans go through Tesseract."""
 
+import re
 import shutil
 import subprocess
 from collections.abc import Iterable
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from app.processing.common.pdf_reader import ExtractionError, _whitened, image_as_pdf
+from app.processing.common.pdf_reader import ExtractionError, _whitened, file_kind, image_as_pdf
 
 MIN_LETTERS = 25
 MAX_PAGES = 60
@@ -89,6 +90,53 @@ def _recognised(page: pymupdf.Page) -> list[Word]:
     return words
 
 
+_POWER = re.compile(r"([^\W\d_]_\w) ([23])(?=[\s),]|$)")
+
+
+_HOLDS = re.compile(r"[\w)\]]$")  # What can have a power or an index. A sign such as a product can not.
+
+
+def _typed_words(page: pymupdf.Page) -> list[Word]:
+    """The words of a typed page. Raised and lowered characters are marked, or x\u00b3 would read as x3."""
+    plain: list[Word] = [((x0, y0, x1, y1), word, None) for x0, y0, x1, y1, word, *_ in page.get_text("words")]
+    whole = page.rect.width * page.rect.height
+    # The hidden text of a scan has sizes that mean nothing.
+    if any(pymupdf.Rect(item["bbox"]).get_area() > 0.5 * whole for item in page.get_image_info()):
+        return plain
+    words: list[Word] = []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            characters = [
+                (item["c"], span["size"], item["origin"][1], item["bbox"])
+                for span in line["spans"]
+                for item in span["chars"]
+            ]
+            if line["dir"] != (1.0, 0.0):
+                continue
+            size = max((height for char, height, _, _ in characters if not char.isspace()), default=0)
+            text, box, level, base = "", None, "", 0.0
+            for char, height, bottom, place in [*characters, (" ", size, 0.0, (0, 0, 0, 0))]:
+                if char.isspace():
+                    if text and box:
+                        words.append((box, text, None))
+                    text, box, level = "", None, ""
+                    continue
+                small = height < 0.8 * size
+                now = (
+                    ("^" if bottom < base - 0.1 * size else "_" if bottom > base + 0.05 * size else "") if small else ""
+                )
+                if now and now != level and _HOLDS.search(text) and char.isalnum() | (char in "+-\u2212()*"):
+                    text += now
+                if not small:
+                    base = bottom
+                level = now
+                text += char
+                box = tuple(pymupdf.Rect(box) | pymupdf.Rect(place)) if box else tuple(place)
+    letters = sum(len(re.sub(r"[\^_]", "", word[1])) for word in words)
+    # Text set at an angle is left out above, so a page that has much of it stays as it was.
+    return words if letters >= 0.9 * sum(len(word[1]) for word in plain) else plain
+
+
 def _figures(page: pymupdf.Page) -> list[Box]:
     whole = page.rect.width * page.rect.height
     found = [pymupdf.Rect(image["bbox"]) for image in page.get_image_info()]
@@ -105,7 +153,9 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
         result.lines = [Line(line, 1) for line in content.replace("\x00", "").splitlines() if line.strip()]
         return result
     try:
-        pdf = image_as_pdf(path) if mime_type.startswith("image/") else pymupdf.open(path, filetype="pdf")
+        pdf = (
+            image_as_pdf(path) if mime_type.startswith("image/") else pymupdf.open(path, filetype=file_kind(mime_type))
+        )
     except (pymupdf.FileDataError, RuntimeError, ValueError) as problem:
         raise ExtractionError("The file is damaged and could not be opened") from problem
     with pdf:
@@ -115,7 +165,7 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
             raise ExtractionError(f"The PDF has {pdf.page_count} pages, which is too many for one question paper")
         for number, page in enumerate(pdf, 1):
             result.heights.append(page.rect.height)
-            words: list[Word] = [((x0, y0, x1, y1), word, None) for x0, y0, x1, y1, word, *_ in page.get_text("words")]
+            words = _typed_words(page)
             if sum(len(word[1]) for word in words) < MIN_LETTERS and page.get_images():
                 words = []
                 try:
@@ -129,7 +179,10 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
                 (result.ocr_pages if words else result.unreadable_pages).append(number)
             else:
                 result.figures[number] = _figures(page)
-            result.lines += rows(words, number)
+            found = rows(words, number)
+            for line in found:  # The power of a letter that has an index stands on its own: x_1 2.
+                line.text = _POWER.sub(r"\1^\2", line.text)
+            result.lines += found
     if not result.lines:
         raise ExtractionError("No readable text was found")
     return result

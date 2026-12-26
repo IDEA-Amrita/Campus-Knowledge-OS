@@ -11,8 +11,8 @@ from app.services.class_service import (
     _time_in,
     _window,
     batch_in,
-    spread,
 )
+from app.services.study_service import spread
 
 TODAY = date(2026, 12, 26)  # A Saturday.
 

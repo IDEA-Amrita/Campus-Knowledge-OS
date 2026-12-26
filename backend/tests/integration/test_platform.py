@@ -3,7 +3,9 @@ from unittest.mock import patch
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api.v1.health import WORKER_HEARTBEAT
+from app.core.config import get_settings
 from app.core.redis import get_redis
+from app.main import create_app
 
 
 async def test_health_reports_each_part(client):
@@ -38,3 +40,12 @@ async def test_requests_are_refused_while_sign_outs_cannot_be_checked(client, si
     with patch("app.services.auth_service.is_revoked", side_effect=RedisConnectionError("down")):
         response = await client.get("/auth/me", headers=session["headers"])
     assert response.status_code == 503
+
+
+async def test_the_browser_may_use_every_kind_of_request(client):
+    """The page and the API have different addresses, so the browser asks first."""
+    used = {method.upper() for path in create_app().openapi()["paths"].values() for method in path}
+    for method in used:
+        asked = {"Origin": get_settings().cors_origins[0], "Access-Control-Request-Method": method}
+        response = await client.options("/classes/updates", headers=asked)
+        assert response.status_code == 200, method

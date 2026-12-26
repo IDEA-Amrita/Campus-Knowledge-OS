@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pymupdf
 
+from app.processing.common.pdf_reader import file_kind
+
 MAX_PIXELS = 3000
 
 
@@ -17,7 +19,7 @@ def render_page(
     elif mime_type.startswith("image/"):
         story = pymupdf.open(path)
     else:
-        story = pymupdf.open(path, filetype="pdf")
+        story = pymupdf.open(path, filetype=file_kind(mime_type))
     with story as document:
         if not 1 <= page_number <= document.page_count:
             return None

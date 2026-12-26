@@ -14,6 +14,7 @@ from app.schemas.class_update import (
     RepItem,
     RepList,
     RepRequest,
+    TopicTick,
     UpdateItem,
     UpdateList,
 )
@@ -49,6 +50,12 @@ async def post(body: PostRequest, request: Request, db: DB, user: User) -> Updat
 @router.put("/updates/{update_id}")
 async def change(update_id: UUID, body: PostRequest, request: Request, db: DB, user: User) -> UpdateItem:
     return await class_service.change(db, request, user, update_id, body, class_service.calendar_today())
+
+
+@router.put("/updates/{update_id}/topics")
+async def tick(update_id: UUID, body: TopicTick, db: DB, user: User) -> UpdateItem:
+    """Marks a topic as finished, for this student only. The next study plan leaves it out."""
+    return await class_service.tick(db, user, update_id, body, class_service.calendar_today())
 
 
 @router.delete("/updates/{update_id}", status_code=204)

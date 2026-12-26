@@ -70,10 +70,10 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
         className={`press flex cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-dashed px-4 py-6 text-sm focus-within:border-accent ${over ? "border-accent bg-tint" : "border-line hover:border-soft"}`}
       >
         <FileUp size={18} className="shrink-0 text-accent" aria-hidden />
-        <span className="min-w-0 truncate">{file ? file.name : `Drop a PDF${pictures ? " or photo" : ""} here or choose one (up to 50 MB)`}</span>
+        <span className="min-w-0 truncate">{file ? file.name : `Drop a PDF${kind === "pyq" ? ", Word file or photo" : pictures ? " or photo" : ""} here or choose one (up to 50 MB)`}</span>
         <input
           type="file"
-          accept={pictures ? ".pdf,.jpg,.jpeg,.png,.txt,.md" : ".pdf,.txt,.md"}
+          accept={kind === "pyq" ? ".pdf,.docx,.jpg,.jpeg,.png,.txt,.md" : pictures ? ".pdf,.jpg,.jpeg,.png,.txt,.md" : ".pdf,.txt,.md"}
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className="sr-only"
         />
