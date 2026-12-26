@@ -26,6 +26,13 @@ const actions: Record<string, string> = {
   "notice.verified": "Approved a notice",
   "notice.rejected": "Rejected a notice",
   "notice.reopened": "Reopened a notice",
+  "notice.published": "Official circular published",
+  "class_update.posted": "Posted to a class",
+  "class_update.changed": "Changed a class update",
+  "class_update.withdrawn": "Took back a class update",
+  "class_rep.appointed": "Added a class representative",
+  "class_rep.removed": "Removed a class representative",
+  "account.section_changed": "Chose their section",
   "reminder.created": "Set a reminder",
 };
 

@@ -114,7 +114,35 @@ async def store(db: AsyncSession, document: Document, facts: dict[str, Any], pag
     if facts["actions"]:
         await db.execute(insert(Action), [{**action, "notice_id": notice.id} for action in facts["actions"]])
     await find_revision(db, notice, "\n".join(pages))
+    if document.source_origin == "intranet":
+        await _publish_official(db, notice, document)
     return notice
+
+
+async def _publish_official(db: AsyncSession, notice: Notice, document: Document) -> None:
+    """The college checked a circular before it put it on the intranet, so it goes live at once.
+
+    No person confirmed the dates that were read from it, so they stay marked as unconfirmed.
+    """
+    scope = Audience.model_validate(notice.audience_scope)
+    document.permitted_departments = scope.departments or None
+    document.permitted_roles = [*scope.roles, *STAFF]
+    document.title = notice.title
+    if document.source_url:
+        # The same address holds one circular, so what was there before is replaced.
+        earlier = await db.scalar(
+            select(Notice)
+            .join(Document, Document.id == Notice.document_id)
+            .where(Document.source_url == document.source_url, Notice.id != notice.id, Notice.status == "active")
+            .order_by(Notice.created_at.desc())
+            .limit(1)
+            .with_for_update(of=Notice)
+        )
+        if earlier:
+            earlier.status, notice.supersedes_id = "superseded", earlier.id
+    notice.status, notice.verified_at = "active", datetime.now(UTC)
+    audit.record(db, None, "notice.published", None, "notice", notice.id, source="intranet")
+    await db.flush()
 
 
 def text_of(document: Document) -> str:
@@ -411,14 +439,21 @@ async def listing(db: AsyncSession, user: CurrentUser) -> Found:
     evidence, lines = [], []
     for number, item in enumerate(items, 1):
         notice, document = sources[item.id]
-        evidence.append(evidence_from(document, 1, "Notice", facts_text(notice, actions.get(notice.id, []))))
+        facts = facts_text(notice, actions.get(notice.id, []))
+        ahead = item.next_action
+        # A date that nobody confirmed is only told for an official circular, and says so.
+        unsure = bool(ahead and not ahead.deadline_verified)
+        if ahead and unsure and ahead.deadline:
+            at = f", {ahead.deadline_time:%H:%M}" if ahead.deadline_time else ""
+            facts += f"\n{ahead.action_description} \u2013 {_day(ahead.deadline)}{at}"
+        evidence.append(evidence_from(document, 1, "Notice", facts))
         line = f"- **{item.title}**"
         if item.issue_date:
             line += f", issued {_day(item.issue_date)}"
-        # A deadline that nobody confirmed is not repeated as a fact.
-        if (ahead := item.next_action) and ahead.deadline and ahead.deadline_verified:
+        if ahead and ahead.deadline and not (unsure and notice.admin_verified):
             at = f", {ahead.deadline_time:%H:%M}" if ahead.deadline_time else ""
             line += f". Next date: {_day(ahead.deadline)}{at}"
+            line += " (read automatically, see the circular)" if unsure else ""
         lines.append(f"{line} [{number}]")
     said = (
         "These notices are current for you:" if current else "No notice is open right now. These are the latest ones:"

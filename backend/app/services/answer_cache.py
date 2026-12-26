@@ -35,6 +35,7 @@ async def key_for(db: AsyncSession, user: CurrentUser, message: str, today: date
         user.department_code,
         user.batch_year,
         user.regulation_year,
+        user.section,
         today,
         *documents,
         *sorted(map(str, notices)),

@@ -49,9 +49,22 @@ uv run python scripts/ingest_cli.py --manifest ../data/import/manifest.jsonl
 
 Add a circular on the Documents page, or drop the file into `data/inbox/notices/`. PDFs, scans and photos work. The worker reads the title, dates, venue and audience, usually within 15 seconds, and moves the file to `processed/` (or `refused/`, when it can't be read).
 
-Nothing reaches students yet. An administrator compares what was read with the original under **Check notices**, corrects it and approves it. If the notice looks like a newer version of a live one, the page shows what changed and asks whether it replaces the old one.
+Circulars from the campus intranet go live at once, because the college checked them before it published them. Dates that were read from them say so.
+
+A notice that somebody uploads here doesn't reach students yet. An administrator compares what was read with the original under **Check notices**, corrects it and approves it. If the notice looks like a newer version of a live one, the page shows what changed and asks whether it replaces the old one.
 
 Students then see it if it is meant for their role, department, batch and degree. They can read a short version in English or Tamil and set a reminder, which appears inside the website.
+
+## Class updates
+
+Teachers and class representatives write one line under **Class updates**, such as `jan 7 cse b lab eval 2 daa topics: backtracking, dp`. The page shows what it understood, and the class sees it as soon as it is posted. No language model is involved.
+
+- A teacher can post to any class, with their name shown. A department administrator posts to their department, and a class representative only to their own class.
+- Teachers and administrators choose the class representatives of their department on the same page.
+- Students choose their section once. They see their own class only.
+- Students can ask "which evaluations are there this week?" and then "make a study plan for it". The plan spreads the posted topics over the days that are left and adds past questions on them, when papers of that course are stored.
+
+Teachers can also add notices and question papers for their department on the Documents page. An administrator still approves those notices.
 
 ## Question papers
 
@@ -70,7 +83,7 @@ Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl
 
 Set `INTRANET_SYNC_HOURS=8` to have the worker read the public pages of the campus intranet three times a day. It works without the campus network. A platform administrator sees the last result on the Documents page and can start a check with **Check now**.
 
-- New timetables, exam schedules, calendars and campus pages are added. New circulars wait under Check notices.
+- New timetables, exam schedules, calendars and campus pages are added. New circulars go live at once, and one at the same address replaces the older one.
 - A changed document replaces the one in use, which is hidden, not deleted. A new timetable or curriculum that holds less than half of the old one is refused until an administrator has looked at it.
 - A few pages outside the usual sections were prepared by hand. When one changes, it is listed for a person and never replaced.
 - A page has to be missing three times in a row before it is hidden. Curricula and circulars are never hidden by the check.

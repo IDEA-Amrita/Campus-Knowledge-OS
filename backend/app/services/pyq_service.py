@@ -245,6 +245,12 @@ async def _find(
     return rows, total, course, await _topics(db, rules) if course else []
 
 
+async def on_topic(db: AsyncSession, user: CurrentUser, course: str, topic: str, limit: int) -> list[Row]:
+    """The questions of one course that are closest to a topic."""
+    rows, _, _, _ = await _find(db, user, PaperSearch(query=topic[:300], subject=course[:255], limit=limit))
+    return rows
+
+
 async def _ranked(db: AsyncSession, base: Any, query: str, course: str | None) -> list[Row]:
     """Questions close in meaning and questions with the same words, merged into one ranking."""
     # Questions are stored with the name of their course in front, so the search is written the same way.

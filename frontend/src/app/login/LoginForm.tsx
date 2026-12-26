@@ -11,6 +11,8 @@ const showAccounts = process.env.NODE_ENV === "development" || process.env.NEXT_
 const accounts = [
   ["CSE student", "student.cse@amrita.edu"],
   ["ECE student", "student.ece@amrita.edu"],
+  ["CSE B student", "student.cseb@amrita.edu"],
+  ["CSE B representative", "rep.cseb@amrita.edu"],
   ["CSE faculty", "faculty.cse@amrita.edu"],
   ["CSE administrator", "deptadmin.cse@amrita.edu"],
   ["Platform administrator", "admin@amrita.edu"],

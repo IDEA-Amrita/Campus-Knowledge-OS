@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Documents" };
 
 export default function AdminPage() {
   return (
-    <AppShell roles={["department_admin", "platform_admin"]}>
+    <AppShell roles={["faculty", "department_admin", "platform_admin"]}>
       <Documents />
     </AppShell>
   );

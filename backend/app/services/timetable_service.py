@@ -163,6 +163,12 @@ async def timetable(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: 
     if semester is None and (batch := wanted.batch_year or (user.batch_year if not wanted.programme else None)):
         semester = current_semester(batch, today)
     section = (wanted.section or "").upper() or None
+    mine = (
+        user.section and code == user.department_code and user.batch_year
+        and semester == current_semester(user.batch_year, today) and not wanted.all_sections
+    )  # fmt: skip
+    if section is None and mine and any(row.section == user.section for row in options if row.semester == semester):
+        section = user.section
     chosen = [row for row in options if semester in (None, row.semester) and section in (None, row.section)]
     if not chosen:
         name = " ".join(filter(None, [code, section, f"semester {semester}" if semester else None]))

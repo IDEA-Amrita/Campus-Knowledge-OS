@@ -50,6 +50,7 @@ export function Account() {
     ["Role", roleNames[user.role]],
     ["Department", user.department_code],
     ["Batch", user.batch_year],
+    ["Section", user.section],
     ["Regulation", user.regulation_year],
   ].filter(([, value]) => value);
 

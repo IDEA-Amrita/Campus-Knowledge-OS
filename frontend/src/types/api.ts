@@ -9,6 +9,8 @@ export interface User {
   department_code: string | null;
   regulation_year: string | null;
   batch_year: number | null;
+  section: string | null;
+  is_class_rep: boolean;
 }
 
 export interface TokenResponse {
@@ -312,4 +314,61 @@ export interface SyncReport {
   papers: number;
   failed: string[];
   waiting: string[];
+}
+
+export type UpdateKind = "evaluation" | "assignment" | "class_change" | "other";
+
+export interface ClassUpdate {
+  id: string;
+  department_code: string;
+  batch_year: number;
+  section: string | null;
+  kind: UpdateKind;
+  title: string;
+  course_code: string | null;
+  course_name: string | null;
+  topics: string | null;
+  due_date: string;
+  due_time: string | null;
+  venue: string | null;
+  details: string | null;
+  posted_name: string;
+  created_at: string;
+  can_edit: boolean;
+}
+
+/** What was understood from one typed line. */
+export interface UpdateDraft {
+  kind: UpdateKind;
+  title: string;
+  course: string | null;
+  topics: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  venue: string | null;
+  details?: string | null;
+  department_code: string | null;
+  batch_year: number | null;
+  section: string | null;
+}
+
+export interface ClassOption {
+  department_code: string;
+  batch_year: number;
+  semester: number;
+  sections: string[];
+}
+
+export interface PostingChoices {
+  can_post: boolean;
+  can_appoint: boolean;
+  classes: ClassOption[];
+}
+
+export interface Representative {
+  id: string;
+  full_name: string;
+  email: string;
+  batch_year: number | null;
+  section: string | null;
 }

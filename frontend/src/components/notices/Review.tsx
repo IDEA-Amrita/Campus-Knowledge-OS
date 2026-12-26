@@ -432,7 +432,7 @@ function Editor({ notice, onDecided }: { notice: NoticeReview; onDecided: () => 
         <div className="mt-6 border-t border-line pt-5">
           {open > 0 && (
             <p className="mb-3 text-sm text-warn">
-              {open === 1 ? "1 line isn't" : `${open} lines aren't`} checked. Students will see {open === 1 ? "it" : "them"} marked as not confirmed.
+              {open === 1 ? "1 line isn't" : `${open} lines aren't`} checked. Students will see {open === 1 ? "it" : "them"} marked as read automatically.
             </p>
           )}
           <div className="flex gap-2 text-sm">

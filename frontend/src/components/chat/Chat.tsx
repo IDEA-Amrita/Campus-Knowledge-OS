@@ -22,9 +22,11 @@ const examples = [
 
 export function Chat() {
   const { user } = useAuth();
-  const wanted = useSearchParams().get("c");
+  const address = useSearchParams();
+  const wanted = address.get("c");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
+  // A link from another page can bring a question. The reader sends it.
+  const [draft, setDraft] = useState(address.get("q")?.slice(0, 500) ?? "");
   const [status, setStatus] = useState("");
   const [writing, setWriting] = useState("");
   const [busy, setBusy] = useState(false);

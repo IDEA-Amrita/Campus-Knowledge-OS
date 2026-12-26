@@ -22,7 +22,8 @@ _number = count(1)
     ("path", "allowed"),
     [
         ("/auth/me", set(ROLES)),
-        ("/admin/documents", {"department_admin", "platform_admin"}),
+        ("/admin/documents", {"faculty", "department_admin", "platform_admin"}),
+        ("/admin/notices/pending", {"department_admin", "platform_admin"}),
         ("/admin/audit-log", {"platform_admin"}),
     ],
 )
@@ -101,6 +102,8 @@ async def test_an_account_without_a_department_gets_no_department_documents(db, 
 async def test_department_administrators_manage_only_their_own(client, sign_in, documents):
     seen = await client.get("/admin/documents", headers=(await sign_in(ROLES["department_admin"]))["headers"])
     assert {item["filename"] for item in seen.json()["items"]} == {"cse"}
+    teacher = await client.get("/admin/documents", headers=(await sign_in(ROLES["faculty"]))["headers"])
+    assert teacher.json()["items"] == []  # Teachers follow only what they added themselves.
     everything = await client.get("/admin/documents", headers=(await sign_in(ROLES["platform_admin"]))["headers"])
     assert everything.json()["total"] == len(documents)
 

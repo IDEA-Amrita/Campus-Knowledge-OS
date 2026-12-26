@@ -88,7 +88,8 @@ async def test_new_changed_and_unchanged(check, pages, db):
     assert (bus.title, bus.status, bus.source_origin) == ("Bus routes", "indexed", "intranet")
     (circular,) = await versions(db, "/2026/Circular/Fee.pdf")
     notice = await db.scalar(select(Notice).where(Notice.document_id == circular.id))
-    assert notice.status == "pending_verification"  # Nobody sees it before a person approves it.
+    # The college checked it before publishing it. The dates that were read still say that nobody confirmed them.
+    assert (notice.status, notice.admin_verified) == ("active", False)
 
     second = await check()
     assert (second.added, second.changed, second.read) == (0, 0, [])
@@ -106,19 +107,18 @@ async def test_new_changed_and_unchanged(check, pages, db):
     assert (old.status, new.status) == ("indexed", "discarded")
 
 
-async def test_a_changed_circular_keeps_the_approved_one(check, pages, db):
+async def test_a_changed_circular_replaces_the_one_at_the_same_address(check, pages, db):
     pages["/2026/Circular/Fee.pdf"] = pdf(["Circular two\nPay the fee by 6 January 2027."])
     await check()
     (approved,) = await versions(db, "/2026/Circular/Fee.pdf")
     notice = await db.scalar(select(Notice).where(Notice.document_id == approved.id))
-    notice.status = "active"
-    await db.commit()
+    assert notice.status == "active"
     pages["/2026/Circular/Fee.pdf"] = pdf(["Circular two\nPay the fee by 9 January 2027."])
     await check()
     old, new = await versions(db, "/2026/Circular/Fee.pdf")
     assert old.status == new.status == "indexed"
-    states = await db.scalars(select(Notice.status).where(Notice.document_id.in_([old.id, new.id])))
-    assert sorted(states) == ["active", "pending_verification"]
+    states = await db.execute(select(Notice.document_id, Notice.status).where(Notice.document_id.in_([old.id, new.id])))
+    assert dict(states.all()) == {old.id: "superseded", new.id: "active"}
 
 
 async def test_a_page_is_hidden_only_after_it_was_missing_three_times(check, pages, db):

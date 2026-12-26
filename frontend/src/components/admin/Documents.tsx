@@ -71,7 +71,7 @@ export function Documents() {
   return (
     <DataPage
       title="Documents"
-      description="Everything the assistant can draw on."
+      description={user?.role === "faculty" ? "Notices and question papers you added for your department." : "Everything the assistant can draw on."}
       path="/admin/documents"
       columns={columns}
       version={version}

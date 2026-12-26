@@ -27,6 +27,7 @@ from app.services import (
     answer_cache,
     audit,
     calendar_service,
+    class_service,
     currency,
     directory_service,
     food_service,
@@ -116,6 +117,8 @@ def _about(user: CurrentUser, today: date) -> str:
     if user.batch_year:
         semester = lookup_service.current_semester(user.batch_year, today)
         known.append(f"batch {user.batch_year}, now in semester {semester}")
+    if user.section:
+        known.append(f"section {user.section}")
     if user.regulation_year:
         known.append(f"regulation {user.regulation_year}")
     return f"TODAY {today:%A} {today.day} {today:%B %Y}\nTHE STUDENT {', '.join(known)}"
@@ -206,7 +209,9 @@ async def _answer(
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
-    off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA)) if only is None else None
+    off = await class_service.asked_about(db, user, message, previous, today) if only is None else None
+    if off is None and only is None:
+        off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA))
     if off is None and only is None:
         off = await calendar_service.asked_about(db, user, message, today)
     if off is None and only is None:
@@ -215,14 +220,15 @@ async def _answer(
     if off and (off.ask or off.missing):
         reason = f"{off.missing}." if off.missing else None
         plain_reply = Answer(answer=off.ask, abstained=off.ask is None, abstention_reason=reason, intent="campus")
-        yield "answer", (plain_reply.model_copy(update={"suggestions": off.choices}), [])
+        yield "answer", (plain_reply.model_copy(update={"suggestions": off.choices, "lookups": noted_off}), [])
         return
-    if off and (ready := _from_records(off.direct, off.evidence, "campus", noted_off)):
+    if off and (ready := _from_records(off.direct, off.evidence, "campus", noted_off, off.computed)):
+        ready = ready.model_copy(update={"suggestions": off.choices})
         yield "answer", (ready, off.evidence)
         return
     plain = calendar_service.with_weekday(message, today)
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
-    if previous and previous.get("tool") == "canteen":
+    if previous and previous.get("tool") in ("canteen", "class_updates"):
         previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
@@ -520,11 +526,13 @@ def _confirmed(checked: grounded.Checked, evidence: list[Evidence], intent: str,
     )
 
 
-def _from_records(direct: str | None, evidence: list[Evidence], intent: str, lookups: list[Any]) -> Answer | None:
+def _from_records(
+    direct: str | None, evidence: list[Evidence], intent: str, lookups: list[Any], computed: bool = False
+) -> Answer | None:
     """The answer made without a language model. It passes the same check as a written one."""
     if direct is None:
         return None
-    checked = grounded.check(direct, "", evidence)
+    checked = grounded.check(direct, direct if computed else "", evidence)
     return None if checked.problem else _confirmed(checked, evidence, intent, lookups)
 
 

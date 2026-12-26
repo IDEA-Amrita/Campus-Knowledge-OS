@@ -69,7 +69,7 @@ export function RemindMe({ noticeId, action }: { noticeId: string; action: Notic
           </h2>
           <p className="mt-1.5 text-sm text-soft">
             {action.action_description.replace(/\.$/, "")}. Last date {deadline(day, action.deadline_time)}
-            {!action.deadline_verified && ", not confirmed by the administration"}.
+            {!action.deadline_verified && ", read automatically from the circular"}.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {choices

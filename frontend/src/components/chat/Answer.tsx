@@ -109,7 +109,7 @@ function Sources({ citations, onOpen }: Pick<Props, "onOpen"> & { citations: Cit
     >
       <FileText size={14} className="shrink-0 text-accent" aria-hidden />
       <span className="truncate">{citation.document_name}</span>
-      <span className="shrink-0 text-soft">{citation.live ? "website" : `p. ${citation.page}`}</span>
+      <span className="shrink-0 text-soft">{citation.live ? (citation.source_url?.startsWith("/") ? "open" : "website") : `p. ${citation.page}`}</span>
     </button>
   ));
 }
