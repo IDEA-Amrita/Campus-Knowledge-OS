@@ -64,6 +64,11 @@ class Settings(BaseSettings):
 
     # The public ordering site of the canteens. Leave it empty to turn their menus off.
     canteen_site: str = "https://canteen.amrita.ac.in"
+    # Hours between two checks of the campus intranet for new and changed documents. 0 turns them off.
+    intranet_sync_hours: int = Field(default=0, ge=0, le=168)
+    # New question papers added in one check, and which ones: a pattern for their names, or empty for all of them.
+    papers_per_check: int = Field(default=0, ge=0, le=200)
+    papers_match: str = ""
     allowed_origins: str = "http://localhost:3000"
 
     @field_validator("jwt_secret_key")

@@ -11,7 +11,7 @@ from app.models.base import Base, Identified
 # "campus" holds timetables, exam schedules, hostel, transport and similar public information.
 DOC_TYPES = ("curriculum", "notice", "pyq", "campus")
 STATUSES = ("pending", "processing", "indexed", "failed", "discarded")
-ORIGINS = ("admin_upload", "watched_folder", "cli_seed")
+ORIGINS = ("admin_upload", "watched_folder", "cli_seed", "intranet")
 
 
 class Document(Identified, Base):

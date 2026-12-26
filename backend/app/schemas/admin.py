@@ -28,6 +28,23 @@ class DocumentStatus(DocumentItem, Envelope):
     metadata_json: dict[str, Any]
 
 
+class SyncReport(Envelope):
+    """The last check of the campus intranet."""
+
+    every_hours: int  # 0 means that it only runs when somebody asks.
+    state: str
+    started: datetime | None
+    finished: datetime | None
+    problem: str | None
+    checked: int
+    added: int
+    changed: int
+    removed: int
+    papers: int
+    failed: list[str]
+    waiting: list[str]
+
+
 class UploadResponse(Envelope):
     document_id: UUID
     duplicate: bool

@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { DataPage, when, type Column } from "@/components/admin/DataPage";
+import { IntranetCheck } from "@/components/admin/IntranetCheck";
 import { Upload } from "@/components/admin/Upload";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import type { DocumentItem } from "@/types/api";
 
 const kinds = { curriculum: "Curriculum", notice: "Notice", pyq: "Question paper", campus: "Campus information" };
@@ -23,6 +25,7 @@ const noticeStates = {
 } as const;
 
 export function Documents() {
+  const { user } = useAuth();
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const reload = () => setVersion((count) => count + 1);
@@ -75,6 +78,7 @@ export function Documents() {
       unfinished={(d) => d.status === "pending" || d.status === "processing"}
       empty="No documents yet. Add the first one above."
     >
+      {user?.role === "platform_admin" && <IntranetCheck onFinished={reload} />}
       <Upload onAdded={reload} />
       {error && (
         <p role="alert" className="mt-4 text-sm text-bad">

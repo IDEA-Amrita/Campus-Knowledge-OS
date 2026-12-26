@@ -18,7 +18,7 @@ from urllib.parse import urljoin
 import httpx
 
 PAGE = "https://intranet.cb.amrita.edu/TimeTable/Faculty/"
-AGENT = "campus-knowledge-os"
+AGENT = "Mozilla/5.0 (compatible; document reader)"
 
 
 def main() -> int:

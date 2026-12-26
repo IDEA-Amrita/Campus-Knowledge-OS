@@ -1,4 +1,5 @@
 import re
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -12,16 +13,41 @@ from app.api.deps import DB, Admin, PlatformAdmin
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.models import AuditLog, Document, Notice, User
-from app.schemas.admin import AuditItem, AuditList, DocumentItem, DocumentList, DocumentStatus, UploadResponse
+from app.schemas.admin import (
+    AuditItem,
+    AuditList,
+    DocumentItem,
+    DocumentList,
+    DocumentStatus,
+    SyncReport,
+    UploadResponse,
+)
 from app.schemas.auth import CurrentUser, Role
 from app.schemas.notice import NoticeStatus, PendingItem, PendingList, ReviewItem, VerifyRequest
 from app.schemas.pyq import ExamKind
-from app.services import audit, document_service, notice_service
+from app.services import audit, document_service, notice_service, sync_service
 from app.services.rbac import DocType, manager_scope
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+
+
+@router.get("/sync")
+async def sync_report(request: Request, _: PlatformAdmin) -> SyncReport:
+    """What the last check of the campus intranet changed."""
+    last = asdict(await sync_service.report())
+    every = get_settings().intranet_sync_hours
+    return SyncReport.model_validate({**last, "every_hours": every, "request_id": request.state.request_id})
+
+
+@router.post("/sync", status_code=202)
+async def sync_now(request: Request, db: DB, user: PlatformAdmin) -> SyncReport:
+    """Has the intranet checked now instead of at the next regular time."""
+    await sync_service.ask()
+    audit.record(db, request, "intranet.check_asked", user.id)
+    await db.commit()
+    return await sync_report(request, user)
 
 
 @router.get("/documents")

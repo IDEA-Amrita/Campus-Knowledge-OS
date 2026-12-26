@@ -297,3 +297,19 @@ export interface WeekView {
   source_url: string | null;
   advisors: string[];
 }
+
+/** The last check of the campus intranet. */
+export interface SyncReport {
+  every_hours: number;
+  state: "never" | "running" | "done" | "failed";
+  started: string | null;
+  finished: string | null;
+  problem: string | null;
+  checked: number;
+  added: number;
+  changed: number;
+  removed: number;
+  papers: number;
+  failed: string[];
+  waiting: string[];
+}

@@ -12,6 +12,9 @@ os.environ.update(
     POSTGRES_URL=TEST_POSTGRES_URL,
     REDIS_URL=os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15"),
     JWT_SECRET_KEY=secrets.token_hex(32),
+    INTRANET_SYNC_HOURS="0",
+    PAPERS_PER_CHECK="0",
+    PAPERS_MATCH="",
     CANTEEN_SITE="",  # No test may call another website.
 )
 
