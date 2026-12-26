@@ -1,6 +1,7 @@
 """Language models behind one interface. Free services run out or get busy, so several stand in for each other."""
 
 import asyncio
+import re
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
@@ -16,16 +17,18 @@ log = structlog.get_logger()
 T = TypeVar("T", bound=BaseModel)
 TIMEOUT_SECONDS = 45  # For a whole answer.
 GROQ_URL = "https://api.groq.com/openai/v1"
+MISTRAL_URL = "https://api.mistral.ai/v1"
 FIRST_REPLY_SECONDS = 7  # A model that is slower than this is busy; the next one is asked.
 COOLDOWN_SECONDS = 45
-LONGEST_WAIT_SECONDS = 12
+LONGEST_WAIT_SECONDS = 20  # Free plans count words per minute, so waiting a little often helps.
+LONGEST_REST_SECONDS = 1800
 SLOW_COOLDOWN_SECONDS = 300  # A model that hangs costs the reader time, so it rests longer.
 
 
-FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "custom"]
+FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "mistral", "custom"]
 # Gemini writes better Tamil, and nobody is watching a cursor while it does.
-WRITER_ORDER = ["main", "fast", "backup", "groq", "groq_backup", "custom"]
-MAIN_ORDER = ["groq", "fast", "groq_backup", "backup", "main", "groq_fast", "custom"]
+WRITER_ORDER = ["main", "fast", "backup", "groq", "groq_backup", "mistral", "custom"]
+MAIN_ORDER = ["groq", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
 
 
 class LLMUnavailable(Exception):
@@ -131,6 +134,11 @@ class OpenAICompatProvider(LLMProvider):
 def _rest_seconds(error: Exception) -> float:
     if isinstance(error, TimeoutError):
         return SLOW_COOLDOWN_SECONDS
+    if getattr(error, "status_code", None) in (401, 402, 403):
+        return LONGEST_REST_SECONDS  # A key or plan that is refused won't work a minute later.
+    # Gemini names the wait only in its message. For a used up daily allowance that is hours, not a minute.
+    if delay := re.search(r"'retryDelay': '(\d+)(?:\.\d+)?s'", str(error)):
+        return min(int(delay[1]) + 1, LONGEST_REST_SECONDS)
     headers = getattr(getattr(error, "response", None), "headers", None) or {}
     try:
         return min(float(headers.get("retry-after", COOLDOWN_SECONDS)), SLOW_COOLDOWN_SECONDS)
@@ -209,6 +217,8 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
         providers["groq"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, reasoning_effort="low")
         providers["groq_fast"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_fast_model, reasoning_effort="low")
         providers["groq_backup"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_backup_model)
+    if key := settings.mistral_api_key.get_secret_value():
+        providers["mistral"] = OpenAICompatProvider(MISTRAL_URL, key, settings.mistral_model)
     if settings.llm_base_url:
         providers["custom"] = OpenAICompatProvider(
             settings.llm_base_url, settings.llm_api_key.get_secret_value(), settings.llm_model

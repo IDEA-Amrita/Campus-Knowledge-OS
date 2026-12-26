@@ -1,5 +1,6 @@
 """Hybrid search: passages close in meaning and passages with the same words, merged into one ranking."""
 
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -11,10 +12,20 @@ from sqlalchemy.orm import defer
 from app.ai.embeddings import get_embeddings
 from app.models import CampusChunk, CurriculumChunk, Document, NoticeChunk
 from app.schemas.auth import CurrentUser
+from app.services import currency
 from app.services.rbac import reader_scope
 
 Area = Literal["curriculum", "campus", "notices"]
 CANDIDATES = 24
+PREFERRED = 1.15  # For the kind of document a question seems to be about. Only a guess, so the others count too.
+# Every document is about this university, so its name in a question only pulls in pages that print it large.
+_UNIVERSITY = re.compile(
+    r"[,\s]*(?:\b(?:at|in|of|from|for|by)\s+)?(?:the\s+)?\bamrita\s+(?:vishwa\s+vidyapeetham|university)\b"
+    r"(?:[,\s]+coimbatore\b(?:\s+campus\b)?)?",
+    re.IGNORECASE,
+)
+# The foot of every page saved from the campus website.
+_WEB_FOOTER = re.compile(r"\n\s*Follow us\s*\n\s*on social media\b.*", re.DOTALL)
 _MODELS: dict[Area, Any] = {
     "curriculum": CurriculumChunk,
     "campus": CampusChunk,
@@ -33,6 +44,28 @@ class Evidence:
     content: str
     source_url: str | None
     similarity: float | None = None
+    # The year a campus document is from, when it says so.
+    year: int | None = None
+    # The kind of document. Exact lookups leave it out.
+    area: str | None = None
+
+
+def plain_query(query: str) -> str:
+    short = _UNIVERSITY.sub("", query).strip()
+    return short if re.search(r"\w{3}", short) else query
+
+
+def is_noise(content: str) -> bool:
+    """Whether a passage is only the marks a scanner made of a stamp, a logo or handwriting."""
+    body = content.partition("\n")[2]
+    letters = len(re.findall(r"[^\W\d_]", body))
+    marks = len(re.findall(r"[*{}\\&;'\"^~=<>!\[\]]", body))
+    if marks > letters * 0.25:
+        return True
+    if len(re.findall(r"\d", body)) * 5 > letters:
+        return False  # A table of numbers.
+    words = re.findall(r"[^\W\d_]+", body)
+    return len(body) < 120 and len(words) >= 6 and sum(map(len, words)) / len(words) < 2.6
 
 
 async def search(
@@ -44,14 +77,22 @@ async def search(
     limit: int,
     min_similarity: float,
     document_ids: list[UUID] | None = None,
+    prefer: Area | None = None,
+    asked: str | None = None,
 ) -> list[Evidence]:
-    """Empty when nothing the reader may open is close enough to the question."""
+    """Empty when nothing the reader may open is close enough to the question.
+
+    "asked" is the reader's own wording. A year in it asks for an older edition on purpose.
+    """
+    query = plain_query(query)
     vector = await get_embeddings().embed_query(query)
     # Keep looking through the index when the access rules reject the first matches.
     await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
     any_word = func.to_tsquery("english", func.replace(cast(func.plainto_tsquery("english", query), Text), "&", "|"))
     scores: dict[UUID, float] = {}
     found: dict[UUID, tuple[Any, Document, float]] = {}
+    wording = f"{query} {asked or ''}"
+    outdated = await currency.replaced(db, user, wording) if "campus" in areas else set()
     for area in areas:
         model = _MODELS[area]
         distance = model.embedding.cosine_distance(vector).label("distance")
@@ -61,6 +102,8 @@ async def search(
             .where(reader_scope(user))
             .options(defer(model.embedding), defer(model.search))
         )
+        if outdated and area == "campus":
+            base = base.where(model.document_id.not_in(outdated))
         if document_ids is not None:
             base = base.where(model.document_id.in_(document_ids))
         by_meaning = base.order_by(distance).limit(CANDIDATES)
@@ -70,8 +113,12 @@ async def search(
             .limit(CANDIDATES)
         )
         for ranking in (by_meaning, by_words):
-            for rank, (chunk, document, away) in enumerate((await db.execute(ranking)).all()):
-                scores[chunk.id] = scores.get(chunk.id, 0) + 1 / (60 + rank)
+            rows = [
+                row for row in (await db.execute(ranking)).all() if area == "curriculum" or not is_noise(row[0].content)
+            ]
+            for rank, (chunk, document, away) in enumerate(rows):
+                fits = currency.weight(document, user, wording) * (PREFERRED if area == prefer else 1)
+                scores[chunk.id] = scores.get(chunk.id, 0) + fits / (60 + rank)
                 found[chunk.id] = (chunk, document, 1 - away)
     if max((similarity for _, _, similarity in found.values()), default=0) < min_similarity:
         return []
@@ -113,7 +160,11 @@ def passage(chunk: Any, document: Document, similarity: float | None = None) -> 
         document_name=document.title or document.filename,
         page=chunk.page_number,
         section=chunk.section,
-        content=chunk.content,
+        content=_WEB_FOOTER.sub("", chunk.content),
         source_url=document.source_url,
         similarity=round(similarity, 3) if similarity is not None else None,
+        area=document.doc_type,
+        year=currency.year_of(document.title or document.filename, document.source_url)
+        if document.doc_type == "campus"
+        else None,
     )

@@ -1,0 +1,420 @@
+[
+  {
+    "id": "S-001",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "attendance rule",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "75%",
+        "75 %"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Regulations",
+    "expected_page": null
+  },
+  {
+    "id": "S-002",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "what happens if my attendance is below 75",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "FA"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Regulations",
+    "expected_page": null
+  },
+  {
+    "id": "S-003",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "what are the hostel rules",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "9:00"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Hostel",
+    "expected_page": null
+  },
+  {
+    "id": "S-004",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "until when can girls stay out of the hostel",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "8:30"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Undertaking",
+    "expected_page": 1
+  },
+  {
+    "id": "S-005",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "how many books can i borrow",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "5"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Library rules",
+    "expected_page": 3
+  },
+  {
+    "id": "S-006",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "minimum credits to graduate",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "162"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "COMPUTER SCIENCE",
+    "expected_page": 7
+  },
+  {
+    "id": "S-007",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "when is midterm",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "1 February"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Academic Calendar",
+    "expected_page": 9
+  },
+  {
+    "id": "S-008",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "exam dates",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "1 February"
+      ],
+      [
+        "5 April"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Academic Calendar",
+    "expected_page": null
+  },
+  {
+    "id": "S-009",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "revaluation procedure",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "7 days",
+        "7-day",
+        "seven days"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-010",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "dress code",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "formal"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Dress Code",
+    "expected_page": null
+  },
+  {
+    "id": "S-011",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "can i bring a bike to campus",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "motor"
+      ],
+      [
+        "bicycle"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Motorized",
+    "expected_page": 1
+  },
+  {
+    "id": "S-012",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "can i use induction stove in hostel",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "cannot",
+        "not allowed",
+        "prohibited",
+        "forbidden",
+        "No,"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Undertaking",
+    "expected_page": 1
+  },
+  {
+    "id": "S-013",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "laptop registration for wifi",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "first"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "MAC",
+    "expected_page": 1
+  },
+  {
+    "id": "S-014",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "who do i contact for wifi issues",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "campuswifi@cb.amrita.edu"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "ICTS",
+    "expected_page": 1
+  },
+  {
+    "id": "S-015",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "what is fa grade",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "attendance"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Regulations",
+    "expected_page": null
+  },
+  {
+    "id": "S-016",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "can my parents visit me",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "9:30",
+        "09:30"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "Parent Visit",
+    "expected_page": 1
+  },
+  {
+    "id": "S-017",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "can i change from day scholar to hosteller",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "E-102",
+        "Chief Warden",
+        "Hostel Admission"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "conversion",
+    "expected_page": 1
+  },
+  {
+    "id": "S-018",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "how do i get a transcript",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "form"
+      ]
+    ],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": "transcript",
+    "expected_page": null
+  },
+  {
+    "id": "S-019",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "is computer networks hard",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-020",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "mess menu",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-021",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "hostel fees",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "S-022",
+    "category": "short",
+    "user": "student.cse@amrita.edu",
+    "query": "placement statistics",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [
+      "7:30",
+      "August 2026"
+    ],
+    "expected_document": null,
+    "expected_page": null
+  }
+]

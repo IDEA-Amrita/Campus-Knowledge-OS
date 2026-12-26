@@ -12,7 +12,21 @@ The expected facts were read from the official documents by eye. `evaluation/run
 | `curriculum_benchmark` (credits, syllabus, textbooks, prerequisites) | 60 of 60 | under 0.1 s | 3.3 s |
 | `m1_benchmark` (timetables, exams, course lists, off-topic) | 43 of 43 | 0.1 s | 3.4 s |
 
+These runs were made while the free AI allowance was available.
+
+**After the answer changes of 26 December** the sets were run again with the allowance used up, which shows what works without a model:
+
+| Question set | Passed |
+|---|---|
+| `campus_benchmark` | 14 of 14 |
+| `curriculum_benchmark` | 56 of 60 |
+| `m1_benchmark` | 39 of 43 |
+
+Most of the 8 misses were "busy" messages. In two, loosely related pages were quoted for something that doesn't exist; quoting is now limited to plain campus questions. A repeat with a model available is still to be done, as is the first full run of `short_benchmark` (22 short questions such as "attendance rule").
+
 ## Targets
+
+The table describes the first runs.
 
 | Measure | Target | Result | Met |
 |---|---|---|---|
@@ -40,7 +54,7 @@ The course type (core, professional elective, open elective) wasn't part of this
 
 ## Automated tests
 
-348 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+413 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
 
 ## What these numbers don't show
 

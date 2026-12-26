@@ -25,9 +25,12 @@ def judge(item: dict, reply: dict) -> list[str]:
     said = (reply["answer"] or "").casefold()
     problems = [f"says {text}" for text in item["must_not_contain"] if text.casefold() in said]
     if item["should_abstain"]:
-        if not reply["abstained"] and reply["citations"]:
+        # Related facts, marked as such, are not an answer.
+        if not reply["abstained"] and not reply.get("partial") and reply["citations"]:
             problems.append("answered instead of saying it can't")
         return problems
+    if reply.get("partial"):
+        problems.append("gave only related facts")
     if reply["abstained"]:
         return [f"abstained: {reply['abstention_reason']}"]
     missing = [choices for choices in item["expected_any"] if not any(text.casefold() in said for text in choices)]

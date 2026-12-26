@@ -22,10 +22,12 @@ from app.core.exceptions import AppError
 from app.core.redis import get_redis
 from app.models import ChatMessage, Conversation
 from app.schemas.auth import CurrentUser
-from app.schemas.chat import Answer, ChatResponse, Lookup, Plan
+from app.schemas.chat import Answer, ChatResponse, Citation, Lookup, Plan
 from app.services import (
+    answer_cache,
     audit,
     calendar_service,
+    currency,
     directory_service,
     lookup_service,
     notice_service,
@@ -44,7 +46,18 @@ MAX_EVIDENCE = 10
 # Measured with the real model: relevant passages score 0.67 and up, unrelated ones 0.62 and down.
 CLOSE_SIMILARITY = 0.65
 BUSY = "The answer service is busy right now. Try again in a minute."
+NOT_WORDED = "I couldn't confirm a summary of this, so here is what the documents say, word for word:"
+NO_MODEL = "The AI models are at their limit right now, so I can't write an answer. Try again in a minute."
+NOT_RATED = "The campus documents don't say how hard a course is. What it covers may help you judge:"
+LIMITED = "The AI models are at their limit right now. These are the closest passages I found, word for word:"
 UNVERIFIED = "I found related documents, but couldn't confirm the answer against them, so I'm not showing it."
+# Words that many titles share, so they don't point to one document.
+_COMMON = set(
+    """all and any are but can did for get got has her him his how its may new not off one our out see the too use
+    was way who why you about amrita campus class college coimbatore could date dates does form forms from
+    have last many much need next please procedure rule rules school should show student students tell that
+    there university what when where which will with work would your""".split()
+)
 Event = tuple[str, dict[str, Any]]
 EVERYWHERE: list[Area] = ["campus", "curriculum", "notices"]
 OFF_TOPIC = (
@@ -128,7 +141,13 @@ def _status(lookup: Lookup) -> str:
 
 
 async def _look_up(
-    db: AsyncSession, user: CurrentUser, lookup: Lookup, question: str, today: date, message: str
+    db: AsyncSession,
+    user: CurrentUser,
+    lookup: Lookup,
+    question: str,
+    today: date,
+    message: str,
+    only: Area | None = None,
 ) -> Found:
     if lookup.tool == "timetable":
         named = calendar_service.day_named(message, today)
@@ -144,24 +163,38 @@ async def _look_up(
         return calendar_service.add_to(found, *special) if special else found
     if lookup.tool == "exams":
         found = await lookup_service.exams(db, user, lookup, today)
-        return found if lookup.course else await calendar_service.after_exams(db, user, found, lookup.exam_type, today)
+        if lookup.course:
+            return found
+        return await calendar_service.after_exams(db, user, found, lookup.exam_type, message, today)
     if lookup.tool == "courses":
         return await lookup_service.courses(db, user, lookup)
     if lookup.tool == "papers":
         return await pyq_service.listing(db, user, lookup)
     if lookup.tool == "notices":
         return await notice_service.listing(db, user)
-    areas = EVERYWHERE
-    if lookup.area:
-        # A date asked for as campus information is often in a circular.
-        areas = ["campus", "notices"] if lookup.area == "campus" else [lookup.area]
-    return Found(await _search(db, user, lookup.query or question, areas))
+    # The kind of document is the model's guess: attendance rules are in a regulation, not in a notice.
+    areas = [only] if only else EVERYWHERE
+    return Found(await _search(db, user, lookup.query or question, areas, lookup.area, message))
 
 
-async def _search(db: AsyncSession, user: CurrentUser, query: str, areas: list[Area]) -> list[Evidence]:
+async def _search(
+    db: AsyncSession,
+    user: CurrentUser,
+    query: str,
+    areas: list[Area],
+    prefer: Area | None = None,
+    asked: str | None = None,
+) -> list[Evidence]:
     settings = get_settings()
     return await search(
-        db, user, query, areas, limit=settings.top_k_retrieval, min_similarity=settings.min_similarity_threshold
+        db,
+        user,
+        query,
+        areas,
+        limit=settings.top_k_retrieval,
+        min_similarity=settings.min_similarity_threshold,
+        prefer=prefer,
+        asked=asked,
     )
 
 
@@ -184,11 +217,14 @@ async def _answer(
         previous = {key: value for key, value in previous.items() if key != "teacher"}
     if quick is None and only is None and (quick := quick_plan.read(plain, previous)):
         quick = timetable_service.settle(quick, plain, today, previous)
+    only_search: Plan | None = None
+    unknown: str | None = None
     if quick:
         yield "status", {"text": _status(quick)}
         found = await _look_up(db, user, quick, message, today, message)
         noted = [quick.model_dump(exclude_defaults=True)]
-        if found.ask and quick.teacher:
+        unknown = found.missing
+        if found.ask and not found.evidence:
             reply = Answer(answer=found.ask, intent=quick.tool, suggestions=found.choices, lookups=noted)
             yield "answer", (reply, [])
             return
@@ -202,24 +238,53 @@ async def _answer(
         if not found.unsure and (ready := _from_records(found.direct, found.evidence, quick.tool, noted)):
             yield "answer", (ready, found.evidence)
             return
+    judged = quick_plan.course_judged(message) if only is None and quick is None else None
+    cached = None if history or only else await answer_cache.key_for(db, user, message, today)
+    if cached and (known := await answer_cache.get(db, user, cached)):
+        yield "answer", (known, [])
+        return
     try:
-        if only:
+        if not history and only is None and quick is None and quick_plan.is_plain_search(message):
+            # The words are clear, so the planning model has nothing to add when they match a document well.
+            likely = await _search(db, user, message, EVERYWHERE, "campus")
+            if _close(likely) or _named(message, likely):
+                lookup = Lookup(tool="search", query=message, area="campus")
+                only_search = Plan(question=message, lookups=[lookup])
+        if only_search:
+            plan = only_search
+        elif judged:
+            asked_course = Lookup(tool="courses", course=judged, about="syllabus")
+            plan = Plan(question=message, lookups=[asked_course], needs_reasoning=True)
+        elif only:
             plan = Plan(question=message, lookups=[Lookup(tool="search", query=message, area=only)])
         else:
             plan = await _plan(message, history, about)
     except LLMUnavailable:
         # Without a planner the words of the question still find the closest passages.
         plan = Plan(question=message, lookups=[Lookup(tool="search", query=message)])
-        if not _close(await _search(db, user, message, EVERYWHERE)):
-            raise
+        likely = await _search(db, user, message, EVERYWHERE, "campus")
+        # A passage that sounds alike is no answer to a question about exact records, such as "sem 11 subjects".
+        if not _close(likely) or not quick_plan.is_plain_search(message):
+            if unknown:
+                known = Answer(answer=None, abstained=True, abstention_reason=f"{unknown}.", intent="courses")
+                yield "answer", (known, [])
+                return
+            pages = _related(message, _named(message, likely), 0)
+            if not pages:
+                raise
+            unwritten = Answer(answer=None, abstained=True, abstention_reason=NO_MODEL, intent="search")
+            yield "answer", (unwritten.model_copy(update={"citations": pages}), likely)
+            return
     question = plan.question or message
     if plan.reply and not plan.lookups:
         # Only small talk is answered in a model's own words. It would answer "capital of Japan" as well.
         chatting = len(message.split()) <= 12 and _SMALL_TALK.search(message.lower())
         # So is a question back to the reader.
         chatting = chatting or re.fullmatch(r"[^.!?]+\?", plan.reply.strip())
-        yield "answer", (Answer(answer=plan.reply if chatting else OFF_TOPIC, intent="conversation"), [])
-        return
+        # A model may take "how is CGPA calculated" for general knowledge. The documents decide.
+        if chatting or not _close(await _search(db, user, question, EVERYWHERE, None, message)):
+            yield "answer", (Answer(answer=plan.reply if chatting else OFF_TOPIC, intent="conversation"), [])
+            return
     lookups = plan.lookups[:3] or [Lookup(tool="search", query=question)]
     if only is None and [lookup.tool for lookup in lookups] == ["search"]:
         # The model often words a question plainly and still sends it to the search instead of the exact records.
@@ -242,7 +307,7 @@ async def _answer(
     settled = False
     for lookup in lookups:
         yield "status", {"text": _status(lookup)}
-        found = await _look_up(db, user, lookup, question, today, message)
+        found = await _look_up(db, user, lookup, question, today, message, only)
         if found.ask and not evidence:
             reply = Answer(answer=found.ask, intent=intent, suggestions=found.choices, lookups=remembered)
             yield "answer", (reply, [])
@@ -256,7 +321,7 @@ async def _answer(
             missing.append(found.missing)
     if not evidence and not final and any(lookup.tool != "search" for lookup in lookups):
         yield "status", {"text": "Searching campus documents"}
-        evidence = await _search(db, user, question, EVERYWHERE)
+        evidence = await _search(db, user, question, EVERYWHERE, None, message)
 
     def abstain(reason: str) -> Answer:
         return Answer(answer=None, abstained=True, abstention_reason=reason, intent=intent, lookups=remembered)
@@ -266,7 +331,10 @@ async def _answer(
         yield "answer", (abstain(reason), [])
         return
     from_records = _from_records(direct, evidence, intent, remembered)
-    if from_records and (settled or not plan.needs_reasoning):
+    if judged and from_records:
+        rated = f"{NOT_RATED}\n\n{from_records.answer}"
+        from_records = from_records.model_copy(update={"answer": rated, "partial": True, "confidence": "low"})
+    if from_records and not judged and (settled or not plan.needs_reasoning):
         yield "answer", (from_records, evidence)
         return
     unique = {(item.document_id, item.page, item.content): item for item in evidence}
@@ -282,26 +350,64 @@ async def _answer(
             text += part
             if shown:
                 yield "token", {"text": part}
-            elif not grounded.NOT_FOUND.startswith(text.lstrip()[: len(grounded.NOT_FOUND)]):
+            elif not _undecided(text):
                 shown = True
-                yield "token", {"text": text}
+                yield "token", {"text": _without_marker(text)}
     except LLMUnavailable:
-        close = _close(evidence)
+        close = _close(evidence) or _named(message, evidence)[:2]
         if from_records is None and not close:
             raise
-        yield "answer", (from_records or _passages(question, close, intent, remembered), evidence)
+        yield "answer", (from_records or _passages(LIMITED, question, close, intent, remembered), evidence)
         return
     if grounded.NOT_FOUND in text:
         reason = text.split(grounded.NOT_FOUND, 1)[1].strip()
-        reason = re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", reason)
-        yield "answer", (abstain(reason or "The campus documents don't answer this."), evidence)
+        reason = grounded.plainly(re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", reason))
+        if not reason or grounded.unsupported_numbers(reason, evidence, f"{question} {message}"):
+            reason = "The campus documents don't answer this."
+        refusal = abstain(reason).model_copy(update={"citations": _related(question, evidence)})
+        yield "answer", (refusal, evidence)
         return
-    checked = grounded.check(text, f"{question} {message}", evidence)
-    if checked.problem:
+    checked = grounded.check(_without_marker(text), f"{question} {message}", evidence)
+    if checked.problem and from_records is None:
         log.warning("answer_rejected", reason=checked.problem)
-        yield "answer", (from_records or abstain(UNVERIFIED), evidence)
+        yield "status", {"text": "Checking the answer again"}
+        text = await _written_again(question, evidence, context, checked.problem)
+        checked = grounded.check(_without_marker(text), f"{question} {message}", evidence)
+    if checked.problem or grounded.NOT_FOUND in text:
+        close = _close(evidence)
+        words = _passages(NOT_WORDED, question, close, intent, remembered) if close else abstain(UNVERIFIED)
+        yield "answer", (from_records or words, evidence)
         return
-    yield "answer", (_confirmed(checked, evidence, intent, remembered), evidence)
+    partial = text.lstrip().startswith(grounded.PARTIAL)
+    done = _confirmed(checked, evidence, intent, remembered)
+    done = done.model_copy(update={"partial": True, "confidence": "low"}) if partial else done
+    if cached:
+        await answer_cache.keep(cached, done)
+    yield "answer", (done, evidence)
+
+
+def _undecided(text: str) -> bool:
+    """Whether what was written so far can still become one of the markers, which readers never see."""
+    start = text.lstrip()
+    if start.startswith(grounded.PARTIAL):
+        return not start[len(grounded.PARTIAL) :].strip()
+    return any(marker.startswith(start[: len(marker)]) for marker in (grounded.NOT_FOUND, grounded.PARTIAL))
+
+
+def _without_marker(text: str) -> str:
+    return grounded.plainly(text.lstrip().removeprefix(grounded.PARTIAL).lstrip())
+
+
+async def _written_again(question: str, evidence: list[Evidence], context: str, problem: str) -> str:
+    """One more try for an answer that failed the check. Empty when no model is free."""
+    note = (
+        f"\n\nNOTE A first draft was refused because {problem}. Copy every code, time and date exactly as printed, "
+        "leave out what isn't printed, and put the source number after each fact."
+    )
+    try:
+        return "".join([part async for part in grounded.write(get_llm(), question, evidence, context + note)])
+    except LLMUnavailable:
+        return ""
 
 
 def _close(evidence: list[Evidence]) -> list[Evidence]:
@@ -309,14 +415,50 @@ def _close(evidence: list[Evidence]) -> list[Evidence]:
     return [item for item in evidence if item.similarity is None or item.similarity >= CLOSE_SIMILARITY][:2]
 
 
-def _passages(question: str, evidence: list[Evidence], intent: str, lookups: list[Any]) -> Answer:
+def _named(message: str, evidence: list[Evidence]) -> list[Evidence]:
+    """Campus pages and notices whose title holds a telling word of the question, such as "transcript"."""
+    words = {word[:7] for word in re.findall(r"[a-z]{3,}", message.lower()) if word not in _COMMON}
+    return [
+        item
+        for item in evidence
+        if item.area != "curriculum" and any(re.search(rf"\b{word}", item.document_name.lower()) for word in words)
+    ]
+
+
+def _related(question: str, evidence: list[Evidence], at_least: float | None = None) -> list[Citation]:
+    """Pages worth opening although they don't hold the answer. Shown beside a refusal, never as its source."""
+    at_least = CLOSE_SIMILARITY if at_least is None else at_least
+    pages: dict[UUID, Evidence] = {}
+    for item in evidence:
+        # A syllabus is seldom of use for a question about campus life.
+        if item.area != "curriculum" and (item.similarity or 0) >= at_least:
+            pages.setdefault(item.document_id, item)
+    return [
+        Citation(
+            number=number,
+            document_id=item.document_id,
+            document_name=item.document_name,
+            page=item.page,
+            section=item.section,
+            excerpt=grounded.quotation(item, question),
+            source_url=item.source_url,
+        )
+        for number, item in enumerate(list(pages.values())[:3], 1)
+    ]
+
+
+def _passages(intro: str, question: str, evidence: list[Evidence], intent: str, lookups: list[Any]) -> Answer:
     """The closest passages, word for word, for when no language model can write an answer."""
-    parts = ["The AI models are at their limit right now. These are the closest passages I found, word for word:"]
+    parts = [intro]
     for number, item in enumerate(evidence, 1):
-        quoted = "\n".join(f"> {line}  " for line in grounded.excerpt(item, question)[:450].splitlines())
+        quoted = "\n".join(f"> {line}  " for line in grounded.quotation(item, question).splitlines())
         parts.append(f"**{item.document_name}** [{number}]\n\n{quoted}")
     checked = grounded.check("\n\n".join(parts), question, evidence)
     return _confirmed(checked, evidence, intent, lookups).model_copy(update={"confidence": "low"})
+
+
+def evidence_year(evidence: list[Evidence], citation: Citation) -> int | None:
+    return next((item.year for item in evidence if item.document_id == citation.document_id), None)
 
 
 def _confirmed(checked: grounded.Checked, evidence: list[Evidence], intent: str, lookups: list[Any]) -> Answer:
@@ -324,6 +466,11 @@ def _confirmed(checked: grounded.Checked, evidence: list[Evidence], intent: str,
     scanned = any("scanned page" in item.content for item in evidence)
     if scanned and "scanned" not in checked.text:
         checked.text += f"\n\n{lookup_service.SCANNED}"
+    years = [evidence_year(evidence, citation) for citation in checked.citations]
+    if years and all(year and year <= datetime.now(INDIA).year - currency.OLD_AFTER_YEARS for year in years):
+        newest = str(max(year for year in years if year))
+        if f"from {newest}" not in checked.text and f"{newest} document" not in checked.text:
+            checked.text += f"\n\nThis comes from a {newest} document, so check that it still applies."
     confidence: Literal["high", "medium", "low"] = "medium"
     if not checked.exact:
         confidence = "low"
@@ -411,7 +558,9 @@ async def reply(
             conversation.id,
             intent=result.intent,
             abstained=result.abstained,
-            document_ids_accessed=sorted({str(item.document_id) for item in evidence}),
+            document_ids_accessed=sorted(
+                {str(item.document_id) for item in evidence} | {str(item.document_id) for item in result.citations}
+            ),
             latency_ms=round((time.monotonic() - started) * 1000),
         )
         await db.commit()

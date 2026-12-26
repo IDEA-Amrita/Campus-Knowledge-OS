@@ -19,7 +19,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 
 You need Docker.
 
-1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. Add a free [Google AI Studio](https://aistudio.google.com) key as `GEMINI_API_KEY` and a free [Groq](https://console.groq.com) key as `GROQ_API_KEY`. One is enough, but free services are often busy and each covers for the other.
+1. Copy `.env.example` to `.env` and set `JWT_SECRET_KEY`. Add a free [Google AI Studio](https://aistudio.google.com) key as `GEMINI_API_KEY` and a free [Groq](https://console.groq.com) key as `GROQ_API_KEY`. A free [Mistral](https://console.mistral.ai) key as `MISTRAL_API_KEY` is a third stand-in. One is enough, but free services are often busy and each covers for the other.
 2. Start everything:
    ```
    docker compose up -d --build --wait
@@ -118,7 +118,7 @@ The tests create their own database, `campusos_test`, and never touch your devel
 | Background work | Redis and ARQ |
 | Search vectors | `BAAI/bge-base-en-v1.5` in 8-bit form, run locally, so there is no usage limit |
 | Exact facts | Timetable, exam and course questions are answered from stored records, without waiting for a language model to write |
-| Other answers | Gemini and Groq free tiers, which stand in for each other, or a local Ollama model |
+| Other answers | Gemini, Groq and Mistral free tiers, which stand in for each other, or a local Ollama model |
 
 Three rules hold everywhere:
 

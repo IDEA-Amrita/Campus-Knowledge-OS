@@ -6,11 +6,13 @@ from uuid import uuid4
 
 import pytest
 
+from app.ai import grounded_generator
 from app.ai.grounded_generator import check
+from app.models import ExamEntry
 from app.processing.campus.exams import parse_exam_schedule
 from app.processing.pipeline import is_lab
 from app.schemas.chat import Lookup
-from app.services import quick_plan
+from app.services import currency, lookup_service, quick_plan, search_service
 from app.services.lookup_service import current_semester
 from app.services.programmes import course_named_in, course_score, match_programme, year_of_study
 from app.services.search_service import Evidence
@@ -341,3 +343,140 @@ def test_lists_of_electives_need_no_language_model(message, lookup):
 def test_other_elective_questions_are_not_lists(message):
     found = quick_plan.read(message, None)
     assert found is None or not found.course_type
+
+
+@pytest.mark.parametrize(
+    ("message", "lookup"),
+    [
+        ("when is midterm", {"tool": "exams", "exam_type": "midterm"}),
+        ("exam dates", {"tool": "exams"}),
+        ("when are my end sem exams?", {"tool": "exams", "exam_type": "end_semester"}),
+        ("my timetable", {"tool": "timetable"}),
+        ("who is my class advisor", {"tool": "timetable", "about": "contact"}),
+        ("how are exams graded", None),
+        ("exam rules", None),
+    ],
+)
+def test_short_questions_are_about_the_reader(message, lookup):
+    found = quick_plan.read(message, None)
+    assert (found and found.model_dump(exclude_defaults=True)) == lookup
+
+
+@pytest.mark.parametrize(
+    ("title", "address", "year"),
+    [
+        ("NSS Special Camp 2025", None, 2025),
+        ("Even Semester 2026-2027", None, 2026),
+        ("Dress Code", "https://x.edu/2024/Circular/a.pdf", 2024),
+        ("Exam Schedule 2026-2027 \u00b7 2023 Admissions", "https://x.edu/2026/a.pdf", 2026),
+        ("B. Tech-2019 REGULATIONS", "https://x.edu/a.pdf", None),
+        ("Library rules", "https://x.edu/a_2019.pdf", None),
+    ],
+)
+def test_the_year_a_document_is_from(title, address, year):
+    assert currency.year_of(title, address) == year
+
+
+def test_exams_that_are_over_are_not_announced():
+    def said(today):
+        exam = ExamEntry(
+            exam_date=date(2026, 8, 17), session="", course="OS", batch_year=2024, exam_type="midterm", from_scan=False
+        )
+        return lookup_service._say_exams([(None, [exam])], today)
+
+    assert " is on " in said(date(2026, 8, 1)) and " was on " in said(date(2026, 12, 1))
+
+
+@pytest.mark.parametrize(
+    ("message", "plain"),
+    [
+        ("library timing", True),
+        ("how many books can i borrow", True),
+        ("what are the hostel rules", True),
+        ("hi", False),
+        ("is computer networks hard", False),
+        ("who is the warden", False),
+        ("cse b free slots", False),
+        ("what about that", False),
+    ],
+)
+def test_which_questions_are_searched_for_as_they_are(message, plain):
+    assert quick_plan.is_plain_search(message) is plain
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["minimum credits to graduate", "how many credits do i need to complete btech cse", "total credits for the degree"],
+)
+def test_credits_of_a_degree(message):
+    found = quick_plan.read(message, None)
+    assert found and found.about == "total_credits"
+
+
+def test_the_name_of_the_university_does_not_steer_the_search():
+    asked = "How do I get a transcript at Amrita Vishwa Vidyapeetham, Coimbatore?"
+    assert search_service.plain_query(asked) == "How do I get a transcript?"
+    assert search_service.plain_query("Amrita Vishwa Vidyapeetham") == "Amrita Vishwa Vidyapeetham"
+    assert search_service.plain_query("bus to Coimbatore railway station") == "bus to Coimbatore railway station"
+
+
+@pytest.mark.parametrize(
+    ("body", "noise"),
+    [
+        (""","i"* r. -,, I / f-:'-, t*.} ,,,{", *llu, i1 .r',,, "{,*r. n; :; '.i '*l ,l""", True),
+        ("A\nDress Code/: ba\nUF | yy re | OQ ww | M\nmam | S | as\n(i = ] / a", True),
+        ("PO/PSO: CO1 | PO1: 2 | PO2: 2 | PSO1: 2", False),
+        ("7 | CSE | Dr. S. Padmavathi | s_p@cb.amrita.edu | A: B", False),
+        ("All students must follow the dress code in the academic areas.", False),
+    ],
+)
+def test_scanner_marks_are_not_passages(body, noise):
+    assert search_service.is_noise(f"Title\n{body}") is noise
+
+
+@pytest.mark.parametrize(
+    ("message", "course"),
+    [
+        ("is computer networks hard", "computer networks"),
+        ("how hard is machine learning?", "machine learning"),
+        ("is operating systems easy or hard", "operating systems"),
+        ("is it hard to get hostel", None),
+        ("when is the exam", None),
+    ],
+)
+def test_asking_how_hard_a_course_is(message, course):
+    assert quick_plan.course_judged(message) == course
+
+
+def test_a_quotation_is_the_part_that_fits():
+    item = source("Title\n" + "Nothing here.\n" * 60 + "Visitors leave at 18:00.\nAsk the warden.")
+    assert "18:00" in grounded_generator.quotation(item, "when do visitors leave")
+
+
+def test_electives_for_next_semester_are_a_list():
+    found = quick_plan.read("which electives can i take next sem", None)
+    assert found and found.model_dump(exclude_defaults=True) == {"tool": "courses", "course_type": "PE"}
+
+
+def test_the_textbook_a_class_follows():
+    found = quick_plan.read("which textbook do we follow for machine learning", None)
+    assert found and (found.course, found.about) == ("machine learning", "textbooks")
+
+
+@pytest.mark.parametrize(
+    "message", ["is concurrent programming an elective", "Is concurrent programming a core course?"]
+)
+def test_whether_a_course_is_an_elective(message):
+    found = quick_plan.read(message, None)
+    assert found and found.course == "concurrent programming"
+
+
+@pytest.mark.parametrize("line", ["TOTAL CREDITS 160", "Total Credits: 160", "Total credits ( Sem 1 to 8) 160"])
+def test_the_grand_total_of_a_handbook(line):
+    found = lookup_service._GRAND_TOTAL.search(line)
+    assert found and found[1] == "160"
+
+
+def test_what_to_know_before_a_course():
+    found = quick_plan.read("what should i know before 23ECE211", None)
+    assert found and (found.course, found.about) == ("23ECE211", "prerequisites")

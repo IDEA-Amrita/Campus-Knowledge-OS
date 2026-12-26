@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-120b"
     groq_backup_model: str = "qwen/qwen3.8-27b"
     groq_fast_model: str = "openai/gpt-oss-20b"
+    # Stands in when the others have used up their day.
+    mistral_api_key: SecretStr = SecretStr("")
+    mistral_model: str = "mistral-medium-latest"
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
 
@@ -78,7 +81,12 @@ class Settings(BaseSettings):
 
     @property
     def llm_configured(self) -> bool:
-        keys = (self.gemini_api_key.get_secret_value(), self.groq_api_key.get_secret_value(), self.llm_base_url)
+        keys = (
+            self.gemini_api_key.get_secret_value(),
+            self.groq_api_key.get_secret_value(),
+            self.mistral_api_key.get_secret_value(),
+            self.llm_base_url,
+        )
         return any(keys)
 
 

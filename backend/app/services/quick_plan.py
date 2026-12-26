@@ -77,7 +77,8 @@ _CUES = (
 _PLAIN = set(
     "a about all am and any are at can day days date dates did do does for from give has have having how i in is it "
     "know list many me need no not of on our ours out please pls plz show tell that the total their them there these "
-    "they this time timing timings to us want was we what whats when whens where which will with you".split()
+    "they this time timing timings to us want was we what whats when whens where which will with you "
+    "follow follows followed prescribed".split()
 )
 _COURSE_PARTS = {"textbooks", "syllabus", "outcomes", "objectives", "evaluation"}
 _UNIT = re.compile(r"\b(?:unit|module)\s*-?\s*([1-9]|viii|vii|vi|iv|v|iii|ii|i)\b")
@@ -175,14 +176,68 @@ _NOT_A_LIST = re.compile(
     r"|without)\b"
 )
 _ELECTIVE_FILLER = set(
-    """available offered offer related relating regarding under based field fields area areas domain stream option
+    """next coming upcoming take pick
+    available offered offer related relating regarding under based field fields area areas domain stream option
     options choose take taken there students student course courses subjects regulation batch get some every
     btech""".split()
 )
 
 
+_MINE = re.compile(
+    r"(?:(?:when|what|whats|what's|tell|show|give|get|is|are|will|do|does|i|me|we|us|have|the|my|our|next|upcoming|coming"
+    r"|please|pls|start|starts|begin|begins|be|there|any|this|semester|sem|for|of|date|dates|day|schedule|time ?table"
+    r"|timings?|exams?|examinations?|mid[ -]?(?:terms?|sems?)|mids?|end[ -]?(?:sems?|semesters?)|full|details?) ?)+"
+)
+_MY_CLASSES = re.compile(
+    r"(?:(?:show|give|tell|what(?:'s| is)?|me|see|is) )*(?:my|our) (?:class )?(?:time ?table|schedule)"
+)
+_MY_ADVISOR = re.compile(
+    r"(?:who(?:'s| is)? |contact |email of |tell me )*(?:my |our |the )"
+    r"(?:class|faculty|batch) advis[eo]r(?: contact| email)?"
+)
+
+
+_DEGREE_CREDITS = re.compile(
+    r"(?:(?:what|how many|is|are|the|do|does|i|we|you|tell me|of|my) )*"
+    r"(?:(?:minimum|min|total|overall|required|number of) )*credits? "
+    r"(?:(?:is|are|do|does|i|we|you|have|to|need|needed|required|in total|for|in|of|the|my|a|earn) )*"
+    r"(?:graduate|graduation|(?:complete |finish |get )?(?:the |my |a )?(?:degree|b\.?\s?tech"
+    r"|course|programme|program))"
+    rf"(?: (?:in |for |of )?(?P<programme>{_CODES}))?(?: (?P<year>20[12]\d)(?: (?:batch|regulation))?)?"
+)
+
+
+def _degree_credits(text: str) -> Lookup | None:
+    """ "Minimum credits to graduate"."""
+    asked = _DEGREE_CREDITS.fullmatch(text.strip(" ?.!"))
+    if not asked:
+        return None
+    programme, year = asked["programme"], asked["year"]
+    return Lookup(
+        tool="courses",
+        about="total_credits",
+        programme=_NAMES[programme] if programme else None,
+        regulation_year=int(year) if year else None,
+    )
+
+
+def _mine(text: str) -> Lookup | None:
+    """Questions that name no class, so they are about the reader's own: "exam dates", "my timetable"."""
+    plain = text.strip(" ?.!")
+    if _MY_CLASSES.fullmatch(plain):
+        return Lookup(tool="timetable")
+    if _MY_ADVISOR.fullmatch(plain):
+        return Lookup(tool="timetable", about="contact")
+    kinds = [kind for kind, pattern in _EXAMS if pattern.search(plain)]
+    if (kinds or re.search(r"\bexam", plain)) and _MINE.fullmatch(plain):
+        return Lookup.model_validate({"tool": "exams", "exam_type": kinds[0] if kinds else None})
+    return None
+
+
 def _electives(text: str) -> Lookup | None:
     """ "Electives in networking and vision" and "which electives are there in sem 5"."""
+    text = re.sub(r"(?<=electives )can (?:i|we) (?:take|choose|pick|do)\b", " ", text)
+    text = re.sub(r"\bnext sem(?:ester)?\b", " ", text)
     kind = _ELECTIVES.search(text)
     if not kind or _NOT_A_LIST.search(text):
         return None
@@ -210,17 +265,69 @@ def _electives(text: str) -> Lookup | None:
     return Lookup.model_validate({"tool": "courses", **found})
 
 
+# Words of questions that the stored records answer, or that need the conversation to be understood.
+_RECORDS = re.compile(
+    rf"\b(?:{_CODES})\b|\d{{2}}[a-z]{{2,4}}\d{{3}}|\bsem(?:ester)?s?\b|\bs[1-8]\b"
+    r"|\b(?:exams?|mid\w*|end ?sem|time ?tables?|class(?:es)?"
+    r"|labs?|slots?|free|teach\w*|taught|faculty|sir|mam|professor|dr|who|syllab\w*|units?|modules?|topics?|electives?"
+    r"|subjects?|courses?|credits?|pre-?\s?req\w*|text ?books?|references?|outcomes?|objectives?"
+    r"|evaluation|papers?|pyqs?"
+    r"|notices?|circulars?|today|tomorrow|vs|versus|difference|compared?|it|its|that|those|these|them|this"
+    r"|hard|easy|difficult|learn|study)\b"
+)
+
+
+_HOW_HARD = re.compile(
+    r"(?:is|how|are) (?:hard |easy |tough |difficult )?(?:is |are )?(?:the )?"
+    r"(?:course |subject )?(?P<course>[a-z0-9&+ -]{3,60}?)"
+    r"(?: course| subject)?(?: (?:very |too |so |really )?(?:hard|easy|tough|difficult)"
+    r"(?: or (?:hard|easy|tough|difficult))?)?"
+)
+
+
+_BEFORE_IT = re.compile(
+    r"^what (?:should|must|do) (?:i|we) (?:need to |have to )?"
+    r"(?:know|learn|study|finish|complete) before (?:taking |doing )?"
+)
+_IS_ELECTIVE = re.compile(
+    r"is (?:the )?(?P<course>[a-z0-9&+ -]{3,60}?)(?: course)? (?:an?|the) "
+    r"(?:(?:open|professional|free|program) )?(?:elective|core)(?: (?:course|subject|or (?:an? )?(?:elective|core)))*"
+)
+
+
+def course_judged(message: str) -> str | None:
+    """The course of "is computer networks hard". No document rates it, but its units and hours help to decide."""
+    text = " ".join(message.lower().split()).strip(" ?.!")
+    if not re.search(r"\b(?:hard|easy|tough|difficult)\b", text) or re.search(r"\b(?:to|it|that|this)\b", text):
+        return None
+    asked = _HOW_HARD.fullmatch(text)
+    return asked["course"] if asked else None
+
+
+def is_plain_search(message: str) -> bool:
+    """Whether a first question can be searched for as it is, without a model that words it again."""
+    text = message.lower()
+    return 2 <= len(text.split()) <= 14 and not _RECORDS.search(text)
+
+
 def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     """The lookup a plain message asks for, or None when a language model should read it."""
     text = " ".join(message.lower().replace("\u2019", "'").split())
     if _OTHER_DEGREE.search(text):
         return None
+    text = _BEFORE_IT.sub("prerequisites of ", text)
     text = _WRITTEN_OUT.sub(lambda name: _SHORT[name[1]], text)
     found: dict[str, Any] = {}
     if whole := _whole_question(text):
         return whole
+    if (asked := _IS_ELECTIVE.fullmatch(text.strip(" ?.!"))) and asked["course"] not in ("it", "that", "this"):
+        return Lookup(tool="courses", course=asked["course"])
     if electives_of := _electives(text):
         return electives_of
+    if degree_credits := _degree_credits(text):
+        return degree_credits
+    if not (previous and previous.get("programme")) and (mine := _mine(text)):
+        return mine
     project = _FINAL_PROJECT.search(text) is not None
     text = _FINAL_PROJECT.sub(" ", text)
     # "professional electives in cse 2023" asks for a list. "is X an elective" does not.

@@ -131,6 +131,9 @@ async def exams(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date
         kind = f" {EXAM_NAMES[wanted.exam_type].lower()}" if wanted.exam_type else ""
         choices = [f"{programme or 'BTech'} {year} batch{kind} exam dates" for year in batches]
         return Found(ask="Which batch? The year is the year of admission.", choices=choices)
+    ahead = [row for row in rows if row[0].exam_date >= today]
+    if ahead and len(ahead) < len(rows) and not wanted.exam_type and not wanted.course:
+        rows = ahead  # Midterms that are over don't help someone who asks for the exam dates.
     pages: dict[tuple[UUID, int], tuple[Document, list[ExamEntry]]] = {}
     for item, document in sorted(rows, key=lambda row: (row[0].exam_date, row[0].session)):
         pages.setdefault((document.id, item.page_number), (document, []))[1].append(item)
@@ -148,13 +151,13 @@ async def exams(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date
             for item in items
         ]
         evidence.append(evidence_from(document, page, "Exam schedule", "\n".join(dict.fromkeys(lines))))
-    return Found(evidence[:6], direct=_say_exams(list(pages.values())[:6]))
+    return Found(evidence[:6], direct=_say_exams(list(pages.values())[:6], today))
 
 
 SCANNED = "This was read from a scanned page, so check the original before the exam."
 
 
-def _say_exams(pages: list[tuple[Document, list[ExamEntry]]]) -> str:
+def _say_exams(pages: list[tuple[Document, list[ExamEntry]]], today: date) -> str:
     rows = [(number, item) for number, (_, items) in enumerate(pages, 1) for item in items]
     unique = {(i.exam_date, i.session, i.course, i.batch_year, i.exam_type): (n, i) for n, i in rows}
     rows = sorted(unique.values(), key=lambda row: (row[1].exam_date, row[1].session))
@@ -169,10 +172,13 @@ def _say_exams(pages: list[tuple[Document, list[ExamEntry]]]) -> str:
     if len(rows) == 1:
         number, item = rows[0]
         session = f", {item.session}" if item.session else ""
-        text = f"The {exam(item)} for {item.course} is on **{when(item)}**{session} [{number}]."
+        verb = "was" if item.exam_date < today else "is"
+        text = f"The {exam(item)} for {item.course} {verb} on **{when(item)}**{session} [{number}]."
     else:
         sources = "".join(f"[{number}]" for number in sorted({number for number, _ in rows}))
         opening = "These are the exam dates" if several else f"These are the {exam(rows[0][1])} exams"
+        if rows[-1][1].exam_date < today:
+            opening = f"These exams are over. {opening.replace('are the', 'were the', 1)}"
         heads = ["Date", "Session", "Course", *(["Exam"] if several else [])]
         table = ["| " + " | ".join(heads) + " |", "|" + "---|" * len(heads)]
         for _, item in rows:
@@ -259,6 +265,8 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         # A batch year is often given in place of the regulation, which stays in force until the next one.
         regulation = next((year for year in years if year <= regulation), years[0])
     rows = [row for row in rows if row[0].regulation_year == regulation]
+    if wanted.about == "total_credits" and programme and not wanted.course:
+        return await _total_credits(db, rows, titles[programme][regulation], regulation)
     if wanted.topic and wanted.course_type in ("PE", "NPE"):
         # "electives in networking" asks for a printed group of electives.
         parts = [part.strip() for part in re.split(r"\s+and\s+|[,/&]", wanted.topic) if part.strip()]
@@ -345,6 +353,50 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     if wanted.course_type and chosen_in and not about:
         direct = f"{_elective_slots(rows[0][1], chosen_in, evidence)}\n\n{direct}"
     return Found(evidence, direct=direct, settled=bool(about), unsure=unsure)
+
+
+_GRAND_TOTAL = re.compile(
+    r"^\s*total credits?\b[^\d\n]*(?:\(\s*sem[^)]*\))?\W*(\d{3})\b.*$", re.IGNORECASE | re.MULTILINE
+)
+
+
+async def _total_credits(db: AsyncSession, rows: list[Any], title: str, regulation: str) -> Found:
+    """The credits of a whole degree: the grand total a handbook prints, and the total under each semester."""
+    document: Document = rows[0][1]
+    chunk = CurriculumChunk
+    passages = await db.execute(
+        select(chunk.page_number, chunk.content)
+        .where(chunk.document_id == document.id, chunk.content.ilike("%total credit%"))
+        .order_by(chunk.page_number)
+    )
+    totals = [(page, match) for page, content in passages if (match := _GRAND_TOTAL.search(content))]
+    semesters = document.metadata_json.get("extraction", {}).get("semesters", {})
+    last = max((row[0].semester or 0 for row in rows), default=0)
+    printed = {number: semesters.get(str(number), {}).get("total") for number in range(1, last + 1)}
+    whole = bool(printed) and all(printed.values())
+    named = f"{title}, {regulation} regulation"
+    evidence, lines = [], []
+    if totals:
+        page, match = totals[0]
+        evidence.append(evidence_from(document, page, "Total credits", match[0].strip()))
+        lines.append(f"{named}, needs **{match[1]} credits** in total [1].")
+    elif not whole:
+        return Found(missing=f"The {title} curriculum doesn't print its total credits")
+    if whole:
+        pages: dict[int, list[int]] = {}
+        for number in printed:
+            pages.setdefault(semesters[str(number)]["page"], []).append(number)
+        table = []
+        for page, numbers in pages.items():
+            texts = [f"Total printed for semester {number}: {printed[number]} credits" for number in numbers]
+            evidence.append(evidence_from(document, page, "Semester totals", "\n".join(texts)))
+            table += [f"| {number} | {printed[number]} | [{len(evidence)}] |" for number in numbers]
+        if not totals:
+            degree = sum(int(total) for total in printed.values())
+            evidence[-1].content += f"\nAll semesters together: {degree} credits"
+            lines.append(f"The semesters of {named}, add up to **{degree} credits** [{len(evidence)}].")
+        lines += ["", "| Semester | Credits | Source |", "|---|---|---|", *table]
+    return Found(evidence, direct="\n".join(lines), settled=True)
 
 
 def _elective_slots(document: Document, semester: int, evidence: list[Evidence]) -> str:

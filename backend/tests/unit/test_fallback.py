@@ -71,3 +71,34 @@ async def test_an_answer_that_breaks_off_is_not_continued_by_another_model():
             parts.append(part)
     assert parts == ["half"]
     assert second.calls == 0
+
+
+@pytest.mark.parametrize(("delay", "rest"), [("4905s", 1800), ("12.5s", 13)])
+def test_the_wait_named_in_a_gemini_message_is_kept(delay, rest):
+    from app.ai.llm import _rest_seconds
+
+    assert _rest_seconds(RuntimeError(f"429 {{'details': [{{'retryDelay': '{delay}'}}]}}")) == rest
+
+
+def test_mistral_stands_in_after_the_others(monkeypatch):
+    from pydantic import SecretStr
+
+    from app.ai import llm
+
+    settings = llm.get_settings().model_copy(
+        update={name: SecretStr("x") for name in ("gemini_api_key", "groq_api_key", "mistral_api_key")}
+    )
+    monkeypatch.setattr(llm, "get_settings", lambda: settings)
+    llm._providers.cache_clear()
+    try:
+        assert llm.get_llm().providers[-1].name == settings.mistral_model
+    finally:
+        llm._providers.cache_clear()
+
+
+def test_a_refused_plan_rests_for_long():
+    from app.ai.llm import LONGEST_REST_SECONDS, _rest_seconds
+
+    refused = RuntimeError("You need a subscription to access this API.")
+    refused.status_code = 402  # type: ignore[attr-defined]
+    assert _rest_seconds(refused) == LONGEST_REST_SECONDS

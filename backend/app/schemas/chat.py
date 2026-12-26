@@ -26,9 +26,23 @@ class Lookup(BaseModel):
     labs_only: bool = False
     exam_type: Literal["midterm", "end_semester", "missed_midterm"] | None = None
     about: (
-        Literal["prerequisites", "syllabus", "textbooks", "objectives", "outcomes", "evaluation", "faculty", "contact"]
+        Literal[
+            "prerequisites",
+            "syllabus",
+            "textbooks",
+            "objectives",
+            "outcomes",
+            "evaluation",
+            "faculty",
+            "contact",
+            "total_credits",
+        ]
         | None
-    ) = Field(default=None, description="What is asked about a course; faculty and contact go with the timetable tool")
+    ) = Field(
+        default=None,
+        description="What is asked about a course; faculty and contact go with the timetable tool, "
+        "total_credits is the credits of a whole degree",
+    )
     teacher: str | None = Field(default=None, description="A teacher whose own classes or free hours are asked about")
     topic: str | None = Field(default=None, description="A topic, when asked which courses teach it")
     paper_year: int | None = Field(default=None, description="Year of a question paper, when one is named")
@@ -96,6 +110,8 @@ class Answer(BaseModel):
 
     answer: str | None
     abstained: bool = False
+    # The documents do not state what was asked. The answer says so and gives the closest facts they do state.
+    partial: bool = False
     abstention_reason: str | None = None
     intent: str
     citations: list[Citation] = Field(default_factory=list)

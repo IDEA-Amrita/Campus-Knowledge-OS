@@ -10,7 +10,10 @@ from app.schemas.chat import Citation
 from app.services.search_service import Evidence
 
 NOT_FOUND = "NOT_FOUND:"
+PARTIAL = "PARTIAL:"
 MAX_EVIDENCE_CHARACTERS = 3500
+# For all pieces together. Free models allow only a few thousand words a minute.
+ALL_EVIDENCE_CHARACTERS = 11000
 EXCERPT_LINES = 6
 MOST_WORDS = 0.6
 _MARKER = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
@@ -40,10 +43,12 @@ class Checked:
 
 
 def build_prompt(question: str, evidence: list[Evidence], context: str) -> str:
+    room = max(1200, min(MAX_EVIDENCE_CHARACTERS, ALL_EVIDENCE_CHARACTERS // max(len(evidence), 1)))
     blocks = [
         f"[{number}] {item.document_name}, page {item.page}"
         + (f", {item.section}" if item.section else "")
-        + f"\n<<<\n{item.content[:MAX_EVIDENCE_CHARACTERS]}\n>>>"
+        + (f", from {item.year}" if item.year else "")
+        + f"\n<<<\n{item.content[:room]}\n>>>"
         for number, item in enumerate(evidence, 1)
     ]
     return f"{context}\n\nEVIDENCE\n" + "\n\n".join(blocks) + f"\n\nQUESTION\n{question}"
@@ -81,6 +86,35 @@ def excerpt(item: Evidence, answer: str) -> str:
     scores = [len(words & set(re.findall(r"\w{3,}", line.lower()))) for line in lines]
     best = sorted(range(len(lines)), key=lambda index: -scores[index])[:EXCERPT_LINES]
     return "\n".join(lines[index] for index in sorted(best))[:900]
+
+
+def plainly(text: str) -> str:
+    """Readers never handed over any documents, so nothing was "provided"."""
+    return re.sub(
+        r"\b(?:provided campus documents|campus documents provided|provided documents)\b", "campus documents", text
+    )
+
+
+def quotation(item: Evidence, question: str, limit: int = 600) -> str:
+    """The part of a source that fits the question best, as one unbroken piece."""
+    words = set(re.findall(r"\w{3,}", question.lower()))
+    lines = [line.strip() for line in item.content.splitlines()[1:] if line.strip()] or [item.content.strip()]
+    best, kept = -1, lines[:1]
+    for start in range(len(lines)):
+        end, size = start, 0
+        while end < len(lines) and (end == start or size + len(lines[end]) <= limit):
+            size += len(lines[end])
+            end += 1
+        held = words & set(re.findall(r"\w{3,}", " ".join(lines[start:end]).lower()))
+        if len(held) > best:
+            best, kept = len(held), lines[start:end]
+    return "\n".join(kept)[: limit + 200]
+
+
+def unsupported_numbers(text: str, evidence: list[Evidence], question: str) -> set[str]:
+    """Phone numbers, codes and amounts of a refusal that no source holds. A refusal carries no source numbers."""
+    source = " ".join([question, *(item.content for item in evidence)])
+    return set(re.findall(r"\d{3,}", text)) - set(re.findall(r"\d{3,}", source))
 
 
 def _tidy(answer: str) -> str:

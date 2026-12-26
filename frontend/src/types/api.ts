@@ -59,6 +59,7 @@ export interface Citation {
 
 export interface Evidence {
   abstained: boolean;
+  partial?: boolean;
   citations: Citation[];
   confidence: "high" | "medium" | "low" | null;
   suggestions: string[];

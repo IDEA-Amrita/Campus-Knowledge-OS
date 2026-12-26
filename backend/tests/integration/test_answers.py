@@ -544,8 +544,9 @@ async def test_an_invented_fact_never_reaches_the_reader(client, sign_in, llm):
     }
     llm.answer = "Visitors may stay until 21:30 [1]"
     reply = await ask(client, admin, "until when may visitors stay?")
-    assert reply["abstained"]
+    assert "word for word" in reply["answer"] and "evening bell" in reply["answer"]
     assert "21:30" not in json.dumps(reply)
+    assert reply["confidence"] == "low"
     llm.answer = "Until the evening bell [1]."
     assert (await ask(client, admin, "until when may visitors stay?"))["answer"] == "Until the evening bell [1]."
 
@@ -748,3 +749,195 @@ async def test_no_stated_prerequisite_is_not_a_yes(client, sign_in, llm):
 async def test_a_model_never_answers_off_topic_questions(client, sign_in, llm, message, kept):
     llm.plan = {"question": message, "reply": "Tokyo."}
     assert ((await ask(client, await sign_in(CSE), message))["answer"] == "Tokyo.") is kept
+
+
+async def test_a_wrong_guess_of_the_kind_of_document_hides_nothing(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Attendance rules\nEvery student needs 75% attendance."]), doc_type="campus")
+    query = "attendance rules student"
+    llm.plan = {"question": query, "lookups": [{"tool": "search", "query": query, "area": "notices"}]}
+    llm.answer = "Every student needs 75% attendance [1]."
+    assert (await ask(client, admin, "attendance rule"))["answer"] == llm.answer
+
+
+async def test_the_newest_edition_answers_unless_a_year_is_named(client, sign_in, db):
+    admin = await sign_in(ADMIN)
+    for year in (2020, 2025, 2026):
+        page = pdf([f"NSS special camp\nThe camp of {year} was in a village."])
+        await ready(client, admin, page, doc_type="campus", title=f"NSS Special Camp {year}")
+    reader = CurrentUser.model_validate(admin["user"])
+
+    async def found(question):
+        passages = await search_service.search(db, reader, question, ["campus"], limit=6, min_similarity=0)
+        return {passage.year for passage in passages}
+
+    assert await found("nss special camp village") == {2026}
+    assert await found("nss special camp village 2020") == {2026, 2020}
+
+
+async def test_related_facts_are_given_without_passing_as_the_answer(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Hostel fees\nHostel fees are paid on the student portal."]), doc_type="campus")
+    llm.plan = {"question": "hostel fees", "lookups": [{"tool": "search", "query": "hostel fees student portal"}]}
+    llm.answer = "PARTIAL: The amounts aren't stated. The fees are paid on the student portal [1]."
+    headers = {**admin["headers"], "Accept": "text/event-stream"}
+    response = await client.post("/chat", json={"message": "hostel fees"}, headers=headers)
+    assert "PARTIAL" not in response.text
+    reply = json.loads(response.text.strip().split("data: ")[-1])
+    assert (reply["partial"], reply["abstained"], reply["confidence"]) == (True, False, "low")
+    assert reply["answer"].startswith("The amounts aren't stated.") and reply["citations"]
+
+
+async def test_a_refused_draft_is_written_once_more(client, sign_in, llm, monkeypatch):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Hostel rules\nVisitors may stay until 18:00."]), doc_type="campus")
+    llm.plan = {"question": "hostel visitors", "lookups": [{"tool": "search", "query": "hostel visitors stay"}]}
+    drafts = ["Until 21:30 [1].", "Until 18:00 [1]."]
+
+    async def stream(system_prompt, user_prompt, temperature=0.1):
+        llm.prompts.append(user_prompt)
+        yield drafts.pop(0)
+
+    monkeypatch.setattr(llm, "stream_text", stream)
+    assert (await ask(client, admin, "until when may visitors stay?"))["answer"] == "Until 18:00 [1]."
+    assert "a time is not in the sources" in llm.prompts[-1]
+
+
+async def test_an_old_document_says_how_old_it_is(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    page = pdf(["Dress code\nStudents wear formal clothes."])
+    await ready(client, admin, page, doc_type="campus", title="Dress Code 2019")
+    llm.plan = {"question": "dress code", "lookups": [{"tool": "search", "query": "dress code formal clothes"}]}
+    llm.answer = "Students wear formal clothes [1]."
+    assert "comes from a 2019 document" in (await ask(client, admin, "dress code"))["answer"]
+
+
+async def test_a_campus_question_is_not_refused_as_off_topic(client, sign_in, llm, monkeypatch):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Grades\nThe CGPA is calculated from the grade points."]), doc_type="campus")
+    llm.plan = {"question": "how is the cgpa calculated from grade points", "reply": "I only answer campus questions."}
+    llm.answer = "From the grade points [1]."
+    assert (await ask(client, admin, "how is cgpa calculated"))["answer"] == llm.answer
+
+
+async def test_a_plain_question_needs_one_model_call_and_is_then_remembered(client, sign_in, llm, monkeypatch, db):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)
+    admin, student, other = await sign_in(ADMIN), await sign_in(CSE), await sign_in(ECE)
+    page = pdf(["Library timing\nThe library opens at 8:00."])
+    document_id = await ready(client, admin, page, doc_type="campus", permitted_departments=["CSE"])
+    llm.plan, llm.answer = {}, "It opens at 8:00 [1]."
+    assert (await ask(client, student, "library timing"))["answer"] == llm.answer
+    assert len(llm.prompts) == 1
+    assert (await ask(client, student, "Library timing?"))["answer"] == llm.answer
+    assert len(llm.prompts) == 1  # Remembered.
+    llm.plan = {"question": "library timing", "lookups": [{"tool": "search", "query": "library timing"}]}
+    assert (await ask(client, other, "library timing"))["abstained"]
+    # Closing the document takes the remembered answer away as well.
+    await db.execute(update(Document).where(Document.id == document_id).values(permitted_departments=["ECE"]))
+    await db.commit()
+    assert (await ask(client, student, "library timing"))["abstained"]
+
+
+async def test_a_refusal_names_related_pages_and_no_made_up_number(client, sign_in, llm, monkeypatch):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Mess committee\nThe mess committee meets monthly."]), doc_type="campus")
+    llm.answer = "NOT_FOUND: The menu isn't stated. Call 9876543210."
+    reply = await ask(client, admin, "mess committee menu")
+    assert reply["abstained"] and len(reply["citations"]) == 1
+    assert "9876543210" not in reply["abstention_reason"]
+
+
+async def test_the_credits_of_a_whole_degree(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    pages = [f"SEMESTER {name}\n23CSE{n}01 Course {name} 3 0 0 3\nTotal 3" for n, name in ((1, "I"), (2, "II"))]
+    await ready(client, admin, pdf(pages), title="B.Tech CSE")
+    reply = await ask(client, await sign_in(CSE), "minimum credits to graduate")
+    assert "**6 credits**" in reply["answer"] and not llm.prompts
+
+
+async def test_pages_that_fit_are_shown_when_no_model_is_free(client, sign_in, llm, monkeypatch):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 2)
+    admin = await sign_in(ADMIN)
+    page = pdf(["Application\nFill in the form for official transcripts."])
+    await ready(client, admin, page, doc_type="campus", title="Application form for official transcripts")
+
+    async def busy(*_):
+        raise LLMUnavailable
+
+    monkeypatch.setattr(chat_service, "_plan", busy)
+    reply = await ask(client, admin, "application form for official transcripts of my class")
+    assert reply["abstained"] and "limit" in reply["abstention_reason"]
+    assert reply["citations"][0]["document_name"] == "Application form for official transcripts"
+
+
+async def test_how_hard_a_course_is_gets_its_syllabus_as_related_facts(client, sign_in, llm, monkeypatch):
+    admin = await sign_in(ADMIN)
+    text = "SEMESTER I\n23CSE101 Computer Networks 3 0 0 3\n\n23CSE101 Computer Networks 3-0-0-3\nSyllabus\nUnit 1\nLayers."
+    await ready(client, admin, pdf([text]), title="B.Tech CSE")
+    llm.answer = "PARTIAL: No document rates it. It covers layers [1]."
+    reply = await ask(client, await sign_in(CSE), "is computer networks hard")
+    assert reply["partial"] and reply["lookups"][0]["course"] == "computer networks"
+
+
+async def test_the_campus_page_is_used_instead_of_another_schools_copy(client, sign_in, db):
+    admin = await sign_in(ADMIN)
+    for title, hour in (("Hostel rules New", "8:30"), ("School of Agriculture: Hostel rules", "7:30")):
+        await ready(client, admin, pdf([f"Curfew\nBe in your room by {hour}."]), doc_type="campus", title=title)
+    reader = CurrentUser.model_validate(admin["user"])
+
+    async def found(question):
+        passages = await search_service.search(db, reader, question, ["campus"], limit=6, min_similarity=0)
+        return {"8:30" in passage.content for passage in passages}
+
+    assert await found("curfew room") == {True}
+    assert await found("curfew room for agriculture students") == {True, False}
+
+
+async def test_a_page_named_in_the_question_is_quoted_when_no_model_is_free(client, sign_in, monkeypatch):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 2)
+    admin = await sign_in(ADMIN)
+    page = pdf(["Bus routes\nThe bus from Palakkad starts at 7:15 in the morning."])
+    await ready(client, admin, page, doc_type="campus", title="University Bus Routes")
+
+    class Busy:
+        def stream_text(self, *_, **__):
+            raise LLMUnavailable
+
+    monkeypatch.setattr(chat_service, "get_llm", Busy)
+    reply = await ask(client, admin, "bus timing from palakkad morning")
+    assert "word for word" in reply["answer"] and "7:15" in reply["answer"]
+
+
+async def test_an_unknown_course_is_named_when_no_model_is_free(client, sign_in, monkeypatch):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["SEMESTER I\n23CSE101 Computer Networks 3 0 0 3"]), title="B.Tech CSE")
+
+    async def busy(*_):
+        raise LLMUnavailable
+
+    monkeypatch.setattr(chat_service, "_plan", busy)
+    reply = await ask(client, await sign_in(CSE), "prerequisites of quantum gastronomy")
+    assert reply["abstained"] and "gastronomy" in reply["abstention_reason"]
+
+
+async def test_the_printed_total_of_a_degree_comes_first(client, sign_in, llm):
+    admin = await sign_in(ADMIN)
+    pages = ["SEMESTER I\n23CSE101 Course I 3 0 0 3\n", "SEMESTER II\n23CSE201 Course II 3 0 0 3\nTotal Credits 160"]
+    await ready(client, admin, pdf(pages), title="B.Tech CSE")
+    reply = await ask(client, await sign_in(CSE), "total credits for the degree")
+    assert "**160 credits**" in reply["answer"] and reply["citations"][0]["page"] == 2
+
+
+async def test_similar_passages_do_not_answer_a_question_about_records(client, sign_in, monkeypatch):
+    monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0)
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Subjects\nSubjects of semester 7 are listed here."]), doc_type="campus")
+
+    async def busy(*_):
+        raise LLMUnavailable
+
+    monkeypatch.setattr(chat_service, "_plan", busy)
+    response = await client.post("/chat", json={"message": "sem 11 subjects of cse 2023"}, headers=admin["headers"])
+    assert response.status_code == 503 or response.json()["abstained"]

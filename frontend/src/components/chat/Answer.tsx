@@ -17,9 +17,19 @@ export function Answer({ text, evidence, onOpen, onAsk }: Props) {
   const citations = evidence?.citations ?? [];
   if (evidence?.abstained) {
     return (
-      <div className="rise flex gap-3 rounded-xl border border-warn/40 bg-warn/8 px-4 py-3 text-[15px] leading-relaxed">
-        <SearchX size={18} className="mt-1 shrink-0 text-warn" aria-hidden />
-        <p>{text}</p>
+      <div className="rise">
+        <div className="flex gap-3 rounded-xl border border-warn/40 bg-warn/8 px-4 py-3 text-[15px] leading-relaxed">
+          <SearchX size={18} className="mt-1 shrink-0 text-warn" aria-hidden />
+          <p>{text}</p>
+        </div>
+        {citations.length > 0 && (
+          <div className="mt-3">
+            <p className="text-sm text-soft">These pages may help:</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Sources citations={citations} onOpen={onOpen} />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -56,7 +66,11 @@ export function Answer({ text, evidence, onOpen, onAsk }: Props) {
         </Markdown>
       </div>
       {evidence?.confidence === "low" && (
-        <p className="mt-2 text-sm text-warn">Check the source before relying on this answer.</p>
+        <p className="mt-2 text-sm text-warn">
+          {evidence.partial
+            ? "This is related information, not a direct answer."
+            : "Check the source before relying on this answer."}
+        </p>
       )}
       {evidence && evidence.suggestions.length > 0 && onAsk && (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -73,22 +87,26 @@ export function Answer({ text, evidence, onOpen, onAsk }: Props) {
       )}
       {citations.length > 0 && (
         <div className="rise mt-3 flex flex-wrap items-center gap-2">
-          {citations.map((citation) => (
-            <button
-              key={citation.number}
-              onClick={() => onOpen(citation)}
-              className="press flex max-w-full items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-left text-[13px] hover:border-accent"
-            >
-              <FileText size={14} className="shrink-0 text-accent" aria-hidden />
-              <span className="truncate">{citation.document_name}</span>
-              <span className="shrink-0 text-soft">p. {citation.page}</span>
-            </button>
-          ))}
+          <Sources citations={citations} onOpen={onOpen} />
           <CopyButton text={text} />
         </div>
       )}
     </div>
   );
+}
+
+function Sources({ citations, onOpen }: Pick<Props, "onOpen"> & { citations: Citation[] }) {
+  return citations.map((citation) => (
+    <button
+      key={citation.number}
+      onClick={() => onOpen(citation)}
+      className="press flex max-w-full items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-left text-[13px] hover:border-accent"
+    >
+      <FileText size={14} className="shrink-0 text-accent" aria-hidden />
+      <span className="truncate">{citation.document_name}</span>
+      <span className="shrink-0 text-soft">p. {citation.page}</span>
+    </button>
+  ));
 }
 
 function CopyButton({ text }: { text: string }) {

@@ -14,6 +14,7 @@ from app.processing.common.text_dates import find_dates
 from app.schemas.auth import CurrentUser
 from app.services.lookup_service import DAYS, Found, evidence_from
 from app.services.rbac import reader_scope
+from app.services.search_service import Evidence
 
 CATEGORY = "academic_calendar"
 _MONTHS = "january february march april may june july august september october november december".split()
@@ -28,6 +29,10 @@ _OFF = re.compile(
 )
 # Leave rules, holiday homework and the like are not questions about dates.
 _OTHER = re.compile(r"\b(?:apply|application|form|policy|rules?|medical|how many|sanction|hostel|library|bus|mess)\b")
+_NAMES_A_CLASS = re.compile(
+    r"\b(?:last|previous|past|over)\b|\b20\d\d\b|\bbatch\b|\byears?\b|\bsem(?:ester)? ?\d"
+    r"|\b(?:cse|ece|eee|mech|mee|cce|aie|cys|rai|elc|civil|cie|che|aee)\b"
+)
 _BEGINS = r"(?:start|begin|commence|open)(?:s|ing|ed)?"
 _EVENTS: list[tuple[str, re.Pattern[str], re.Pattern[str]]] = [
     (name, re.compile(asked), re.compile(printed, re.IGNORECASE))
@@ -168,20 +173,36 @@ def _dates(calendar: Calendar, name: str, printed: re.Pattern[str], text: str, t
     return Found(evidence, direct=f"{intro}\n\n" + "\n".join(lines), settled=True)
 
 
-async def after_exams(db: AsyncSession, user: CurrentUser, found: Found, exam_type: str | None, today: date) -> Found:
-    """The exam schedules can be from last semester. Then the next dates of the calendar go in front."""
-    name = {"midterm": "midterm exams", "end_semester": "end semester exams"}.get(exam_type or "")
+async def after_exams(
+    db: AsyncSession, user: CurrentUser, found: Found, exam_type: str | None, message: str, today: date
+) -> Found:
+    """The exam schedules can be from last semester. Then the next dates of the calendar are the answer."""
     dates = find_dates(found.direct or "")
-    if name is None or not dates or max(dates) >= today or (calendar := await _calendar(db, user)) is None:
+    if not dates or max(dates) >= today or (calendar := await _calendar(db, user)) is None:
         return found
-    ahead = _dates(calendar, *_named_event(name), "", today)
-    if ahead is None or not ahead.direct or max(find_dates(ahead.direct)) < today:
+    kinds = {"midterm": ["midterm exams"], "end_semester": ["end semester exams"]}.get(
+        exam_type or "", ["midterm exams", "end semester exams"] if exam_type is None else []
+    )
+    said: list[str] = []
+    evidence: list[Evidence] = []
+    for kind in kinds:
+        ahead = _dates(calendar, *_named_event(kind), "", today)
+        if ahead is None or not ahead.direct or max(find_dates(ahead.direct)) < today:
+            continue
+        said.append(_shifted(ahead.direct, len(evidence)))
+        evidence += ahead.evidence
+    if not said:
         return found
-    before = len(found.evidence)
-    said = re.sub(r"\[(\d+)\]", lambda mark: f"[{int(mark[1]) + before}]", ahead.direct)
-    found.evidence = [*found.evidence, *ahead.evidence]
-    found.direct = f"{said}\n\nNo detailed schedule for them is here yet. This is the last one:\n\n{found.direct}"
-    return found
+    said.append("The dates of the single papers aren't out yet.")
+    if _NAMES_A_CLASS.search(message.lower()):
+        # Someone who names a class may want the last schedule. Everyone else would take old dates for new ones.
+        said.append(f"The last schedule, for comparison:\n\n{_shifted(found.direct or '', len(evidence))}")
+        return Found([*evidence, *found.evidence], direct="\n\n".join(said))
+    return Found(evidence, direct="\n\n".join(said))
+
+
+def _shifted(text: str, by: int) -> str:
+    return re.sub(r"\[(\d+)\]", lambda mark: f"[{int(mark[1]) + by}]", text)
 
 
 async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: date) -> Found | None:
