@@ -1,5 +1,7 @@
 """Free models fail often. The reader should not notice."""
 
+import asyncio
+
 import pytest
 
 from app.ai import llm
@@ -54,6 +56,49 @@ async def test_a_short_wait_is_better_than_no_answer(monkeypatch):
     model = Model("a", Busy("5"), "ok")
     assert await FallbackLLM([model], {}).generate_text("", "") == "ok"
     assert 4 < waits[0] <= 5
+
+
+class Slow(Model):
+    """Its first words take a while. "seconds" can be changed between two questions."""
+
+    def __init__(self, name: str, seconds: float) -> None:
+        super().__init__(name, name)
+        self.seconds = seconds
+
+    async def stream_text(self, system_prompt, user_prompt, temperature=0.1):
+        self.calls += 1
+        await asyncio.sleep(self.seconds)
+        yield self.name
+
+
+async def test_slow_models_are_never_put_to_sleep(monkeypatch):
+    monkeypatch.setattr(llm, "LONG_REPLY_SECONDS", 1)
+    models, resting = [Slow("a", 0.1), Slow("b", 0.1), Slow("c", 0.1)], {}
+    chain = FallbackLLM(models, resting, patience=0.02)
+    for _ in range(4):  # All are slow, and every question still gets its answer.
+        assert await chain.generate_text("", "") in ("a", "b", "c")
+    assert all(name.startswith("slow:") for name in resting)
+    # Once all are known to be slow, the first one asked gets the time it needs.
+    assert sum(model.calls for model in models) == 3 + 2 + 1 + 1
+
+
+async def test_a_single_slow_model_gets_the_long_wait(monkeypatch):
+    monkeypatch.setattr(llm, "LONG_REPLY_SECONDS", 1)
+    model = Slow("a", 0.1)
+    assert await FallbackLLM([model], {}, patience=0.02).generate_text("", "") == "a"
+    assert model.calls == 1
+    used_up = Model("b", Busy("900"))
+    assert await FallbackLLM([Slow("a", 0.1), used_up], {}, patience=0.02).generate_text("", "") == "a"
+
+
+async def test_a_slow_model_is_asked_after_the_quick_ones_for_a_while(monkeypatch):
+    slow, quick, resting = Slow("a", 0.1), Model("b", "ok"), {}
+    chain = FallbackLLM([slow, quick], resting, patience=0.02)
+    assert [await chain.generate_text("", "") for _ in range(3)] == ["ok"] * 3
+    assert slow.calls == 1  # Only the first reader waited for it.
+    resting["slow:a"] = 0
+    slow.seconds = 0
+    assert await chain.generate_text("", "") == "a"
 
 
 async def test_a_long_wait_is_reported():
