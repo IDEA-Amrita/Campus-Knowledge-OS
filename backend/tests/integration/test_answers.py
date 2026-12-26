@@ -941,3 +941,26 @@ async def test_similar_passages_do_not_answer_a_question_about_records(client, s
     monkeypatch.setattr(chat_service, "_plan", busy)
     response = await client.post("/chat", json={"message": "sem 11 subjects of cse 2023"}, headers=admin["headers"])
     assert response.status_code == 503 or response.json()["abstained"]
+
+
+async def test_a_marker_in_the_middle_is_never_shown(client, sign_in, llm, monkeypatch):
+    admin = await sign_in(ADMIN)
+    await ready(client, admin, pdf(["Hostel fees\nHostel fees are paid on the student portal."]), doc_type="campus")
+    llm.plan = {"question": "hostel fees", "lookups": [{"tool": "search", "query": "hostel fees student portal"}]}
+
+    async def stream(system_prompt, user_prompt, temperature=0.1):
+        for part in (
+            "Fees are paid on the student portal [1]. ",
+            "PAR",
+            "TIAL: ",
+            "The amounts aren't stated, ",
+            "so ask.",
+        ):
+            yield part
+
+    monkeypatch.setattr(llm, "stream_text", stream)
+    headers = {**admin["headers"], "Accept": "text/event-stream"}
+    response = await client.post("/chat", json={"message": "hostel fees"}, headers=headers)
+    assert "PAR" not in response.text and "TIAL:" not in response.text
+    reply = json.loads(response.text.strip().split("data: ")[-1])
+    assert reply["partial"] and reply["answer"].endswith("so ask.")

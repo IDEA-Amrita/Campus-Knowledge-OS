@@ -344,15 +344,19 @@ async def _answer(
     if missing:
         context += f"\n\nNOTE {'. '.join(missing)}."
     yield "status", {"text": "Writing the answer"}
-    text, shown = "", False
+    text, sent = "", 0
     try:
         async for part in grounded.write(get_llm(), question, evidence, context):
             text += part
-            if shown:
-                yield "token", {"text": part}
-            elif not _undecided(text):
-                shown = True
-                yield "token", {"text": _without_marker(text)}
+            if _undecided(text):
+                continue
+            # A marker can also come later, in pieces, so the last few characters wait for what follows.
+            settled_text = _unmarked(text)[: -len(grounded.PARTIAL)]
+            if len(settled_text) > sent:
+                yield "token", {"text": settled_text[sent:]}
+                sent = len(settled_text)
+        if sent and (rest := _unmarked(text)[sent:]):
+            yield "token", {"text": rest}
     except LLMUnavailable:
         close = _close(evidence) or _named(message, evidence)[:2]
         if from_records is None and not close:
@@ -378,7 +382,7 @@ async def _answer(
         words = _passages(NOT_WORDED, question, close, intent, remembered) if close else abstain(UNVERIFIED)
         yield "answer", (from_records or words, evidence)
         return
-    partial = text.lstrip().startswith(grounded.PARTIAL)
+    partial = grounded.PARTIAL in text
     done = _confirmed(checked, evidence, intent, remembered)
     done = done.model_copy(update={"partial": True, "confidence": "low"}) if partial else done
     if cached:
@@ -395,7 +399,11 @@ def _undecided(text: str) -> bool:
 
 
 def _without_marker(text: str) -> str:
-    return grounded.plainly(text.lstrip().removeprefix(grounded.PARTIAL).lstrip())
+    return grounded.plainly(_unmarked(text))
+
+
+def _unmarked(text: str) -> str:
+    return re.sub(rf"{grounded.PARTIAL}\s*", "", text).lstrip()
 
 
 async def _written_again(question: str, evidence: list[Evidence], context: str, problem: str) -> str:
