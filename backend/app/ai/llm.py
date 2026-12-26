@@ -20,11 +20,13 @@ GROQ_URL = "https://api.groq.com/openai/v1"
 CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
 MISTRAL_URL = "https://api.mistral.ai/v1"
 LOCAL_REPLY_SECONDS = 100  # A model on a laptop reads the sources for about 40 seconds before it writes.
-FIRST_REPLY_SECONDS = 7  # A model that is slower than this is busy; the next one is asked.
+FIRST_REPLY_SECONDS = 7  # After this the next model is asked, as it is often quicker.
+LONG_REPLY_SECONDS = 25  # The wait when the others are slow as well or used up.
+MOST_SLOW = 2  # So many slow models in one question, and the rest get the long wait at once.
 COOLDOWN_SECONDS = 45
 LONGEST_WAIT_SECONDS = 20  # Free plans count words per minute, so waiting a little often helps.
 LONGEST_REST_SECONDS = 1800
-SLOW_COOLDOWN_SECONDS = 300  # A model that hangs costs the reader time, so it rests longer.
+SLOW_SECONDS = 60  # A slow model is asked last for so long. It is never left out, because slow is not broken.
 
 
 FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "cloudflare", "backup", "main", "mistral"]
@@ -135,8 +137,6 @@ class OpenAICompatProvider(LLMProvider):
 
 
 def _rest_seconds(error: Exception) -> float:
-    if isinstance(error, TimeoutError):
-        return SLOW_COOLDOWN_SECONDS
     if getattr(error, "status_code", None) in (401, 402, 403):
         return LONGEST_REST_SECONDS  # A key or plan that is refused won't work a minute later.
     # Gemini names the wait only in its message. For a used up daily allowance that is hours, not a minute.
@@ -144,33 +144,50 @@ def _rest_seconds(error: Exception) -> float:
         return min(int(delay[1]) + 1, LONGEST_REST_SECONDS)
     headers = getattr(getattr(error, "response", None), "headers", None) or {}
     try:
-        return min(float(headers.get("retry-after", COOLDOWN_SECONDS)), SLOW_COOLDOWN_SECONDS)
+        return min(float(headers.get("retry-after", COOLDOWN_SECONDS)), LONGEST_REST_SECONDS)
     except (TypeError, ValueError):
         return COOLDOWN_SECONDS
 
 
 class FallbackLLM(LLMProvider):
-    """Tries each model in turn. One that failed rests for as long as it asked for, or about a minute."""
+    """Tries each model in turn. One that is used up rests for as long as it asked for, or about a minute."""
 
     def __init__(
         self, providers: list[LLMProvider], resting: dict[str, float], patience: float = FIRST_REPLY_SECONDS
     ) -> None:
         self.name, self.providers, self._resting, self._patience = "fallback", providers, resting, patience
 
-    async def _turns(self) -> AsyncIterator[LLMProvider]:
-        """Every model that is ready, then the first one to become ready again, if that is soon."""
-        for provider in self.providers:
-            if self._resting.get(provider.name, 0) <= time.monotonic():
-                yield provider
-        if self.providers:
-            soonest = min(self.providers, key=lambda provider: self._resting.get(provider.name, 0))
-            wait = self._resting.get(soonest.name, 0) - time.monotonic()
+    def _ready_at(self, provider: LLMProvider) -> float:
+        return self._resting.get(provider.name, 0)
+
+    async def _turns(self, late: list[str]) -> AsyncIterator[tuple[LLMProvider, float]]:
+        """The models to ask, and how long to wait for each. "late" names those that were slow for this question."""
+        now, long = time.monotonic(), max(self._patience, LONG_REPLY_SECONDS)
+        ready = [provider for provider in self.providers if self._ready_at(provider) <= now]
+        slow = {provider.name for provider in ready if self._resting.get(f"slow:{provider.name}", 0) > now}
+        ready.sort(key=lambda provider: provider.name in slow)
+        for provider in ready:
+            # Nobody quicker is left to ask instead.
+            waits = provider is ready[-1] or provider.name in slow or len(late) >= MOST_SLOW
+            yield provider, provider.patience or (long if waits else self._patience)
+        if again := next((provider for provider in ready if provider.name in late), None):
+            yield again, again.patience or long
+        # A used up one that is free again soon.
+        used_up = [provider for provider in self.providers if provider.name not in late]
+        if used_up:
+            soonest = min(used_up, key=self._ready_at)
+            wait = self._ready_at(soonest) - time.monotonic()
             if wait <= LONGEST_WAIT_SECONDS:
                 await asyncio.sleep(max(wait, 0))
-                yield soonest
+                yield soonest, soonest.patience or long
 
-    def _failed(self, provider: LLMProvider, error: Exception) -> None:
+    def _failed(self, provider: LLMProvider, error: Exception, late: list[str]) -> None:
         code = getattr(error, "code", None) or getattr(error, "status_code", None)
+        if isinstance(error, TimeoutError):
+            late.append(provider.name)
+            self._resting[f"slow:{provider.name}"] = time.monotonic() + SLOW_SECONDS
+            log.warning("llm_slow", model=provider.name)
+            return
         # A badly formed reply says nothing about the next request.
         rest = 0 if isinstance(error, ValidationError) else _rest_seconds(error)
         self._resting[provider.name] = time.monotonic() + rest
@@ -179,20 +196,22 @@ class FallbackLLM(LLMProvider):
     async def generate_json(
         self, system_prompt: str, user_prompt: str, response_schema: type[T], temperature: float = 0.0
     ) -> T:
-        async for provider in self._turns():
+        late: list[str] = []
+        async for provider, patience in self._turns(late):
             try:
-                async with asyncio.timeout(provider.patience or self._patience):
+                async with asyncio.timeout(patience):
                     return await provider.generate_json(system_prompt, user_prompt, response_schema, temperature)
             except Exception as error:
-                self._failed(provider, error)
+                self._failed(provider, error, late)
         raise LLMUnavailable
 
     async def stream_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> AsyncIterator[str]:
-        async for provider in self._turns():
+        late: list[str] = []
+        async for provider, patience in self._turns(late):
             started = False
             try:
                 stream = provider.stream_text(system_prompt, user_prompt, temperature)
-                async with asyncio.timeout(provider.patience or self._patience):
+                async with asyncio.timeout(patience):
                     first = await anext(stream, None)
                 if first is None:
                     raise ValueError("empty reply")
@@ -202,7 +221,7 @@ class FallbackLLM(LLMProvider):
                     yield part
                 return
             except Exception as error:
-                self._failed(provider, error)
+                self._failed(provider, error, late)
                 if started:  # Another model would start the answer again.
                     raise LLMUnavailable from error
         raise LLMUnavailable
