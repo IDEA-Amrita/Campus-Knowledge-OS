@@ -19,6 +19,8 @@ const actions: Record<string, string> = {
   "document.failed": "Document failed",
   "document.discarded": "Document discarded",
   "document.duplicate_discarded": "Added a duplicate",
+  "document.replaced": "New version in use",
+  "intranet.check_asked": "Asked for an intranet check",
   "document.refused": "File refused",
   "document.retried": "Tried a document again",
   "notice.verified": "Approved a notice",

@@ -2,7 +2,8 @@ import json
 
 import httpx
 
-from scripts.fetch_papers import Archive, fetch
+from app.connectors.papers import Archive, new_papers
+from scripts.fetch_papers import fetch
 
 HOST = "http://archive.test"
 PAGES = {
@@ -37,3 +38,21 @@ def test_only_matching_papers_are_saved_and_the_rules_of_the_archive_are_followe
     assert (tmp_path / entry["file"]).read_bytes() == b"%PDF-1.4 paper"
     assert (entry["filename"], entry["doc_type"], entry["source_url"]) == ("CSE 301.pdf", "pyq", f"{HOST}/handle/1/4")
     assert entry["metadata"]["collection"] == "Third semester 2012 Database Systems"
+
+
+def test_items_seen_before_are_not_opened_again_and_time_runs_out():
+    opened = []
+
+    def reply(request):
+        opened.append(request.url.path)
+        body = PAGES.get(request.url.raw_path.decode().split("?")[0])
+        return httpx.Response(200, text=body) if body else httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        visited: set[str] = set()
+        found = list(new_papers(Archive(f"{HOST}/handle/1/1", 0, client), None, set(), visited))
+        assert len(found) == 2 and visited == {f"{HOST}/handle/1/4", f"{HOST}/handle/1/5"}
+        opened.clear()
+        assert not list(new_papers(Archive(f"{HOST}/handle/1/1", 0, client), None, set(), visited))
+        assert "/handle/1/4" not in opened
+        assert not list(new_papers(Archive(f"{HOST}/handle/1/1", 0, client, minutes=-1), None, set(), set()))

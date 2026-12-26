@@ -12,120 +12,14 @@ it can be stopped and started again.
 import argparse
 import hashlib
 import json
-import re
 import sys
-import time
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
 
 import httpx
 
-ARCHIVE = "http://dspace.amritanet.edu:8080/xmlui/handle/123456789/151"
-AGENT = "campus-knowledge-os"
-MAX_BYTES = 40 * 1024 * 1024
-MAX_LIST_PAGES = 200
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-class Page(HTMLParser):
-    """The heading, the links and the ids of a page."""
-
-    def __init__(self, url: str, content: str) -> None:
-        super().__init__()
-        self.url, self.heading = url, ""
-        self.links: list[tuple[str, str, str]] = []  # address, text, class
-        self.ids: set[str] = set()
-        self._in_heading = self._in_link = False
-        self.feed(content)
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = dict(attrs)
-        self.ids.add(values.get("id") or "")
-        if tag == "a" and values.get("href"):
-            self.links.append((urljoin(self.url, values["href"] or ""), "", values.get("class") or ""))
-            self._in_link = True
-        self._in_heading = self._in_heading or (tag == "h1" and not self.heading)
-
-    def handle_endtag(self, tag: str) -> None:
-        self._in_link = self._in_link and tag != "a"
-        self._in_heading = self._in_heading and tag != "h1"
-
-    def handle_data(self, data: str) -> None:
-        if self._in_heading:
-            self.heading = f"{self.heading} {data}".strip()
-        if self._in_link:
-            url, text, style = self.links[-1]
-            self.links[-1] = (url, f"{text} {data}".strip(), style)
-
-    def to(self, part: str) -> list[str]:
-        """Links that contain this part, without their query, in the order of the page."""
-        return list(dict.fromkeys(url.split("?")[0].split("#")[0] for url, *_ in self.links if part in url))
-
-
-@dataclass
-class Archive:
-    start: str
-    delay: float
-    client: httpx.Client
-    robots: RobotFileParser = field(default_factory=RobotFileParser)
-    refused: list[str] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        reply = self.client.get(urljoin(self.start, "/robots.txt"))
-        # No rules file means that everything public may be read.
-        self.robots.parse(reply.text.splitlines() if reply.status_code == 200 else [])
-
-    def get(self, url: str) -> httpx.Response | None:
-        """None when the archive doesn't allow the page, asks for a login or fails."""
-        if urlsplit(url).netloc != urlsplit(self.start).netloc:
-            return None
-        if not self.robots.can_fetch(AGENT, url):
-            self.refused.append(url)
-            return None
-        time.sleep(self.delay)
-        try:
-            reply = self.client.get(url)
-            reply.raise_for_status()
-        except httpx.HTTPError as problem:
-            print(f"  Could not open {url}: {type(problem).__name__}")
-            return None
-        return None if "login" in reply.url.path.lower() else reply
-
-    def page(self, url: str) -> Page | None:
-        reply = self.get(url)
-        return Page(str(reply.url), reply.text) if reply else None
-
-    def collections(self) -> Iterator[Page]:
-        """Communities hold other communities and collections."""
-        waiting, seen = [self.start], set()
-        while waiting:
-            url = waiting.pop(0)
-            if url in seen:
-                continue
-            seen.add(url)
-            if (page := self.page(url)) is None:
-                continue
-            if any("CollectionViewer" in name for name in page.ids):
-                yield page
-            elif any("CommunityViewer" in name for name in page.ids):
-                waiting += [link for link in page.to("/handle/") if re.search(r"/handle/\d+/\d+$", link)]
-
-    def items(self, collection: Page) -> Iterator[str]:
-        seen = {collection.url.split("?")[0], self.start}
-        url: str | None = f"{collection.url.split('?')[0].rstrip('/')}/browse?type=dateissued"
-        for _ in range(MAX_LIST_PAGES):
-            page = self.page(url) if url else None
-            if page is None:
-                return
-            # The trail and the menu link to the communities above, which the item page check leaves out.
-            for link in page.to("/handle/"):
-                if re.search(r"/handle/\d+/\d+$", link) and link not in seen:
-                    seen.add(link)
-                    yield link
-            url = next((link for link, _, style in page.links if "next-page-link" in style), None)
+from app.connectors.papers import AGENT, ARCHIVE, Archive, new_papers
 
 
 def fetch(archive: Archive, out: Path, match: str | None, limit: int) -> int:
@@ -133,44 +27,23 @@ def fetch(archive: Archive, out: Path, match: str | None, limit: int) -> int:
     manifest = out / "manifest.jsonl"
     lines = manifest.read_text(encoding="utf-8").splitlines() if manifest.exists() else []
     have = {json.loads(line)["metadata"]["file_url"] for line in lines if line.strip()}
-    wanted = re.compile(match, re.IGNORECASE) if match else None
-    visited: set[str] = set()
     saved = 0
-    for collection in archive.collections():
-        print(collection.heading)
-        for address in archive.items(collection):
-            if address in visited:
-                continue
-            visited.add(address)
-            item = archive.page(address)
-            if item is None or not any("ItemViewer" in name for name in item.ids):
-                continue
-            for link in item.to("/bitstream/"):
-                name = unquote(urlsplit(link).path.rsplit("/", 1)[-1])
-                if not name.lower().endswith(".pdf") or link in have:
-                    continue
-                if wanted and not wanted.search(f"{collection.heading} {item.heading} {name}"):
-                    continue
-                reply = archive.get(link)
-                if reply is None or not reply.content.startswith(b"%PDF") or len(reply.content) > MAX_BYTES:
-                    print(f"  Left out {name}")
-                    continue
-                file = f"{hashlib.sha256(reply.content).hexdigest()[:16]}.pdf"
-                (out / file).write_bytes(reply.content)
-                entry = {
-                    "file": file,
-                    "filename": name,
-                    "doc_type": "pyq",
-                    "source_url": address,
-                    "metadata": {"collection": f"{collection.heading} {item.heading}", "file_url": link},
-                }
-                with manifest.open("a", encoding="utf-8") as lines_out:
-                    lines_out.write(json.dumps(entry) + "\n")
-                have.add(link)
-                saved += 1
-                print(f"  {saved}. {item.heading or name}")
-                if saved >= limit:
-                    return saved
+    for paper in new_papers(archive, match, have, set()):
+        file = f"{hashlib.sha256(paper.content).hexdigest()[:16]}.pdf"
+        (out / file).write_bytes(paper.content)
+        entry = {
+            "file": file,
+            "filename": paper.filename,
+            "doc_type": "pyq",
+            "source_url": paper.address,
+            "metadata": {"collection": paper.collection, "file_url": paper.file_url},
+        }
+        with manifest.open("a", encoding="utf-8") as lines_out:
+            lines_out.write(json.dumps(entry) + "\n")
+        saved += 1
+        print(f"  {saved}. {paper.collection or paper.filename}")
+        if saved >= limit:
+            break
     return saved
 
 

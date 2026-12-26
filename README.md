@@ -66,6 +66,20 @@ uv run python scripts/fetch_papers.py --match "Database Management Systems" --li
 
 Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl` for `ingest_cli.py`.
 
+## Keeping up with the intranet
+
+Set `INTRANET_SYNC_HOURS=8` to have the worker read the public pages of the campus intranet three times a day. It works without the campus network. A platform administrator sees the last result on the Documents page and can start a check with **Check now**.
+
+- New timetables, exam schedules, calendars and campus pages are added. New circulars wait under Check notices.
+- A changed document replaces the one in use, which is hidden, not deleted. A new timetable or curriculum that holds less than half of the old one is refused until an administrator has looked at it.
+- A few pages outside the usual sections were prepared by hand. When one changes, it is listed for a person and never replaced.
+- A page has to be missing three times in a row before it is hidden. Curricula and circulars are never hidden by the check.
+- A new curriculum is added only when its programme and year are clear and not taken yet. The others are listed for a person.
+
+Set `PAPERS_PER_CHECK=25` to add up to that many new question papers each time. `PAPERS_MATCH` limits them, for example to `Database|Data Structures`. The archive opens only on the campus network and is skipped elsewhere.
+
+Seating arrangements list students by roll number and are never stored. The site's `robots.txt` is followed, one page is asked for each second, and no login is used.
+
 ## Timetables, teachers and holidays
 
 These answers come from stored records and need no language model. A teacher's week is put together from the class timetables, so it shows classes only, not meetings. A document with the category `academic_calendar` is read day by day: holidays, working Saturdays that follow another weekday, and the start of semesters and exams.

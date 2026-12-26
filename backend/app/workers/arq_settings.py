@@ -12,6 +12,7 @@ from app.api.v1.health import WORKER_HEARTBEAT
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.services.document_service import close_pool, requeue_waiting, scan_inbox, summarise_waiting
+from app.services.sync_service import sync_if_due
 from app.workers.tasks import ingest_document
 
 log = structlog.get_logger()
@@ -43,6 +44,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         # Windows does not tell a container about new files in a shared folder, so the folder is looked at.
         asyncio.create_task(every(4, scan_inbox, ctx)),
         asyncio.create_task(every(120, summarise_waiting, ctx)),
+        asyncio.create_task(every(30, sync_if_due, ctx)),
     ]
 
 

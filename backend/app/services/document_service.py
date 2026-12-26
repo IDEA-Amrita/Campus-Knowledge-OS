@@ -44,6 +44,10 @@ PICTURES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  #
 WITH_PICTURES = ("notice", "pyq")
 INBOXES = (("notices", "notice"), ("pyq", "pyq"))
 SUMMARY_TRIES = 4
+DOUBTED = (
+    "This new version holds far less than the one in use, which stays for now. "
+    "Open the original, and choose Try again if it is right"
+)
 KEPT_TEXT = 40_000  # Characters of a notice kept to compare its versions.
 _pool: ArqRedis | None = None
 
@@ -270,8 +274,12 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
                 for chunk in parsed.chunks:
                     chunk["content"] = f"{heading}\n{chunk['content']}"
             vectors = await get_embeddings().embed_documents([chunk["content"] for chunk in parsed.chunks])
+            if older := metadata.get("replaces"):
+                await _replace(db, document, parsed, UUID(older))
             await _store(db, document, parsed, vectors)
             status, error = "indexed", None
+            metadata.pop("replaces", None)
+            metadata.pop("doubted", None)
         except Exception as problem:
             await db.rollback()
             expected = isinstance(problem, ExtractionError)
@@ -280,6 +288,8 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
             if not expected:
                 log.exception("ingest_failed", document_id=str(document_id))
         values: dict[str, Any] = {"status": status, "error_message": error}
+        if error == DOUBTED:
+            values["metadata_json"] = {**metadata, "doubted": True}  # "Try again" accepts it.
         if status == "indexed":
             values |= {
                 "page_count": parsed.page_count,
@@ -290,6 +300,24 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
         audit.record(db, None, f"document.{status}", None, "document", document_id)
         await db.commit()
         return status
+
+
+async def _replace(db: AsyncSession, document: Document, parsed: Parsed, older: UUID) -> None:
+    """Hides the version that this one replaces, in the same step that stores the new one."""
+    old = await db.get(Document, older)
+    if old is None or old.status == "discarded":
+        return
+    if not document.metadata_json.get("doubted"):
+        # A wrong file at the usual address must not empty a timetable or a curriculum.
+        for model, rows in ((CurriculumCourse, parsed.courses), (TimetableEntry, parsed.classes)):
+            before = await db.scalar(select(func.count()).select_from(model).where(model.document_id == older)) or 0
+            if 2 * len(rows or []) < before:
+                raise ExtractionError(DOUBTED)
+    # A course is stored once for each programme and regulation, so the old rows make room.
+    for table in (CurriculumChunk, CurriculumCourse):
+        await db.execute(delete(table).where(table.document_id == older))
+    await db.execute(update(Document).where(Document.id == older).values(status="discarded"))
+    audit.record(db, None, "document.replaced", None, "document", document.id, older=str(older))
 
 
 async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: list[list[float]]) -> None:
