@@ -1,0 +1,232 @@
+/* The opening is always red on black, whichever theme the reader uses inside. */
+.welcome {
+  color-scheme: dark;
+  --page: #161514;
+  --raised: #1f1d1c;
+  --hover: #2d2a29;
+  --line: #37332f;
+  --ink: #f1eeeb;
+  --soft: #a9a29c;
+  --accent: #ef87a5;
+  --on-accent: #2b0915;
+  --cover: #9c1c46;
+  --paper: #262321;
+  --font-title: "Zilla Slab", Georgia, serif;
+  background:
+    radial-gradient(60rem 40rem at 88% -8%, rgb(210 60 110 / 0.13), transparent 70%),
+    radial-gradient(52rem 38rem at 8% 108%, rgb(240 161 60 / 0.13), transparent 70%), var(--page);
+  color: var(--ink);
+  animation: appear 0.3s ease-out;
+}
+.welcome h1 {
+  font-family: var(--font-title);
+  letter-spacing: -0.01em;
+}
+.magnetic {
+  transform: translate(var(--x, 0), var(--y, 0));
+  transition: transform 0.35s var(--ease);
+}
+
+/*
+ * An open spread of two pages. Everything is drawn in its final, open position, and the animations only say where it
+ * starts. So the page is complete without them, for people who turn motion off.
+ */
+.book {
+  --wide: min(26rem, 88vw);
+  --tall: min(34rem, calc(100dvh - 8rem));
+  --turn: cubic-bezier(0.45, 0.05, 0.25, 1);
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  padding-bottom: 2.5rem;
+  perspective: 2200px;
+}
+.spread {
+  position: relative;
+  width: calc(2 * var(--wide));
+  height: max(var(--tall), 29rem);
+  transform-style: preserve-3d;
+  /* A phone shows one page. The turned pages go out at the left. */
+  transform: translateX(-25%);
+}
+.board {
+  position: absolute;
+  inset: -8px -8px -8px 50%;
+  border-radius: 3px 14px 14px 3px;
+  background: var(--cover);
+  box-shadow: 0 30px 60px -18px rgb(0 0 0 / 0.35);
+  transform: translateZ(-2px);
+}
+.sheet {
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  backface-visibility: hidden;
+}
+.sheet.right,
+.leaf {
+  left: 50%;
+  border-radius: 2px 10px 10px 2px;
+}
+.sheet.right {
+  display: grid;
+  align-content: center;
+  padding: 0 clamp(1.5rem, 7vw, 2.75rem) 2rem;
+  background: linear-gradient(90deg, rgb(0 0 0 / 0.09), transparent 9%) var(--paper);
+}
+.leaf {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  transform-origin: left;
+  transform-style: preserve-3d;
+  transform: rotateY(-180deg) translateZ(calc((4 - var(--n)) * 1px));
+  animation: turn 0.95s var(--turn) calc(1.15s + var(--n) * 0.2s) backwards;
+}
+.leaf .sheet {
+  border-radius: inherit;
+}
+.leaf .front {
+  border-left: 1px solid var(--line);
+}
+.leaf .back {
+  transform: rotateY(180deg);
+  border-radius: 10px 2px 2px 10px;
+  background: linear-gradient(270deg, rgb(0 0 0 / 0.09), transparent 9%) var(--paper);
+}
+.ruled {
+  background: repeating-linear-gradient(transparent 0 27px, var(--line) 27px 28px) 2.5rem 3.5rem / calc(100% - 5rem) calc(100% - 7rem)
+    no-repeat var(--paper);
+}
+.cover {
+  inset-block: -8px;
+  right: -8px;
+  border-radius: 3px 14px 14px 3px;
+  animation-duration: 1.15s;
+}
+.cover .front {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1.25rem;
+  border: 0;
+  background: linear-gradient(90deg, rgb(0 0 0 / 0.22) 0 1.1rem, rgb(255 255 255 / 0.12) 1.1rem 1.2rem, transparent 1.2rem) var(--cover);
+  color: #fff;
+}
+.cover .back {
+  border-radius: 14px 3px 3px 14px;
+  background: var(--cover);
+}
+.emblem {
+  width: 10rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+}
+.emblem path {
+  animation: draw 0.8s 0.15s ease-out backwards;
+}
+.cover-title {
+  font: 600 1.6rem var(--font-title);
+  animation: rise 0.5s 0.45s var(--ease) backwards;
+}
+.written {
+  animation: rise 0.6s 2.35s var(--ease) backwards;
+}
+.hurried *,
+.hurried {
+  animation: none !important;
+}
+
+/* The main button: the dot grows until it fills the button. */
+.start {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 1rem;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--ink);
+  padding: 0.375rem 1.9rem 0.375rem 0.375rem;
+  color: var(--page);
+  font-size: 1.0625rem;
+  font-weight: 500;
+}
+.start-dot {
+  position: relative;
+  display: grid;
+  width: 2.875rem;
+  height: 2.875rem;
+  place-items: center;
+  color: var(--on-accent);
+}
+.start-dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: transform 0.45s var(--ease);
+}
+.start-dot svg {
+  position: relative;
+  transition: transform 0.3s var(--ease);
+}
+.start > span:last-child {
+  transition: color 0.2s;
+}
+@media (hover: hover) {
+  .start:hover {
+    color: var(--on-accent);
+  }
+  .start:hover .start-dot::before {
+    transform: scale(9);
+  }
+  .start:hover svg {
+    transform: translateX(3px);
+  }
+}
+
+@media (width >= 56rem) {
+  .book {
+    --wide: min(28rem, 45vw);
+  }
+  .spread {
+    transform: none;
+    animation: open 1.3s var(--turn) 1.15s backwards;
+  }
+  .board {
+    left: -8px;
+    border-radius: 14px;
+    animation: board 1.3s var(--turn) 1.15s backwards;
+  }
+}
+
+@keyframes turn {
+  from {
+    transform: rotateY(0) translateZ(calc((4 - var(--n)) * 1px));
+  }
+}
+@keyframes open {
+  from {
+    transform: translateX(-25%);
+  }
+}
+@keyframes board {
+  from {
+    left: 50%;
+  }
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
