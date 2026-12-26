@@ -38,7 +38,9 @@ class Settings(BaseSettings):
     # Stands in when the others have used up their day.
     mistral_api_key: SecretStr = SecretStr("")
     mistral_model: str = "mistral-medium-latest"
+    # A model on the same computer or a campus server. It writes answers when all others are out.
     llm_base_url: str = ""
+    llm_local_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
 
     embedding_provider: Literal["local_bge", "gemini", "ollama"] = "local_bge"

@@ -18,6 +18,7 @@ T = TypeVar("T", bound=BaseModel)
 TIMEOUT_SECONDS = 45  # For a whole answer.
 GROQ_URL = "https://api.groq.com/openai/v1"
 MISTRAL_URL = "https://api.mistral.ai/v1"
+LOCAL_REPLY_SECONDS = 100  # A model on a laptop reads the sources for about 40 seconds before it writes.
 FIRST_REPLY_SECONDS = 7  # A model that is slower than this is busy; the next one is asked.
 COOLDOWN_SECONDS = 45
 LONGEST_WAIT_SECONDS = 20  # Free plans count words per minute, so waiting a little often helps.
@@ -25,7 +26,7 @@ LONGEST_REST_SECONDS = 1800
 SLOW_COOLDOWN_SECONDS = 300  # A model that hangs costs the reader time, so it rests longer.
 
 
-FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "mistral", "custom"]
+FAST_ORDER = ["fast", "groq_fast", "groq_backup", "groq", "backup", "main", "mistral"]
 # Gemini writes better Tamil, and nobody is watching a cursor while it does.
 WRITER_ORDER = ["main", "fast", "backup", "groq", "groq_backup", "mistral", "custom"]
 MAIN_ORDER = ["groq", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
@@ -37,6 +38,7 @@ class LLMUnavailable(Exception):
 
 class LLMProvider(ABC):
     name: str
+    patience: float | None = None  # How long its first words may take, when that differs from the others.
 
     @abstractmethod
     async def generate_json(
@@ -90,13 +92,13 @@ class GeminiProvider(LLMProvider):
 class OpenAICompatProvider(LLMProvider):
     """Groq, Ollama and anything else that speaks the same protocol."""
 
-    def __init__(self, base_url: str, api_key: str, model: str, **options: Any) -> None:
+    def __init__(
+        self, base_url: str, api_key: str, model: str, timeout: float = TIMEOUT_SECONDS, **options: Any
+    ) -> None:
         from openai import AsyncOpenAI
 
         self.name, self.model, self.options = model, model, options
-        self._client = AsyncOpenAI(
-            base_url=base_url, api_key=api_key or "not-needed", timeout=TIMEOUT_SECONDS, max_retries=0
-        )
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key or "not-needed", timeout=timeout, max_retries=0)
 
     @staticmethod
     def _messages(system_prompt: str, user_prompt: str) -> Any:
@@ -178,7 +180,7 @@ class FallbackLLM(LLMProvider):
     ) -> T:
         async for provider in self._turns():
             try:
-                async with asyncio.timeout(self._patience):
+                async with asyncio.timeout(provider.patience or self._patience):
                     return await provider.generate_json(system_prompt, user_prompt, response_schema, temperature)
             except Exception as error:
                 self._failed(provider, error)
@@ -189,7 +191,7 @@ class FallbackLLM(LLMProvider):
             started = False
             try:
                 stream = provider.stream_text(system_prompt, user_prompt, temperature)
-                async with asyncio.timeout(self._patience):
+                async with asyncio.timeout(provider.patience or self._patience):
                     first = await anext(stream, None)
                 if first is None:
                     raise ValueError("empty reply")
@@ -221,14 +223,19 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
         providers["mistral"] = OpenAICompatProvider(MISTRAL_URL, key, settings.mistral_model)
     if settings.llm_base_url:
         providers["custom"] = OpenAICompatProvider(
-            settings.llm_base_url, settings.llm_api_key.get_secret_value(), settings.llm_model
+            settings.llm_base_url,
+            settings.llm_api_key.get_secret_value(),
+            settings.llm_local_model or settings.llm_model,
+            timeout=LOCAL_REPLY_SECONDS,
+            reasoning_effort="none",
         )
+        providers["custom"].patience = LOCAL_REPLY_SECONDS
     return providers, {}
 
 
 def get_llm(fast: bool = False, *, writer: bool = False, patience: float = FIRST_REPLY_SECONDS) -> LLMProvider:
     order = WRITER_ORDER if writer else FAST_ORDER if fast else MAIN_ORDER
     if get_settings().llm_provider == "openai_compat":
-        order = ["custom", *order[:-1]]
+        order = ["custom", *(name for name in order if name != "custom")]
     providers, resting = _providers()
     return FallbackLLM([providers[name] for name in order if name in providers], resting, patience)

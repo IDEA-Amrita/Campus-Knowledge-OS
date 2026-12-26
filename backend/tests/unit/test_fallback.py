@@ -87,6 +87,7 @@ def test_mistral_stands_in_after_the_others(monkeypatch):
 
     settings = llm.get_settings().model_copy(
         update={name: SecretStr("x") for name in ("gemini_api_key", "groq_api_key", "mistral_api_key")}
+        | {"llm_base_url": ""}
     )
     monkeypatch.setattr(llm, "get_settings", lambda: settings)
     llm._providers.cache_clear()
@@ -102,3 +103,20 @@ def test_a_refused_plan_rests_for_long():
     refused = RuntimeError("You need a subscription to access this API.")
     refused.status_code = 402  # type: ignore[attr-defined]
     assert _rest_seconds(refused) == LONGEST_REST_SECONDS
+
+
+def test_a_local_model_writes_last_and_does_not_plan(monkeypatch):
+    from pydantic import SecretStr
+
+    from app.ai import llm
+
+    update = {"groq_api_key": SecretStr("x"), "llm_base_url": "http://local/v1", "llm_local_model": "gemma4:e4b"}
+    settings = llm.get_settings().model_copy(update=update)
+    monkeypatch.setattr(llm, "get_settings", lambda: settings)
+    llm._providers.cache_clear()
+    try:
+        last = llm.get_llm().providers[-1]
+        assert (last.name, last.patience) == ("gemma4:e4b", llm.LOCAL_REPLY_SECONDS)
+        assert "gemma4:e4b" not in [provider.name for provider in llm.get_llm(fast=True).providers]
+    finally:
+        llm._providers.cache_clear()
