@@ -44,6 +44,8 @@ class Found:
     noted: dict[str, Any] | None = None
     # Something named in the question, such as a course, was not recognised.
     unsure: bool = False
+    # It would be another answer if the reader's position was known.
+    locate: bool = False
     # Worked out from the evidence, such as the days of a study plan, so its dates are not all in there.
     computed: bool = False
     # The past questions that are listed, in their order.

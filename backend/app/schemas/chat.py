@@ -135,9 +135,21 @@ class Review(BaseModel):
     mistakes: list[str]
 
 
+class Position(BaseModel):
+    """Where the reader's device is. It is used for one answer and is neither stored nor logged."""
+
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    # The device's own estimate in metres.
+    accuracy: float = Field(ge=0, allow_inf_nan=False)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: UUID | None = None
+    # The client can be told with a "locate" event that a question needs the position, and then asks again with it.
+    can_locate: bool = False
+    position: Position | None = None
 
 
 class Citation(BaseModel):

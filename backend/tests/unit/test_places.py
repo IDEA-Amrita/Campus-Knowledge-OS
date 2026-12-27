@@ -36,7 +36,7 @@ def test_every_place_is_complete():
 def test_every_building_can_be_reached_from_the_main_gate():
     for place in places.campus().places.values():
         if place.x is not None and place.id not in ("gate", "station"):
-            way = places.walk("gate", place.id)
+            way = places.walk(places.campus().places["gate"], place)
             straight = math.dist(places.campus_spot("gate"), places.campus_spot(place.id))
             assert way is not None, place.id
             # Both ends are the middle of a building, up to 95 m from the path.

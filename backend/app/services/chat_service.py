@@ -22,7 +22,7 @@ from app.core.exceptions import AppError
 from app.core.redis import get_redis
 from app.models import ChatMessage, Conversation
 from app.schemas.auth import CurrentUser
-from app.schemas.chat import Answer, ChatResponse, Citation, Lookup, Plan
+from app.schemas.chat import Answer, ChatResponse, Citation, Lookup, Plan, Position
 from app.services import (
     answer_cache,
     audit,
@@ -212,10 +212,40 @@ async def _search(
     )
 
 
+async def _on_campus(
+    db: AsyncSession,
+    user: CurrentUser,
+    message: str,
+    previous: dict[str, Any] | None,
+    place: dict[str, Any] | None,
+    here: place_service.Here | None,
+) -> Found | None:
+    """The shuttle and the places, from where the reader stands when that is known."""
+    now = datetime.now(INDIA)
+    if shuttle_service.asked_about(message, previous, now):
+        day_off = await calendar_service.is_off(db, user, calendar_service.day_named(message, now.date()) or now.date())
+        return shuttle_service.asked_about(message, previous, now, day_off, here)
+    found = place_service.asked_about(message, place, here)
+    if found:
+        # Without "locate" the reader's position plays no part.
+        depends = here if here and (first := place_service.asked_about(message, place)) and first.locate else None
+        found.choices = [*found.choices, *shuttle_service.offer(message, depends)]
+    return found
+
+
 async def _answer(
-    db: AsyncSession, user: CurrentUser, message: str, history: list[ChatMessage], only: Area | None = None
+    db: AsyncSession,
+    user: CurrentUser,
+    message: str,
+    history: list[ChatMessage],
+    only: Area | None = None,
+    position: Position | None = None,
+    can_locate: bool = False,
 ) -> AsyncIterator[tuple[str, Any]]:
-    """Yields status and token events, then one ("answer", Answer, evidence) at the end."""
+    """Yields status and token events, then one ("answer", Answer, evidence) at the end.
+
+    A question that needs the reader's position ends with one "locate" event instead, when the client can give it.
+    """
     today = datetime.now(INDIA).date()
     about = _about(user, today)
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
@@ -227,11 +257,15 @@ async def _answer(
     whole = follow_up.complete(message, history) if only is None else message
     place = follow_up.place_before(message, history) or previous
     off = None
-    if only is None and shuttle_service.asked_about(message, previous, now := datetime.now(INDIA)):
-        day_off = await calendar_service.is_off(db, user, calendar_service.day_named(message, today) or today)
-        off = shuttle_service.asked_about(message, previous, now, day_off)
-    if off is None and only is None and (off := place_service.asked_about(message, place)):
-        off.choices = [*off.choices, *shuttle_service.offer(message)]
+    if only is None:
+        here = place_service.stand(position) if position else None
+        off = await _on_campus(db, user, message, previous, place, None if isinstance(here, str) else here)
+        if off and off.locate and position is None and can_locate:
+            yield "locate", {}
+            return
+        if off and off.locate and isinstance(here, str):
+            off.direct = f"{here}\n\n{off.direct}" if off.direct else None
+            off.ask = f"{here} {off.ask}" if off.ask else None
     if off is None and only is None:
         off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
@@ -612,15 +646,23 @@ async def reply(
     conversation_id: UUID | None,
     request: Request,
     only: Area | None = None,
+    position: Position | None = None,
+    can_locate: bool = False,
 ) -> AsyncIterator[Event]:
-    """Events for one question: status and token while working, then done or error."""
+    """Events for one question: status and token while working, then done or error.
+
+    "locate" ends it early with nothing saved: the client asks again, with the reader's position if it gets one.
+    """
     started = time.monotonic()
     async with get_sessionmaker()() as db:
         history = await _history(db, conversation_id) if conversation_id else []
         result: Answer | None = None
         evidence: list[Evidence] = []
         try:
-            async for kind, data in _answer(db, user, message, history, only):
+            async for kind, data in _answer(db, user, message, history, only, position, can_locate):
+                if kind == "locate":
+                    yield kind, data
+                    return
                 if kind == "answer":
                     result, evidence = data
                 else:
