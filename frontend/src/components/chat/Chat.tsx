@@ -204,7 +204,7 @@ export function Chat() {
           {problem}
           {composer}
           <p className="mt-2 text-center text-xs text-soft">
-            Answers come from campus documents. Open the source to confirm anything important.
+            Campus facts come from campus documents, lessons are written by AI. Check anything important.
           </p>
         </div>
       </div>

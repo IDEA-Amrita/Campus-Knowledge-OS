@@ -64,7 +64,14 @@ Teachers and class representatives write one line under **Class updates**, such 
 - Students choose their section once. They see their own class only.
 - Students can ask "which evaluations are there this week?" and then "make a study plan for it". The plan spreads the posted topics over the days that are left, names the unit of the syllabus for each and adds a past question on it, when papers of that course are stored. The day before is for revision and a whole paper.
 - Students say "I finished k-map but not counters" or tick topics on the page, and the plan is made again from what is left. Asked on a later day, it moves what was missed to the days that remain. Only the student sees their own ticks.
-- After a list of past questions, "answer the first one" writes a worked solution. Papers hold no answers, so a model writes it from what it knows: this is the only answer that does not come from a document, and it says so. The app calculates the sums in it again and a different model reviews the reasoning. Mistakes are sent back for correction, and whatever is still doubtful is named below the solution. Numbers inside tables are not checked. When the stronger models are used up, it says so instead of giving a weak solution.
+- After a list of past questions, "answer the first one" writes a worked solution. Papers hold no answers, so a model writes it from what it knows, and it says so. The app calculates the sums in it again and a different model reviews the reasoning. Mistakes are sent back for correction, and whatever is still doubtful is named below the solution. Numbers inside tables are not checked. When the stronger models are used up, it says so instead of giving a weak solution.
+
+### Learning a topic
+
+- "Teach me normalization using pyqs", "explain deadlocks" or "quiz me on transactions" gets a lesson written by a model, always marked as such. The real past questions on the topic and the unit of the syllabus stand below it with their sources. When a past question was worked through, a second model reviews it if one is free. Without a matching question the lesson says so and calls its examples made up.
+- "Important topics for dbms" counts what the stored papers ask most. "Unit wise pyqs" and "10 mark questions from unit 2" list questions. No model decides what is in these answers.
+- Lessons and worked solutions are the only answers that don't come from a document. Facts about the campus never come from a model's own knowledge.
+- A message that has nothing to do with studies or the campus, or that makes no sense, gets one fixed reply and no campus information.
 
 Teachers can also add notices and question papers for their department on the Documents page. An administrator still approves those notices.
 

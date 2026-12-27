@@ -22,6 +22,10 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
   const citations = evidence?.citations ?? [];
   // Only the question of a solution has a source. Later brackets belong to the code, such as dp[1].
   const solution = evidence?.intent === "solution";
+  // The sources of a lesson stand below its last line across.
+  const split = evidence?.intent === "tutor" ? text.lastIndexOf("\n\n---\n\n") : -1;
+  const plain = evidence?.intent === "tutor" && split < 0 ? text.length : Math.max(split, 0);
+  const [lesson, rest] = [text.slice(0, plain), text.slice(plain)];
   if (evidence?.abstained) {
     return (
       <div className="rise">
@@ -37,6 +41,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
             </div>
           </div>
         )}
+        <Choices evidence={evidence} onAsk={onAsk} />
       </div>
     );
   }
@@ -69,7 +74,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
             ),
           }}
         >
-          {evidence ? text.replace(solution ? /\[(1)\]/ : /\[(\d{1,2})\](?!\()/g, "[$1](#source-$1)") : text}
+          {evidence ? lesson + rest.replace(solution ? /\[(1)\]/ : /\[(\d{1,2})\](?!\()/g, "[$1](#source-$1)") : text}
         </Markdown>
       </div>
       {evidence?.confidence === "low" && (
@@ -79,25 +84,30 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
             : "Check the source before relying on this answer."}
         </p>
       )}
-      {evidence && evidence.suggestions.length > 0 && onAsk && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          {evidence.suggestions.map((choice) => (
-            <button
-              key={choice}
-              onClick={() => onAsk(choice)}
-              className="press rounded-full border border-line px-3.5 py-1.5 text-sm hover:border-accent hover:text-accent"
-            >
-              {choice}
-            </button>
-          ))}
-        </div>
-      )}
-      {citations.length > 0 && (
+      <Choices evidence={evidence} onAsk={onAsk} />
+      {(citations.length > 0 || evidence?.intent === "tutor") && (
         <div className="rise mt-3 flex flex-wrap items-center gap-2">
           <Sources citations={citations} onOpen={onOpen} />
-          <CopyButton text={solution ? text.replace(" [1]", "") : text.replace(/\s*\[\d{1,2}\]/g, "")} />
+          <CopyButton text={solution ? text.replace(" [1]", "") : lesson + rest.replace(/\s*\[\d{1,2}\]/g, "")} />
         </div>
       )}
+    </div>
+  );
+}
+
+function Choices({ evidence, onAsk }: Pick<Props, "evidence" | "onAsk">) {
+  if (!evidence || evidence.suggestions.length === 0 || !onAsk) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {evidence.suggestions.map((choice) => (
+        <button
+          key={choice}
+          onClick={() => onAsk(choice)}
+          className="press rounded-full border border-line px-3.5 py-1.5 text-sm hover:border-accent hover:text-accent"
+        >
+          {choice}
+        </button>
+      ))}
     </div>
   );
 }

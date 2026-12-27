@@ -74,6 +74,7 @@ class PaperSearch(BaseModel):
     exam_type: ExamKind | None = None
     unit_number: int | None = Field(default=None, ge=1, le=10)
     marks_min: int | None = Field(default=None, ge=1, le=100)
+    marks_max: int | None = Field(default=None, ge=1, le=100)
     limit: int = Field(default=20, ge=1, le=50)
     offset: int = Field(default=0, ge=0, le=1000)
 

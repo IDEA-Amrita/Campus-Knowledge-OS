@@ -471,6 +471,10 @@ _PAST_QUESTIONS = re.compile(
 )
 
 
+_LESSON = re.compile(r"\b(?:teach|explain|quiz me|important topics?)\b")
+_BIG_EXAM = re.compile(r"\b(?:mid|end)[\s-]*(?:sem\w*|terms?)\b")
+
+
 def _window(text: str, today: date) -> tuple[date, date, str] | None:
     monday = today - timedelta(today.weekday())
     if re.search(r"\bnext week\b", text):
@@ -522,6 +526,9 @@ async def asked_about(
     asks = bool(_ASKS.search(text)) and bool(_WHEN.search(text)) and not _NOT_MINE.search(text)
     follows = after and len(text.split()) <= 8 and bool(_FOLLOWS.search(text)) and not _NOT_MINE.search(text)
     if not (plans or papers or asks or follows or progress):
+        return None
+    # A plan is made from posted dates. "Important topics for the end sem" and "teach me" are no plans.
+    if _LESSON.search(text) or (_BIG_EXAM.search(text) and not re.search(r"\bplans?\b", text) and not after):
         return None
     if user.role == "student" and _names_another_class(text, user):
         return Found(missing="I can only show the updates of your own class", final=True)

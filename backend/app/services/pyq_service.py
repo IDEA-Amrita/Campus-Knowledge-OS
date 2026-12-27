@@ -29,6 +29,7 @@ from app.schemas.pyq import (
 from app.services.lookup_service import Found, evidence_from
 from app.services.programmes import ALIASES, course_score, match_programme
 from app.services.rbac import reader_scope
+from app.services.search_service import Evidence
 
 MISSING = AppError(404, "NOT_FOUND", "That question doesn't exist or isn't for your account")
 EXAM_NAMES = {
@@ -44,6 +45,7 @@ CANDIDATES = 60
 CLOSE = 0.65
 SAME_COURSE = 0.85
 IN_CHAT = 8
+EACH_UNIT = 3
 MIN_NAME_SIMILARITY = 0.6
 MISPRINTED_NAME = 0.35  # Enough when the code is the same.
 
@@ -199,6 +201,7 @@ def _facets(asked: PaperSearch, course: str | None) -> list[ColumnElement[bool]]
         asked.exam_type and PyqPaper.exam_type == asked.exam_type,
         asked.unit_number and PyqQuestion.unit_number == asked.unit_number,
         asked.marks_min and PyqQuestion.marks >= asked.marks_min,
+        asked.marks_max and PyqQuestion.marks <= asked.marks_max,
     ]
     return [rule for rule in rules if rule is not None and not isinstance(rule, (str, int, list))]
 
@@ -275,10 +278,32 @@ async def on_topic(db: AsyncSession, user: CurrentUser, course: str, names: Sequ
     return (named + others)[:limit]
 
 
+async def course_named(db: AsyncSession, user: CurrentUser, name: str) -> str | None:
+    return _course(name, await _subjects(db, user))
+
+
+async def about(db: AsyncSession, user: CurrentUser, names: Sequence[str], course: str | None, limit: int) -> list[Row]:
+    """Questions on a topic to teach it with. The names of the topic count in their order."""
+    if course and _course(course, await _subjects(db, user)):
+        return await on_topic(db, user, course, names, limit)
+    found: dict[UUID, Row] = {}
+    for name in names:
+        for row in (await _find(db, user, PaperSearch(query=name[:300], limit=10)))[0]:
+            found.setdefault(row[0].id, row)
+    named = [row for row in found.values() if any(_says(row[0].question_text, name) for name in names)]
+    # A model may name the wrong course, but then only questions that name the topic belong to it.
+    rows = named or ([] if course else list(found.values())[:6])
+    subjects = [row[1].subject_name for row in rows]
+    usual = max(subjects, key=subjects.count, default=None)
+    if not named and subjects.count(usual or "") < 3:
+        return []  # A few that only sound alike.
+    return [row for row in rows if row[1].subject_name == usual][:limit]
+
+
 def _says(text: str, name: str) -> bool:
     plain = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
     words = [word.removesuffix("s") for word in re.findall(r"[a-z0-9]+", name.lower()) if word not in ("of", "the")]
-    return bool(words) and all(re.search(rf"\b{word}", plain) for word in words)
+    return bool(words) and all(re.search(rf"\b{word}" + (r"\b" if len(word) < 3 else ""), plain) for word in words)
 
 
 async def newest(db: AsyncSession, user: CurrentUser, course: str, lab: bool) -> tuple[PyqPaper, Document] | None:
@@ -433,6 +458,153 @@ async def choices(db: AsyncSession, user: CurrentUser, request_id: str) -> Paper
 # --- In the chat ---
 
 
+_MARKS = re.compile(r"\b(\d{1,2}|two|five|ten)[\s-]*marks?\b")
+_NUMBERS = {"two": 2, "five": 5, "ten": 10}
+# Wants a way through the whole course, not a list of questions.
+_LOST = re.compile(
+    r"\bknow(?:s|ing)? nothing\b|\b(?:don'?t|dont|didn'?t|didnt) (?:know|study|studied|prepare) an?y?thing\b"
+)
+_BY_UNIT = re.compile(r"\b(?:unit|module|chapter)[\s-]*wise\b|\b(?:each|every) (?:unit|module|chapter)\b")
+_IMPORTANT = re.compile(
+    r"\b(?:important|imp|(?:most )?(?:repeated|frequent|frequently asked|asked|expected|likely|probable)|predict\w*)\b"
+    r".*\b(?:topics?|questions?|qns?|qs|portions?|chapters?|units?|pyqs?)\b"
+    r"|\b(?:topics?|questions?|chapters?|units?) (?:are |is )?(?:asked |repeated |coming )(?:the )?most\b"
+)
+
+
+def sharpen(wanted: Lookup, message: str) -> Lookup:
+    """Adds what a planning model tends to leave out, when the message says it in plain words."""
+    text = message.lower()
+    changed: dict[str, Any] = {}
+    if wanted.tool in ("papers", "tutor") and _LOST.search(text) and wanted.course:
+        return wanted.model_copy(update={"tool": "tutor", "topic": None, "about": None})
+    if wanted.tool in ("papers", "tutor") and (_BY_UNIT.search(text) or _IMPORTANT.search(text)):
+        changed = {"tool": "papers", "about": "by_unit" if _BY_UNIT.search(text) else "important_topics"}
+        if wanted.about is None and wanted.course is None and wanted.topic:
+            changed |= {"course": wanted.topic}
+    if (wanted.tool == "papers" or changed) and (marks := _MARKS.search(text)):
+        changed["marks"] = _NUMBERS.get(marks[1]) or int(marks[1])
+    return wanted.model_copy(update=changed)
+
+
+def clear(row: Row) -> tuple[bool, int]:
+    """Sorts questions that can be read before those a scan has garbled, such as "Sl,ipName"."""
+    return row[0].ocr_confidence is not None, len(
+        re.findall(r"[a-z],[a-z]|~|\w'\w{4}|[a-z][A-Z]{2}[a-z]", row[0].question_text)
+    )
+
+
+def printed(rows: Sequence[Row], first: int = 1) -> tuple[list[Evidence], list[str]]:
+    """The questions in words, copied from the papers, each with the number of its source."""
+    evidence: list[Evidence] = []
+    sources: dict[tuple[UUID, int], int] = {}
+    lines: list[str] = []
+    for number, (found, paper, document) in enumerate(rows, first):
+        key = (document.id, found.page_number)
+        if key not in sources:
+            evidence.append(evidence_from(document, found.page_number, "Question paper", name_of(paper)))
+            sources[key] = len(evidence)
+        said = f"{number_of(found)}. {found.question_text}" + (f" [{found.marks} marks]" if found.marks else "")
+        evidence[sources[key] - 1].content += f"\n{said}"
+        marks = f", {found.marks} marks" if found.marks else ""
+        shown = found.question_text
+        shown = shown if len(shown) <= 320 else shown[:320].rsplit(" ", 1)[0] + " ..."
+        lines.append(f"{number}. {shown} ({name_of(paper)}{marks}) [{sources[key]}]")
+    return evidence, lines
+
+
+def _care(rows: Sequence[Row]) -> str:
+    if any(found.ocr_confidence is not None for found, _, _ in rows):
+        return "\n\nSome were read from a scanned page, so check the original for symbols and formulas."
+    return f"\n\n{CHECK_FORMULAS}" if any(has_formulas(found.question_text) for found, _, _ in rows) else ""
+
+
+async def _whole_course(
+    db: AsyncSession, user: CurrentUser, wanted: Lookup, asked: PaperSearch, subjects: list[tuple[str | None, str, int]]
+) -> Found:
+    """What is asked most in a course, or its questions unit by unit."""
+    named = wanted.course or wanted.topic or wanted.query
+    if not named:
+        choices = [f"Important topics for {name}" for name in dict.fromkeys(name for _, name, _ in subjects)]
+        return Found(ask="For which course?", choices=choices[:6])
+    course = _course(named, subjects)
+    if course is None:
+        return _nothing(f"No question papers of {named} have been added yet", subjects, named)
+    query = (
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), *_facets(asked, course))
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqPaper.academic_year.desc(), PyqPaper.id, PyqQuestion.position)
+    )
+    rows = [row._tuple() for row in await db.execute(query)]
+    if wanted.about == "by_unit":
+        units: dict[int, list[Row]] = {}
+        for row in rows:
+            if row[0].unit_number:
+                units.setdefault(row[0].unit_number, []).append(row)
+        if not units:
+            return _nothing(f"The questions of {course} are not sorted by unit", subjects, course)
+        chosen = [row for number in sorted(units) for row in units[number][:EACH_UNIT]]
+        evidence, lines = printed(chosen)
+        blocks, start = [], 0
+        for number in sorted(units):
+            here = lines[start : start + min(EACH_UNIT, len(units[number]))]
+            start += len(here)
+            blocks.append(f"**Unit {number}** ({len(units[number])} in all)\n\n" + "\n".join(here))
+        text = f"Past questions of {course}, unit by unit:\n\n" + "\n\n".join(blocks) + _care(chosen)
+        ids = [str(row[0].id) for row in chosen]
+        return Found(
+            evidence, text, settled=True, computed=True, questions=ids, choices=[f"Important topics for {course}"]
+        )
+    topics: dict[str, list[Row]] = {}
+    for row in rows:
+        if row[0].topic_tag:
+            topics.setdefault(row[0].topic_tag, []).append(row)
+    ranked = sorted(topics.items(), key=lambda item: (-len({row[1].id for row in item[1]}), -len(item[1]), item[0]))
+    if not ranked:
+        return _nothing(f"The questions of {course} are not sorted by topic", subjects, course)
+    papers = {row[1].id: row for row in rows}
+    evidence, numbers = [], {}
+    for number, (key, (_, paper, document)) in enumerate(papers.items(), 1):
+        evidence.append(evidence_from(document, 1, "Question paper", name_of(paper)))
+        numbers[key] = number
+    said = []
+    for place, (topic, having) in enumerate(ranked[:IN_CHAT], 1):
+        where = dict.fromkeys(row[1].id for row in having)
+        marks = sum(row[0].marks or 0 for row in having)
+        unit = f" (unit {having[0][0].unit_number})" if having[0][0].unit_number else ""
+        count = f"{len(having)} question{'s' if len(having) > 1 else ''} in {len(where)} of {len(papers)} papers"
+        marked = "".join(f"[{numbers[key]}]" for key in where)
+        for key in where:
+            evidence[numbers[key] - 1].content += f"\n{topic}"
+        said.append(f"{place}. **{topic}**{unit}: {count}" + (f", {marks} marks" if marks else "") + f" {marked}")
+    years = sorted({row[1].academic_year for row in rows})
+    span = str(years[0]) if len(years) == 1 else f"{years[0]} to {years[-1]}"
+    count = f"{len(papers)} papers" if len(papers) > 1 else "one paper"
+    text = f"Asked most in {course}, from the {count} I have ({span}):\n\n" + "\n".join(said)
+    text += "\n\nThis shows what came before, not what will come. A new paper can ask anything in the syllabus."
+    names = [topic for topic, _ in ranked[:2]]
+    return Found(
+        evidence,
+        text,
+        settled=True,
+        computed=True,
+        choices=[*(f"Teach me {name}" for name in names), f"{course} questions unit wise"],
+    )
+
+
+def _nothing(said: str, subjects: list[tuple[str | None, str, int]], about: str) -> Found:
+    """Nothing in the papers is no dead end: what there is, and what else helps."""
+    have = list(dict.fromkeys(name for _, name, _ in subjects))
+    return Found(
+        missing=f"{said}. I have papers of {', '.join(have[:12])}",
+        final=True,
+        choices=[f"Teach me {about}", f"Give me practice questions on {about}"],
+    )
+
+
 async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     """Questions in words, copied from the papers, so no language model is needed."""
     branch = match_programme(wanted.programme, ALIASES) if wanted.programme else None
@@ -444,41 +616,34 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         year_from=wanted.paper_year,
         year_to=wanted.paper_year,
         unit_number=wanted.unit,
+        marks_min=wanted.marks,
+        marks_max=wanted.marks,
         limit=IN_CHAT,
     )
-    if not await _subjects(db, user):
+    subjects = await _subjects(db, user)
+    if not subjects:
         return Found(missing="No question papers have been added yet", final=True)
+    if wanted.about in ("important_topics", "by_unit"):
+        return await _whole_course(db, user, wanted, asked, subjects)
     rows, total, course, _ = await _find(db, user, asked)
-    about = " in ".join(filter(None, [asked.query or None, wanted.course or course])) or "that"
     if not rows:
+        if wanted.course and _course(wanted.course, subjects) is None:
+            return _nothing(
+                f"No question papers of {wanted.course} have been added yet", subjects, asked.query or wanted.course
+            )
+        about = " in ".join(filter(None, [asked.query or None, wanted.course or course])) or "that"
         when = (f" for {branch}" if branch else "") + (f" from {wanted.paper_year}" if wanted.paper_year else "")
-        return Found(missing=f"I found no question about {about}{when} in the papers that have been added", final=True)
-    evidence, sources = [], {}
-    lines: list[str] = []
-    for found, paper, document in rows:
-        key = (document.id, found.page_number)
-        said = f"{number_of(found)}. {found.question_text}" + (f" [{found.marks} marks]" if found.marks else "")
-        if key not in sources:
-            sources[key] = evidence_from(document, found.page_number, "Question paper", name_of(paper))
-            evidence.append(sources[key])
-        sources[key].content += f"\n{said}"
-        marks = f", {found.marks} marks" if found.marks else ""
-        shown = (
-            found.question_text
-            if len(found.question_text) <= 320
-            else found.question_text[:320].rsplit(" ", 1)[0] + " ..."
-        )
-        lines.append(f"{len(lines) + 1}. {shown} ({name_of(paper)}{marks}) [{evidence.index(sources[key]) + 1}]")
+        when += f" with {wanted.marks} marks" if wanted.marks else ""
+        said = f"I found no question about {about}{when} in the papers that have been added"
+        return _nothing(said, subjects, asked.query or wanted.course or "this topic")
+    evidence, lines = printed(rows)
     more = f"\n\nThe Question papers page shows all {total}, with the original of each." if total > len(rows) else ""
     intro = "This question matches:" if total == 1 else "These questions match:"
-    if any(found.ocr_confidence is not None for found, _, _ in rows):
-        more += "\n\nSome were read from a scanned page, so check the original for symbols and formulas."
-    elif any(has_formulas(found.question_text) for found, _, _ in rows):
-        more += f"\n\n{CHECK_FORMULAS}"
+    topic = [f"Teach me {asked.query}"] if wanted.topic and len(asked.query) <= 60 else []
     return Found(
         evidence,
-        direct=f"{intro}\n\n" + "\n".join(lines) + more,
+        direct=f"{intro}\n\n" + "\n".join(lines) + more + _care(rows),
         settled=True,
         questions=[str(row[0].id) for row in rows],
-        choices=["Answer question 1"],
+        choices=["Answer question 1", *topic],
     )

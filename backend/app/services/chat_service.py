@@ -39,6 +39,7 @@ from app.services import (
     solution_service,
     teacher_service,
     timetable_service,
+    tutor_service,
 )
 from app.services.lookup_service import Found
 from app.services.search_service import Area, Evidence, search
@@ -65,8 +66,8 @@ _COMMON = set(
 Event = tuple[str, dict[str, Any]]
 EVERYWHERE: list[Area] = ["campus", "curriculum", "notices"]
 OFF_TOPIC = (
-    "I can only answer from Amrita's campus documents: courses and syllabus, timetables, exam dates, notices, "
-    "hostel, food, transport and other campus information. Ask me about any of those."
+    "I can only help with your studies and campus life at Amrita: courses and syllabus, explaining topics, past exam "
+    "questions, timetables, exam dates, notices, hostel, food and transport. Ask me about any of those."
 )
 _SMALL_TALK = re.compile(
     r"\b(?:hi+|hello|hey|hai|yo|good (?:morning|afternoon|evening|night)|namaste|vanakkam|thanks?|thank you|thx|ty"
@@ -245,16 +246,19 @@ async def _answer(
         quick = timetable_service.settle(quick, plain, today, previous)
     only_search: Plan | None = None
     unknown: str | None = None
+    misread = False
     if quick:
         yield "status", {"text": _status(quick)}
         found = await _look_up(db, user, quick, message, today, message)
         noted = [quick.model_dump(exclude_defaults=True)]
         unknown = found.missing
+        # Finding nothing may only mean that these rules misread the sentence, so a model reads it as well.
+        misread = quick.tool == "papers" and found.missing is not None and bool(found.choices)
         if found.ask and not found.evidence:
             reply = Answer(answer=found.ask, intent=quick.tool, suggestions=found.choices, lookups=noted)
             yield "answer", (reply, [])
             return
-        if found.missing and found.final:
+        if found.missing and found.final and not misread:
             reason = f"{found.missing}."
             missing_answer = Answer(
                 answer=None, abstained=True, abstention_reason=reason, intent=quick.tool, lookups=noted
@@ -291,7 +295,7 @@ async def _answer(
         plan = Plan(question=message, lookups=[Lookup(tool="search", query=message)])
         likely = await _search(db, user, message, EVERYWHERE, "campus")
         # A passage that sounds alike is no answer to a question about exact records, such as "sem 11 subjects".
-        if not _close(likely) or not quick_plan.is_plain_search(message):
+        if misread or not _close(likely) or not quick_plan.is_short_and_open(message):
             if unknown:
                 known = Answer(answer=None, abstained=True, abstention_reason=f"{unknown}.", intent="courses")
                 yield "answer", (known, [])
@@ -305,13 +309,25 @@ async def _answer(
     question = plan.question or message
     if plan.reply and not plan.lookups:
         # Only small talk is answered in a model's own words. It would answer "capital of Japan" as well.
-        chatting = len(message.split()) <= 12 and _SMALL_TALK.search(message.lower())
+        chatting = len(message.split()) <= 12 and bool(_SMALL_TALK.search(message.lower()))
         # So is a question back to the reader.
-        chatting = chatting or re.fullmatch(r"[^.!?]+\?", plan.reply.strip())
+        chatting = chatting or (not plan.off_topic and bool(re.fullmatch(r"[^.!?]+\?", plan.reply.strip())))
+        # "Sughalle?" names nothing of the campus, so no document may be shown for it either.
+        nothing = plan.off_topic and not quick_plan.names_campus(message)
         # A model may take "how is CGPA calculated" for general knowledge. The documents decide.
-        if chatting or not _close(await _search(db, user, question, EVERYWHERE, None, message)):
+        if chatting or nothing or not _close(await _search(db, user, question, EVERYWHERE, None, message)):
             yield "answer", (Answer(answer=plan.reply if chatting else OFF_TOPIC, intent="conversation"), [])
             return
+    plan.lookups = [pyq_service.sharpen(lookup, message) for lookup in plan.lookups]
+    searches = [lookup.tool for lookup in plan.lookups] in ([], ["search"])
+    if searches and only is None and quick_plan.is_general(message):
+        if not _close(await _search(db, user, question, EVERYWHERE, None, message)):
+            plan.lookups = [Lookup(tool="tutor", topic=question[:200])]
+    lesson = next((lookup for lookup in plan.lookups if lookup.tool == "tutor"), None)
+    if lesson and only is None:
+        async for kind, data in tutor_service.lesson(db, user, lesson, question, message, history, about, today):
+            yield kind, data
+        return
     lookups = plan.lookups[:3] or [Lookup(tool="search", query=question)]
     if only is None and [lookup.tool for lookup in lookups] == ["search"]:
         # The model often words a question plainly and still sends it to the search instead of the exact records.
@@ -331,7 +347,7 @@ async def _answer(
     missing: list[str] = []
     final = False
     direct: str | None = None
-    settled = False
+    settled = computed = False
     questions: list[str] = []
     choices: list[str] = []
     for lookup in lookups:
@@ -345,7 +361,7 @@ async def _answer(
         final = final or found.final
         # Its evidence numbers only fit when it is the only lookup.
         direct = found.direct if len(lookups) == 1 else None
-        settled = found.settled
+        settled, computed = found.settled, found.computed
         questions, choices = found.questions, found.choices
         if found.missing:
             missing.append(found.missing)
@@ -362,9 +378,9 @@ async def _answer(
 
     if not evidence:
         reason = ". ".join(missing) + "." if missing else "I couldn't find this in the campus documents I can read."
-        yield "answer", (abstain(reason), [])
+        yield "answer", (abstain(reason).model_copy(update={"suggestions": choices}), [])
         return
-    from_records = _from_records(direct, evidence, intent, remembered)
+    from_records = _from_records(direct, evidence, intent, remembered, computed)
     if judged and from_records:
         rated = f"{NOT_RATED}\n\n{from_records.answer}"
         from_records = from_records.model_copy(update={"answer": rated, "partial": True, "confidence": "low"})

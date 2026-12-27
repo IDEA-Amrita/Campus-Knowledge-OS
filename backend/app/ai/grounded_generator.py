@@ -21,7 +21,7 @@ _CODE = re.compile(r"\b\d{2}[A-Z]{2,4}\d{3}[A-Z]?\b")
 # Sheets also print 07.15AM without a space.
 _TIME = re.compile(r"(?<![\d.])(\d{1,2})[:.](\d{2})(?!\d)")
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_MONTH = r"(jan|feb|mar(?!k)|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
 _DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}\b", re.IGNORECASE)
 # The first days of "25th and 28th September" or "10-12 October".
 _LISTED_DAY = re.compile(

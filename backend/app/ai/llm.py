@@ -37,14 +37,40 @@ WRITER_ORDER = ["main", "fast", "backup", "groq", "cloudflare", "groq_backup", "
 CAREFUL_ORDER = ["groq_careful", "cloudflare_careful", "main"]
 # Others than the writers, because a model seldom sees its own mistake.
 REVIEW_ORDER = ["fast", "groq_backup", "backup", "groq_fast"]
-THINKING: dict[str, Any] = {"max_completion_tokens": 6000, "timeout": 90, "reasoning_effort": "medium"}
+THINKING: dict[str, Any] = {"max_completion_tokens": 4500, "timeout": 90, "reasoning_effort": "medium"}
 BRIEFLY = {**THINKING, "reasoning_effort": "low"}
+# Groq counts the longest possible reply against the 8000 tokens a minute, and a lesson has a long prompt.
+LESSON: dict[str, Any] = {**THINKING, "max_completion_tokens": 4500}
+LONGEST_REPLY = 2048  # Without a number Cloudflare stops after 256 tokens, in the middle of the answer.
+LESSON_ORDER = ["groq_lesson", "cloudflare_careful", "main", "fast", "groq_backup", "backup", "groq_fast", "custom"]
 CAREFUL_REPLY_SECONDS = 30  # They write nothing while they think.
 MAIN_ORDER = ["groq", "cloudflare", "fast", "groq_backup", "backup", "main", "groq_fast", "mistral", "custom"]
 
 
 class LLMUnavailable(Exception):
     """No configured model could answer."""
+
+
+def compact_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The shape of a reply in few words. It is sent with every question and counts against the free allowance.
+
+    Fields that may be null are simply left out by the models, which also makes their replies short."""
+
+    def cut(node: Any) -> Any:
+        if isinstance(node, list):
+            return [cut(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if "anyOf" in node:
+            kinds = [item for item in node["anyOf"] if item.get("type") != "null"]
+            if len(kinds) == 1:
+                return cut({**{key: value for key, value in node.items() if key != "anyOf"}, **kinds[0]})
+        kept = {key: value for key, value in node.items() if key not in ("title", "default", "description")}
+        if isinstance(node.get("properties"), dict):  # A field may itself be called "title".
+            kept["properties"] = {name: cut(value) for name, value in node["properties"].items()}
+        return {key: value if key == "properties" else cut(value) for key, value in kept.items()}
+
+    return dict(cut(model.model_json_schema()))
 
 
 class LLMProvider(ABC):
@@ -120,14 +146,15 @@ class OpenAICompatProvider(LLMProvider):
     ) -> T:
         schema: Any = {
             "type": "json_schema",
-            "json_schema": {"name": "result", "schema": response_schema.model_json_schema()},
+            "json_schema": {"name": "result", "schema": compact_schema(response_schema)},
         }
+        longest = getattr(response_schema, "LONGEST_REPLY", self.options.get("max_completion_tokens", LONGEST_REPLY))
         response = await self._client.chat.completions.create(
             model=self.model,
             messages=self._messages(system_prompt, user_prompt),
             temperature=temperature,
             response_format=schema,
-            **self.options,
+            **{**self.options, "max_completion_tokens": longest},
         )
         return response_schema.model_validate_json(response.choices[0].message.content or "")
 
@@ -137,7 +164,7 @@ class OpenAICompatProvider(LLMProvider):
             messages=self._messages(system_prompt, user_prompt),
             temperature=temperature,
             stream=True,
-            **self.options,
+            **{"max_completion_tokens": LONGEST_REPLY, **self.options},
         )
         async for part in stream:
             if part.choices and (text := part.choices[0].delta.content):
@@ -265,6 +292,7 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
     if key := settings.groq_api_key.get_secret_value():
         providers["groq"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, reasoning_effort="low")
         providers["groq_careful"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, **THINKING)
+        providers["groq_lesson"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, **LESSON)
         providers["groq_fast"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_fast_model, reasoning_effort="low")
         providers["groq_backup"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_backup_model)
     if (key := settings.cloudflare_api_token.get_secret_value()) and settings.cloudflare_account_id:
@@ -291,10 +319,13 @@ def get_llm(
     writer: bool = False,
     careful: bool = False,
     review: bool = False,
+    lesson: bool = False,
     patience: float = FIRST_REPLY_SECONDS,
 ) -> LLMProvider:
     order = (
-        REVIEW_ORDER
+        LESSON_ORDER
+        if lesson
+        else REVIEW_ORDER
         if review
         else CAREFUL_ORDER
         if careful
@@ -304,7 +335,7 @@ def get_llm(
         if fast
         else MAIN_ORDER
     )
-    patience = max(patience, CAREFUL_REPLY_SECONDS) if careful else patience
+    patience = max(patience, CAREFUL_REPLY_SECONDS) if careful or lesson else patience
     if get_settings().llm_provider == "openai_compat":
         order = ["custom", *(name for name in order if name != "custom")]
     providers, resting = _providers()

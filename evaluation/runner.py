@@ -39,7 +39,9 @@ def judge(item: dict, reply: dict) -> list[str]:
     if item["expected_page"] and item["expected_page"] not in [source["page"] for source in cited]:
         problems.append(f"doesn't cite page {item['expected_page']}")
     name = (item["expected_document"] or "").casefold()
-    if not any(name in source["document_name"].casefold() for source in cited):
+    # A lesson is written by a model and says so. It has a source only when papers or the syllabus hold the topic.
+    needs_source = item.get("needs_source", True)
+    if needs_source and not any(name in source["document_name"].casefold() for source in cited):
         problems.append(f"doesn't cite {item['expected_document'] or 'a source'}")
     return problems
 
