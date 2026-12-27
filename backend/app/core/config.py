@@ -69,6 +69,13 @@ class Settings(BaseSettings):
     # New question papers added in one check, and which ones: a pattern for their names, or empty for all of them.
     papers_per_check: int = Field(default=0, ge=0, le=200)
     papers_match: str = ""
+    # A mailbox of its own that event mails are passed on to. Without address and app password it is off.
+    events_mail_host: str = "imap.gmail.com"
+    events_mail_user: str = ""
+    events_mail_password: SecretStr = SecretStr("")
+    events_mail_minutes: int = Field(default=5, ge=1, le=1440)
+    # The name with which the mail server signs its check of the sender.
+    events_mail_checked_by: str = "mx.google.com"
     allowed_origins: str = "http://localhost:3000"
 
     @field_validator("jwt_secret_key")

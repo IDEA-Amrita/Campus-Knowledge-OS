@@ -30,6 +30,7 @@ from app.services import (
     class_service,
     currency,
     directory_service,
+    event_service,
     follow_up,
     food_service,
     lookup_service,
@@ -269,6 +270,8 @@ async def _answer(
     if off is None and only is None:
         off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
+        off = await event_service.asked_about(db, message, previous, today)
+    if off is None and only is None:
         off = await food_service.asked_about(db, user, whole, previous, datetime.now(INDIA))
     if off is None and only is None:
         off = await calendar_service.asked_about(db, user, whole, today)
@@ -290,7 +293,7 @@ async def _answer(
     if user.batch_year and not (previous and previous.get("semester")):
         plain = quick_plan.with_semester(plain, lookup_service.current_semester(user.batch_year, today))
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
-    if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place", "shuttle"):
+    if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place", "shuttle", "event"):
         previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
