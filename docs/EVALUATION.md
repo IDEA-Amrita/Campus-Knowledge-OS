@@ -61,9 +61,11 @@ The course type (core, professional elective, open elective) wasn't part of this
 
 **Access.** The tests sign in with every role and try to reach documents of other departments through search, chat, page pictures, notices, question papers and other people's conversations.
 
+**Smoke test, 27 December.** Questions were made at random from the stored records (credits, hours, syllabus, semesters, timetables, labs, teachers, exam dates), and the answers of the exact lookups were compared with those records. The last two runs asked 847 questions. None got a wrong fact. In 5 the assistant asked which of two teachers with like names was meant, 3 asked for the degree, 4 found no syllabus, 1 phrase that is no person's name was read as a course, and 45 were left to the language model. About 240 more in students' own words checked which step takes each question and what the exact lookups reply. About 90 went through the whole app, follow-ups included, before the free AI allowance of the day was used up, so written answers were tested less than exact ones. The faults that were found and corrected are in the tests.
+
 ## Automated tests
 
-623 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+666 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
 
 ## What these numbers don't show
 

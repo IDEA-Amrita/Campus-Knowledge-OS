@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Request
-from sqlalchemy import and_, case, delete, func, insert, or_, select, update
+from sqlalchemy import and_, case, delete, false, func, insert, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -37,6 +37,7 @@ from app.services.rbac import degree_code, manager_scope, reader_scope
 INDIA = timezone(timedelta(hours=5, minutes=30))
 Action = NoticeExtractedAction
 STAFF = ["department_admin", "platform_admin"]
+CURRENT_DAYS = 60
 MISSING = AppError(404, "NOT_FOUND", "That notice doesn't exist or isn't for your account")
 
 
@@ -406,9 +407,17 @@ async def feed(
     now = today()
     query = select(Notice).join(Document, Document.id == Notice.document_id).where(reader_scope(user))
     query = query.where(Document.doc_type == "notice")
-    ended = and_(Notice.expiry_date.is_not(None), Notice.expiry_date < now)
+    # A notice that names no last day, such as one about a talk, is old news after a while.
+    ahead = select(NoticeExtractedAction.id).where(
+        NoticeExtractedAction.notice_id == Notice.id, NoticeExtractedAction.deadline >= now
+    )
+    recent = func.coalesce(Notice.effective_date, Notice.issue_date) >= now - timedelta(CURRENT_DAYS)
+    ended = or_(
+        Notice.expiry_date < now,
+        and_(Notice.expiry_date.is_(None), not_(func.coalesce(recent, false())), not_(ahead.exists())),
+    )
     if view == "current":
-        query = query.where(or_(Notice.expiry_date.is_(None), Notice.expiry_date >= now))
+        query = query.where(not_(func.coalesce(ended, false())))
     elif view == "past":
         query = query.where(ended)
     if search.strip():

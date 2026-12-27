@@ -95,10 +95,24 @@ def plainly(text: str) -> str:
     )
 
 
+def _garbled(line: str) -> bool:
+    """Whether a line is what a text reader made of a screenshot: "is . a 2cL vp Co VVIPICLLIUE UE IVCuUuIR"."""
+    if " | " in line:
+        return False  # A table row.
+    words = line.split()
+    odd = [
+        word
+        for word in words
+        if re.search(r"[a-z][A-Z]{2}|[A-Z]{2}[a-z]+[A-Z]|^\W+$|^\d[a-z]?[A-Z]|[a-z][\u00c0-\u017f][A-Z]", word)
+    ]
+    return len(words) >= 4 and len(odd) > len(words) * 0.2
+
+
 def quotation(item: Evidence, question: str, limit: int = 600) -> str:
     """The part of a source that fits the question best, as one unbroken piece."""
     words = set(re.findall(r"\w{3,}", question.lower()))
     lines = [line.strip() for line in item.content.splitlines()[1:] if line.strip()] or [item.content.strip()]
+    lines = [line for line in lines if not _garbled(line)] or lines
     best, kept = -1, lines[:1]
     for start in range(len(lines)):
         end, size = start, 0

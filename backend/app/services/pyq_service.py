@@ -282,6 +282,19 @@ async def course_named(db: AsyncSession, user: CurrentUser, name: str) -> str | 
     return _course(name, await _subjects(db, user))
 
 
+async def is_course(db: AsyncSession, user: CurrentUser, name: str) -> bool:
+    """Whether a name is that of a course in the curricula, also in its short form."""
+    if not name.strip():
+        return False
+    names = await db.scalars(
+        select(CurriculumCourse.course_name)
+        .join(Document, Document.id == CurriculumCourse.document_id)
+        .where(reader_scope(user))
+        .distinct()
+    )
+    return any(course_score(name, None, known) >= SAME_COURSE for known in names)
+
+
 async def about(db: AsyncSession, user: CurrentUser, names: Sequence[str], course: str | None, limit: int) -> list[Row]:
     """Questions on a topic to teach it with. The names of the topic count in their order."""
     if course and _course(course, await _subjects(db, user)):
@@ -472,10 +485,32 @@ _IMPORTANT = re.compile(
 )
 
 
+_GRADED = re.compile(
+    r"\b(?:internals?|externals?|weight(?:age|ing)?|marks? (?:split|distribution)|evaluat\w+|assess\w+)\b"
+)
+_OF_THE_CAMPUS = re.compile(
+    rf"{_GRADED.pattern}|\b(?:attendance|credits?|fees?|cgpa|sgpa|pass marks?|hostels?|scholarships?|revaluation"
+    r"|supplementary|ab ?[1-4]|academic block|library|canteens?|mess|main gate|campus|shuttle"
+    r"|warden|amrita|regulations?|minors?|honou?rs|placements?|faculty|professors?|hod)\b"
+)
+_TO_LEARN = re.compile(
+    r"\b(?:teach|explain|quiz|practi[cs]e|solve|calculate|roadmap|projects?|prepare|study|learn|tips|plan)\b"
+)
+# The curricula print the credits of the plain degree only.
+_ON_TOP = re.compile(r"\b(?:honou?rs?|minors?|dual degree)\b")
+
+
 def sharpen(wanted: Lookup, message: str) -> Lookup:
     """Adds what a planning model tends to leave out, when the message says it in plain words."""
     text = message.lower()
     changed: dict[str, Any] = {}
+    if wanted.about == "total_credits" and _ON_TOP.search(text):
+        return Lookup(tool="search", query=message)
+    if wanted.tool == "tutor" and _OF_THE_CAMPUS.search(text) and not _TO_LEARN.search(text):
+        # The marks of a course are printed in its curriculum. A lesson would make them up.
+        if wanted.course and _GRADED.search(text):
+            return Lookup(tool="courses", course=wanted.course, programme=wanted.programme, about="evaluation")
+        return Lookup(tool="search", query=message, area="campus")
     if wanted.tool in ("papers", "tutor") and _LOST.search(text) and wanted.course:
         return wanted.model_copy(update={"tool": "tutor", "topic": None, "about": None})
     if wanted.tool in ("papers", "tutor") and (_BY_UNIT.search(text) or _IMPORTANT.search(text)):
@@ -602,6 +637,51 @@ def _nothing(said: str, subjects: list[tuple[str | None, str, int]], about: str)
         missing=f"{said}. I have papers of {', '.join(have[:12])}",
         final=True,
         choices=[f"Teach me {about}", f"Give me practice questions on {about}"],
+    )
+
+
+_WHICH_PAPERS = re.compile(
+    r"(?:(?:which|what|how many|list|show|all|the|me|tell|of|are|there|is|do|does|you|u|we|it|this|app|have|has|got"
+    r"|available|subjects?|courses?|added|uploaded|total|number|in|for|any|please|pls|here|with|old|previous|years?"
+    r"|question|exam|papers?|pyqs?|qps?|now|so far|can|i|get|find|see) ?)+"
+)
+_COUNTS_PAPERS = re.compile(r"\bhow many\b|\b(?:which|what|list)\b.*\b(?:subjects?|courses?|papers|pyqs)\b")
+
+
+async def held(db: AsyncSession, user: CurrentUser, message: str) -> Found | None:
+    """ "Which subjects have pyqs": the papers there are, counted by course."""
+    text = " ".join(message.lower().split()).strip(" ?.!")
+    if not re.search(r"\b(?:pyqs?|qps?|papers?)\b", text) or not _COUNTS_PAPERS.search(text):
+        return None
+    if not _WHICH_PAPERS.fullmatch(text):
+        return None
+    rows = await db.execute(
+        select(PyqPaper, Document)
+        .join(Document, Document.id == PyqPaper.document_id)
+        .where(reader_scope(user))
+        .order_by(PyqPaper.subject_name, PyqPaper.academic_year)
+    )
+    subjects: dict[str, list[tuple[PyqPaper, Document]]] = {}
+    for paper, document in rows:
+        subjects.setdefault(paper.subject_name or document.title or document.filename, []).append((paper, document))
+    if not subjects:
+        return Found(missing="No question papers have been added yet", final=True)
+    evidence, lines = [], []
+    for name, papers in subjects.items():
+        said = [f"{EXAM_NAMES.get(paper.exam_type, 'Exam')} {paper.academic_year or ''}".strip() for paper, _ in papers]
+        document = papers[0][1]
+        evidence.append(evidence_from(document, 1, "Question papers", f"{name}: {', '.join(said)}"))
+        lines.append(f"| {name} | {', '.join(dict.fromkeys(said))} [{len(evidence)}] |")
+    count = sum(map(len, subjects.values()))
+    opening = f"I have **{count} question papers** of {len(subjects)} courses:"
+    table = ["| Course | Papers |", "|---|---|", *lines]
+    first = next(iter(subjects))
+    return Found(
+        evidence,
+        direct="\n".join([opening, "", *table]),
+        settled=True,
+        computed=True,
+        choices=[f"Important topics in {first}", f"Previous year questions of {first}"],
     )
 
 

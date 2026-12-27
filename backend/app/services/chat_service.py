@@ -30,6 +30,7 @@ from app.services import (
     class_service,
     currency,
     directory_service,
+    follow_up,
     food_service,
     lookup_service,
     notice_service,
@@ -161,6 +162,8 @@ async def _look_up(
         if named and not lookup.weekdays:
             lookup = lookup.model_copy(update={"weekdays": [f"{named:%A}".lower()]})
         special = await calendar_service.for_class(db, user, message, today) if lookup.about != "contact" else None
+        if today.weekday() == 6 and timetable_service.asks_now(message):
+            special = None  # The next class is on another day.
         if special and (follows := special[1].days[special[0]]["follows"]):
             lookup = lookup.model_copy(update={"weekdays": [follows.lower()]})
         if lookup.teacher and lookup.about != "contact":
@@ -171,7 +174,10 @@ async def _look_up(
     if lookup.tool == "exams":
         found = await lookup_service.exams(db, user, lookup, today)
         if lookup.course:
-            return found
+            own = not lookup.programme and not lookup.batch_year
+            if not own or not found.missing or not await pyq_service.is_course(db, user, lookup.course):
+                return found
+            return await calendar_service.not_out_yet(db, user, found, lookup.exam_type, today)
         return await calendar_service.after_exams(db, user, found, lookup.exam_type, message, today)
     if lookup.tool == "courses":
         return await lookup_service.courses(db, user, lookup)
@@ -217,15 +223,19 @@ async def _answer(
         async for kind, data in solution_service.solve(db, user, *solving):
             yield kind, (data, []) if kind == "answer" else data
         return
-    off = place_service.asked_about(message, previous) if only is None else None
+    whole = follow_up.complete(message, history) if only is None else message
+    place = follow_up.place_before(message, history) or previous
+    off = place_service.asked_about(message, place) if only is None else None
     if off is None and only is None:
         off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
-        off = await food_service.asked_about(db, user, message, previous, datetime.now(INDIA))
+        off = await food_service.asked_about(db, user, whole, previous, datetime.now(INDIA))
     if off is None and only is None:
-        off = await calendar_service.asked_about(db, user, message, today)
+        off = await calendar_service.asked_about(db, user, whole, today)
     if off is None and only is None:
         off = await directory_service.asked_about(db, user, message)
+    if off is None and only is None:
+        off = await pyq_service.held(db, user, message)
     noted_off = [off.noted] if off and off.noted else []
     if off and (off.ask or off.missing):
         reason = f"{off.missing}." if off.missing else None
@@ -236,7 +246,9 @@ async def _answer(
         ready = ready.model_copy(update={"suggestions": off.choices, "questions": off.questions})
         yield "answer", (ready, off.evidence)
         return
-    plain = calendar_service.with_weekday(message, today)
+    plain = calendar_service.with_weekday(whole, today)
+    if user.batch_year and not (previous and previous.get("semester")):
+        plain = quick_plan.with_semester(plain, lookup_service.current_semester(user.batch_year, today))
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
     if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place"):
         previous = None
@@ -244,16 +256,20 @@ async def _answer(
         previous = {key: value for key, value in previous.items() if key != "teacher"}
     if quick is None and only is None and (quick := quick_plan.read(plain, previous)):
         quick = timetable_service.settle(quick, plain, today, previous)
+        if quick_plan.assumes_own_class(quick) and not (user.department_code and user.batch_year and user.section):
+            quick = None  # Without a class of one's own, the conversation may still name one.
     only_search: Plan | None = None
     unknown: str | None = None
     misread = False
     if quick:
         yield "status", {"text": _status(quick)}
-        found = await _look_up(db, user, quick, message, today, message)
+        found = await _look_up(db, user, quick, whole, today, whole)
         noted = [quick.model_dump(exclude_defaults=True)]
         unknown = found.missing
         # Finding nothing may only mean that these rules misread the sentence, so a model reads it as well.
         misread = quick.tool == "papers" and found.missing is not None and bool(found.choices)
+        # "Pyqs of os" names a real course, so there is nothing to misread.
+        misread = misread and not await pyq_service.is_course(db, user, quick.course or quick.query or "")
         if found.ask and not found.evidence:
             reply = Answer(answer=found.ask, intent=quick.tool, suggestions=found.choices, lookups=noted)
             yield "answer", (reply, [])
@@ -419,7 +435,11 @@ async def _answer(
         reason = grounded.plainly(re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", reason))
         if not reason or grounded.unsupported_numbers(reason, evidence, f"{question} {message}"):
             reason = "The campus documents don't answer this."
-        refusal = abstain(reason).model_copy(update={"citations": _related(question, evidence)})
+        # A page with a like title still helps: how to change the CMS password, when AUMS was asked about.
+        titled = {item.document_id for item in _named(message, evidence)}
+        close = [item for item in evidence if item.document_id in titled or (item.similarity or 0) >= CLOSE_SIMILARITY]
+        close.sort(key=lambda item: item.document_id not in titled)
+        refusal = abstain(reason).model_copy(update={"citations": _related(question, close, 0)})
         yield "answer", (refusal, evidence)
         return
     checked = grounded.check(_without_marker(text), f"{question} {message}", evidence)

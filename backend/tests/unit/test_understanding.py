@@ -1,6 +1,6 @@
 """Sentences as students write them: who gets to read them, and what is never made of them."""
 
-from datetime import date
+from datetime import date, datetime, time
 from uuid import uuid4
 
 import pytest
@@ -8,11 +8,13 @@ from pydantic import ValidationError
 
 from app.ai.grounded_generator import check
 from app.ai.llm import compact_schema
+from app.models import Document, TimetableEntry
 from app.schemas.chat import Lookup, Plan
-from app.services import quick_plan
+from app.services import calendar_service, quick_plan, timetable_service
 from app.services.pyq_service import _says, sharpen
 from app.services.search_service import Evidence
 from app.services.study_service import Part, Task, names_in_papers, reports, understand
+from app.services.timetable_service import Week
 
 
 @pytest.mark.parametrize(
@@ -101,3 +103,83 @@ def test_a_topic_is_looked_for_under_the_names_papers_use():
         assert "k map" in names and "karnaugh map" in names
         assert any(_says("Design the minimal POS expression using K-Map.", name) for name in names)
     assert not _says("Convert the known mapping of a flip-flop", "k map")
+
+
+@pytest.mark.parametrize(
+    ("message", "lookup"),
+    [
+        ("what is my next class", {"tool": "timetable"}),
+        ("do i have lab on wednesday", {"tool": "timetable", "labs_only": True}),
+        ("am i free tomorrow afternoon", {"tool": "timetable", "after": "13:00"}),
+        ("who teaches daa for us", {"tool": "timetable", "course": "daa", "about": "faculty"}),
+        ("who teaches daa to cse b", {"programme": "CSE", "section": "B", "course": "daa", "about": "faculty"}),
+        ("cse b timetable", {"tool": "timetable", "programme": "CSE", "section": "B"}),
+        ("das a sem 2 friday timetable", {"programme": "DAS", "section": "A", "semester": 2}),
+        ("is dbms theory or lab", {"tool": "courses", "course": "dbms"}),
+        ("how many labs in sem 4", {"tool": "courses", "semester": 4, "labs_only": True}),
+        ("does cse have chemistry", {"tool": "courses", "topic": "chemistry", "programme": "CSE"}),
+        ("do we have any subject on blockchain", {"tool": "courses", "topic": "blockchain"}),
+        ("how many credits do i need to pass out", {"tool": "courses", "about": "total_credits"}),
+        ("hindi i credits cse 2023", {"course": "hindi i", "programme": "CSE", "regulation_year": 2023}),
+        ("when is daa end sem", {"tool": "exams", "course": "daa", "exam_type": "end_semester"}),
+        (
+            "digital electronics mid sem paper",
+            {"tool": "papers", "exam_type": "midterm", "query": "digital electronics"},
+        ),
+    ],
+)
+def test_everyday_questions_need_no_model(message, lookup):
+    read = quick_plan.read(message, None)
+    assert read is not None
+    assert lookup.items() <= read.model_dump(exclude_defaults=True).items()
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["who teaches it", "is there class on 2nd saturday", "when does college start",
+     "can i change my room", "how to improve cgpa"],
+)  # fmt: skip
+def test_what_the_rules_do_not_understand_is_left_alone(message):
+    assert quick_plan.read(message, None) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "asked", "tool", "about"),
+    [
+        ("how much weightage for internals in daa", {"tool": "tutor", "course": "DAA"}, "courses", "evaluation"),
+        ("what is the attendance rule", {"tool": "tutor", "topic": "attendance"}, "search", None),
+        ("honours degree credits", {"tool": "courses", "about": "total_credits"}, "search", None),
+        ("explain regulations of voltage", {"tool": "tutor", "topic": "voltage regulation"}, "tutor", None),
+    ],
+)
+def test_a_lesson_never_states_facts_of_the_campus(message, asked, tool, about):
+    found = sharpen(Lookup.model_validate(asked), message)
+    assert (found.tool, found.about) == (tool, about)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("is there class on 2nd saturday", date(2027, 1, 9)), ("is 4th saturday working", date(2027, 1, 23))],
+)
+def test_the_second_saturday_is_a_date(message, expected):
+    assert calendar_service.day_named(message, date(2026, 12, 27)) == expected
+
+
+def test_what_is_running_now_and_next():
+    def at(weekday, start, end, title):
+        return TimetableEntry(weekday=weekday, starts_at=start, ends_at=end, title=title, is_lab=False)
+
+    classes = [at(1, time(9), time(10), "Algorithms"), at(1, time(11), time(12), "Networks")]
+    week = Week("BTech", "CSE", "B", 4, Document(id=uuid4(), title="Timetable", filename="t.pdf", metadata_json={}))
+    week.classes = classes
+    monday = datetime(2026, 12, 28, 9, 30)
+    now = timetable_service._at_the_moment(week, "what class now", monday).direct
+    assert "has this class now: **Algorithms**" in now and "next class is today: **Networks**" in now
+    late = timetable_service._at_the_moment(week, "next class", monday.replace(hour=13)).direct
+    assert "on Monday: **Algorithms**" in late  # A week later.
+
+
+def test_the_semester_of_the_reader_is_filled_in():
+    assert quick_plan.with_semester("what subjects do we have next sem", 4) == "what subjects do we have sem 5"
+    assert quick_plan.with_semester("ece subjects next sem", 4) == "ece subjects next sem"
+    assert quick_plan.with_semester("electives next sem", 4) == "electives next sem"

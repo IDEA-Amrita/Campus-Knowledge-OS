@@ -85,6 +85,14 @@ def _fits(item: ExamEntry, wanted: Lookup) -> bool:
     return programme is not None and wanted.batch_year in (None, item.batch_year)
 
 
+def _scored(printed: str, course: str) -> float:
+    """How well a printed exam, such as "23CSE211 - Design and Analysis of Algorithms", fits the course asked about."""
+    if code := _code_in(course):
+        return 1 if code in _compact(printed) else 0
+    name = " ".join(word for word in printed.replace("/", " ").split() if not word[:2].isdigit())
+    return course_score(course, None, name.strip(" -\u2013"))
+
+
 async def exams(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date) -> Found:
     entry = ExamEntry
     query = select(entry, Document).join(Document, Document.id == entry.document_id).where(reader_scope(user))
@@ -107,6 +115,14 @@ async def exams(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date
         batch = started - (wanted.semester + 1) // 2 + 1
     if batch is None and not wanted.programme and not wanted.course:
         batch = user.batch_year
+    if wanted.course and not code and not wanted.programme and not batch and programme and user.batch_year:
+        # "When is daa end sem" means the reader's own exam, not that of another programme with a like name.
+        batch = user.batch_year
+        mine = [row for row in rows if programme in row[0].programmes and row[0].batch_year == batch]
+        if not any(_scored(row[0].course, wanted.course) >= SURE_COURSE_SCORE for row in mine):
+            named = {"midterm": "midterm", "end_semester": "end semester"}.get(wanted.exam_type or "", "exam")
+            return Found(missing=f"The {latest} schedules have no {named} date of {wanted.course} for your batch")
+        rows = mine
     if programme and not (wanted.course and not wanted.programme):
         rows = [row for row in rows if programme in row[0].programmes]
     if batch:
@@ -117,15 +133,7 @@ async def exams(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date
         rows = [row for row in rows if row[0].exam_type != "missed_midterm"]
     if wanted.course:
         course = wanted.course
-
-        def score(row: Any) -> float:
-            text = row[0].course
-            if code := _code_in(course):
-                return 1 if code in _compact(text) else 0
-            name = " ".join(word for word in text.replace("/", " ").split() if not word[:2].isdigit())
-            return course_score(course, None, name.strip(" -\u2013"))
-
-        rows = best(rows, score)
+        rows = best(rows, lambda row: _scored(row[0].course, course))
     if not rows:
         about = " ".join(filter(None, [wanted.course, programme, f"{batch} batch" if batch else None]))
         return Found(
@@ -242,6 +250,12 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         rows = [row for row in rows if row[0].semester == wanted.semester] or rows
         rows.sort(key=lambda row: row[0].semester or 0)
     elif wanted.course and not code:
+        if in_force := wanted.regulation_year or wanted.batch_year:
+            # A regulation that is named comes before a closer name in another one.
+            earlier = [row[0].regulation_year for row in rows if row[0].regulation_year <= str(in_force)]
+            named = [row for row in rows if row[0].regulation_year == max(earlier, default="")]
+            if any(course_score(wanted.course, None, row[0].course_name) >= SURE_COURSE_SCORE for row in named):
+                rows = named
         scored = [(course_score(wanted.course, None, row[0].course_name), row) for row in rows]
         rows = best(rows, lambda row: course_score(wanted.course or "", None, row[0].course_name))
         unsure = bool(rows) and max(score for score, _ in scored) < SURE_COURSE_SCORE
@@ -297,6 +311,11 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
             about = f" about {listed(parts)}"
         else:
             rows, unsure = named or rows, False
+    if letters := _SUBJECT_CODES.get((wanted.topic or "").lower()):
+        # The code of a course says which subject it belongs to. "Linear Algebra" never says "maths".
+        if of_subject := [row for row in rows if letters in row[0].course_code]:
+            rows, about = of_subject, f" of {(wanted.topic or '').lower()}"
+            wanted = wanted.model_copy(update={"topic": None})
     if wanted.topic:
         return await _teaching(db, rows, wanted.topic, f"{programme} {regulation}")
     if wanted.course:
@@ -326,7 +345,7 @@ async def courses(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         rows = of_type
     if wanted.labs_only:
         rows = [row for row in rows if row[0].practical_hours]
-    if not wanted.semester and not wanted.course_type and not wanted.labs_only:
+    if not wanted.semester and not wanted.course_type and not wanted.labs_only and not about:
         rows = [row for row in rows if row[0].semester]
     if not rows:
         return Found(missing=f"No matching courses are listed in the {programme} {regulation} curriculum")
@@ -418,6 +437,13 @@ def _elective_slots(document: Document, semester: int, evidence: list[Evidence])
     return f"Semester {semester} has {count}: {listed(names)} [{len(evidence)}]. {rest}"
 
 
+_SUBJECT_CODES = {
+    **dict.fromkeys(("math", "maths", "mathematics"), "MAT"),
+    "chemistry": "CHY",
+    "physics": "PHY",
+}
+
+
 def _hours(course: CurriculumCourse) -> str:
     if course.lecture_hours is None:
         return ""
@@ -437,7 +463,7 @@ def _say_courses(
     about: str = "",
 ) -> str:
     kinds = {"PE": "professional electives", "NPE": "open and free electives", "core": "core courses"}
-    kind = kinds.get(wanted.course_type or "", "courses")
+    kind = kinds.get(wanted.course_type or "", "courses") + (" with lab hours" if wanted.labs_only else "")
     where = f"Semester {wanted.semester} of {programme}" if wanted.semester else f"The {programme} curriculum"
     sources = "".join(f"[{number}]" for number in sorted({number for number, _ in rows}))
     heads = ["| Code | Course | L-T-P | Credits |", "|---|---|---|---|"]
@@ -457,7 +483,7 @@ def _say_courses(
     # Live-in-Labs is optional, so some programmes leave it out of the total.
     added = sum(c.credits or 0 for _, c in rows) + sum(row["credits"] for row in others)
     optional = [c.course_name for _, c in rows if "LIV" in c.course_code] if total and added > total else []
-    said = [f"{where} has {len(rows) + len(others)} {kind}{worth}: {sources}", "", *table]
+    said = [f"{where} has {len(rows) + len(others)} {kind}{about}{worth}: {sources}", "", *table]
     if optional:
         said += ["", f"The printed total leaves out {listed(optional)}."]
     return "\n".join(said)

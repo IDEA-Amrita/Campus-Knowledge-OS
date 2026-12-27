@@ -445,6 +445,7 @@ _WHEN = re.compile(
 # How a course is graded is in the curriculum, and a certificate or project submission is in a document.
 _NOT_MINE = re.compile(
     r"\b(?:patterns?|schemes?|weightage|components?|marks?|policy|rules?|grad(?:e|ing)|revaluation|outcomes?|procedure"
+    r"|(?:write|do|solve|finish|complete|make) (?:my|the|this|an?|me an?) (?:\w+ )?(?:assignment|homework|record)s?"
     r"|syllabus|format|certificates?|credits?|percentage|how (?:is|are|do|does|to|many|much)|registration|fees?|abet)\b"
 )
 _OWN = re.compile(r"\b(?:my|our|evals?|evaluations?|quiz(?:zes)?|class (?:tests?|updates?))\b")
@@ -557,6 +558,10 @@ async def asked_about(
             nothing = f"No evaluation or assignment is posted for your class {said}, so there is nothing to plan around"
         else:
             nothing = f"Nothing is posted for your class {said}"
+        if re.search(r"\b(?:i|we) (?:have|got|hav|hv)\b", text) and not after and not plans:
+            # They know of it already, so what helps is its topics.
+            asks_back = f"{nothing}, so I don't know its topics. Which subject and topics is it on? "
+            return Found(ask=asks_back + "Then I can teach them, quiz you, or show past exam questions.", noted=noted)
         needs = f". {NO_SECTION.rstrip('.')}" if user.role == "student" and not user.section else ""
         return Found(missing=nothing + needs, final=True, noted=noted)
     if papers:

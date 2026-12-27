@@ -530,7 +530,7 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
         if not served:
             return (
                 Found(missing=f"The mess menu doesn't list {called}{' then' if day else ''}", final=True)
-                if mess
+                if mess and _WANTS_A_DISH.search(text) and not re.search(r"\b(?:open|close|timings?|time)", text)
                 else None
             )
         lines = [f"The mess menu has **{called}** on:", ""]
@@ -556,6 +556,12 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
     lines = [f"The mess menu for **{called}** [1]:", ""]
     lines += [f"- **{meal}:** {dishes}" for meal, dishes in served_meals.items()]
     return reply(lines, [name])
+
+
+# "Can I change mess" names no dish.
+_WANTS_A_DISH = re.compile(
+    r"\bmenu\b|\b(?:is|are) there\b|\b(?:have|has|serve[sd]?|get|give|gives|got|when|which day)\b"
+)
 
 
 def _dishes(cell: str) -> str:

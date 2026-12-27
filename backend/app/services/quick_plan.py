@@ -13,6 +13,8 @@ from app.services.programmes import ALIASES, SHORT_CODES, year_of_study
 
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 _NAMES = {name.lower(): name for name in ALIASES} | {short.lower(): code for short, code in SHORT_CODES.items()}
+# Programmes that are only in the class timetables, under the codes printed there.
+_NAMES |= {code.lower(): code for code in "ACSS AEL ASDA ATE BME DAS DLS EBS FSN MFA PHY SCE VLD".split()}
 # "are" is a word far more often than Automation and Robotics Engineering.
 _CODES = "|".join(sorted(_NAMES.keys() - {"are"}, key=len, reverse=True))
 _PROGRAMME = re.compile(rf"\b({_CODES})(?:[\s-]*(?:sec(?:tion)?\s*)?([a-h]))?\b")
@@ -85,8 +87,8 @@ _CUES = (
 )
 _PLAIN = set(
     "a about all am and any are at can day days date dates did do does for from give has have having how i in is it "
-    "know list many me need no not of on our ours out please pls plz show tell that the total their them there these "
-    "they this time timing timings to us want was we what whats when whens where which will with you "
+    "know list many me my need no not of on our ours out please pls plz show tell that the total their them there "
+    "these they this time timing timings to us want was we what whats when whens where which will with you "
     "follow follows followed prescribed".split()
 )
 _COURSE_PARTS = {"textbooks", "syllabus", "outcomes", "objectives", "evaluation"}
@@ -115,7 +117,8 @@ _PERMISSION = re.compile(
 )
 _PAPERS = re.compile(
     r"\b(?:pyqs?|p\.y\.q|(?:previous|prev|past|last|old)[\s-]*(?:years?'?s?)?[\s-]*(?:exam )?"
-    r"(?:questions?(?: ?papers?)?|papers?|qps?)|question ?papers?|qps?)\b"
+    r"(?:questions?(?: ?papers?)?|papers?|qps?)|question ?papers?|qps?|(?<=sem )papers?|(?<=semester )papers?"
+    r"|(?<=term )papers?|(?<=exam )papers?)\b"
 )
 # Asking about the papers, and not for questions from them.
 _ABOUT_PAPERS = re.compile(r"\b(?:who|how|when|why|pattern|leak\w*|model|format|difficult|easy|valuation|scheme)\b")
@@ -159,6 +162,8 @@ def _papers(text: str) -> Lookup | None:
             found["programme"], rest = code, " ".join(re.sub(rf"\b{word}\b", " ", rest).split())
             break
     rest = re.sub(r"^(?:(?:in|of|for)\s+)+|(?:\s+(?:in|of|for))+$", "", rest)
+    if re.search(r"\b(?:it|that|this|them|these|those|same)\b", rest):
+        return None  # What was talked about, which only the conversation says.
     if len(rest.split()) > 8:
         return None
     return Lookup(tool="papers", query=rest or None, **found)
@@ -217,7 +222,8 @@ _DEGREE_CREDITS = re.compile(
     r"(?:(?:what|how many|is|are|the|do|does|i|we|you|tell me|of|my) )*"
     r"(?:(?:minimum|min|total|overall|required|number of) )*credits? "
     r"(?:(?:is|are|do|does|i|we|you|have|to|need|needed|required|in total|for|in|of|the|my|a|earn) )*"
-    r"(?:graduate|graduation|(?:complete |finish |get )?(?:the |my |a )?(?:degree|b\.?\s?tech"
+    r"(?:graduate|graduation|pass(?: out)?|(?:4|four|all) years"
+    r"|(?:complete |finish |get )?(?:the |my |a )?(?:degree|b\.?\s?tech"
     r"|course|programme|program))"
     rf"(?: (?:in |for |of )?(?P<programme>{_CODES}))?(?: (?P<year>20[12]\d)(?: (?:batch|regulation))?)?"
 )
@@ -235,6 +241,103 @@ def _degree_credits(text: str) -> Lookup | None:
         programme=_NAMES[programme] if programme else None,
         regulation_year=int(year) if year else None,
     )
+
+
+_DAY_WORDS = set(
+    """a about all am and any are at be begin begins class classes college come coming current currently day do does end
+    ends finish finishes first for free get gets got have having hour hours how i in is it lab laboratory labs last
+    lecture lectures leave leaves long me my next no now of on our over period periods please pls right room s schedule
+    show start starts tell the there this till timetable to until upcoming us we what whats when which will with
+    get's what's when's i'm""".split()
+)
+_DAY_CUE = re.compile(r"\b(?:class(?:es)?|labs?|laboratory|lectures?|hours?|periods?|free|college|timetable)\b")
+_MOMENT = re.compile(
+    r"\b(?:now|currently|current|next|first|last|free|start|starts|begin|begins|end|ends|over|finish)\b"
+)
+
+
+def _my_day(text: str) -> Lookup | None:
+    """ "What is my next class", "am I free tomorrow afternoon" and "last hour on friday", of the reader's own class."""
+    plain = text.strip(" ?.!")
+    days = _DAY.search(plain)
+    rest, found = _DAY.sub(" ", plain), dict[str, Any]()
+    for name, pattern in _TIMES:
+        if clock := pattern.search(rest):
+            found[name], rest = Lookup.clock(clock[1]), pattern.sub(" ", rest)
+    rest = _SETTLED.sub(" ", rest) if re.search(rf"\bat\s+{_CLOCK}|\b\d(?:st|nd|rd|th) (?:hour|period)", rest) else rest
+    for name, start in (("afternoon", "after"), ("morning", "before")):
+        if re.search(rf"\b{name}\b", rest):
+            found[start], rest = "13:00", rest.replace(name, " ")
+    if set(re.findall(r"[a-z0-9']+", rest)) - _DAY_WORDS or not _DAY_CUE.search(plain):
+        return None
+    if not days and not found and not _MOMENT.search(plain) and not re.search(r"\b(?:my|our|i|we)\b", plain):
+        return None
+    # "When does college start" without a day is about the semester.
+    if not days and re.search(r"\bcollege\b|\bwhen (?:do|does|will)\b", plain):
+        return None
+    lab = re.search(r"\blab(?:oratory|s)?\b", plain) is not None
+    return Lookup.model_validate({"tool": "timetable", "labs_only": lab, **found})
+
+
+_WHO_TEACHES_US = re.compile(
+    r"(?:who(?:'?s| is| will)?(?: the)? (?:teach(?:es|ing)?|handl(?:es|e|ing)|tak(?:es|e|ing))(?: us)?|(?:our|my)) "
+    r"(?P<course>[a-z0-9&+ -]{2,50}?)(?: (?:for|to) (?:us|our class|my class|me))?"
+    r"(?: (?:faculty|teacher|sir|mam|prof))?"
+)
+
+
+def _my_teacher(text: str) -> Lookup | None:
+    """ "Who teaches daa", when no class is named: the reader's own."""
+    asked = _WHO_TEACHES_US.fullmatch(text.strip(" ?.!"))
+    if not asked or not re.search(r"\bwho\b|\b(?:faculty|teacher|sir|mam|prof)\b", text):
+        return None
+    course = re.sub(r"^us |^the ", "", asked["course"])
+    if re.search(r"\b(?:it|this|that|them|these|those)\b", course):
+        return None
+    if _PROGRAMME.search(course) or _SEMESTER.search(course) or _CAMPUS.search(course) or _YEAR.search(course):
+        return None
+    return Lookup(tool="timetable", course=course, about="faculty")
+
+
+_THEORY_OR_LAB = re.compile(
+    r"(?:is|does|do) (?:the )?(?P<course>[a-z0-9&+ -]{2,60}?)(?: (?:course|subject|paper))? (?:an? |have |has |with )*"
+    r"(?:theory|lab|practicals?)(?: (?:or|and|/) (?:an? )?(?:theory|lab|practicals?))?(?: (?:course|subject|paper))?"
+)
+_IN_CURRICULUM = re.compile(
+    rf"(?:do|does|is|are) (?:we|i|there|you|(?P<programme>{_CODES}))(?: \w+)? ?(?:have|has|got|get|learn|study)? ?"
+    r"(?:any |a )?(?:(?:subjects?|courses?|papers?|electives?) (?:on|in|about|for|related to) )?"
+    r"(?P<topic>[a-z0-9&+ -]{3,40}?)"
+    rf"(?: (?:as )?(?:an? )?(?:subjects?|courses?|papers?|electives?))?(?: (?:in|for) (?P<later>{_CODES}))?"
+)
+
+
+_LABS_OF_SEMESTER = re.compile(
+    rf"(?:how many|which|what|list)(?: all)?(?: the)? (?:labs?|lab (?:courses|subjects)|practicals)"
+    rf"(?: (?:are|do|we|i|there|have|in|for|of|the))*(?: (?P<programme>{_CODES}))?(?: in)? (?P<semester>.+)"
+)
+
+
+def _of_the_curriculum(text: str) -> Lookup | None:
+    plain = text.strip(" ?.!")
+    if (asked := _LABS_OF_SEMESTER.fullmatch(plain)) and _SEMESTER.fullmatch(asked["semester"]):
+        code = _NAMES[asked["programme"]] if asked["programme"] else None
+        return Lookup(tool="courses", semester=semester_in(plain), programme=code, labs_only=True)
+    if (asked := _THEORY_OR_LAB.fullmatch(plain)) and not re.search(
+        r"\b(?:there|we|i|it|this|that)\b", asked["course"]
+    ):
+        if not _PROGRAMME.fullmatch(asked["course"]) and not _SEMESTER.search(asked["course"]):
+            return Lookup(tool="courses", course=asked["course"])
+    asked = _IN_CURRICULUM.fullmatch(plain)
+    # "Does cse have chemistry" says as much as "do we have any subject on chemistry".
+    if asked and (asked["programme"] or re.search(r"\b(?:subjects?|courses?|papers?|electives?)\b", plain)):
+        code = asked["programme"] or asked["later"]
+        topic = asked["topic"]
+        words = set(topic.split())
+        others = {"lab", "labs", "exam", "exams", "question", "good", "previous", "section", "sections", "scope"}
+        plainly = not (_CAMPUS.search(topic) or _DAY.search(topic) or re.search(r"\d", topic))
+        if plainly and not words & (_PLAIN | _ELECTIVE_FILLER | others):
+            return Lookup(tool="courses", topic=topic, programme=_NAMES[code] if code else None)
+    return None
 
 
 def _mine(text: str) -> Lookup | None:
@@ -360,11 +463,38 @@ def is_plain_search(message: str) -> bool:
     return 2 <= len(text.split()) <= 14 and bool(_CAMPUS.search(text)) and not _RECORDS.search(text)
 
 
+def with_semester(message: str, current: int) -> str:
+    """ "My subjects next sem" with the number of the reader's semester. Another class has its own."""
+    text = message.lower()
+    asked = re.search(r"\b(?:subjects?|courses?|labs?|credits)\b", text)
+    # A list of electives has no semester, and "this sem timetable" is the reader's timetable anyway.
+    if not asked or _PROGRAMME.search(text) or _ELECTIVES.search(text) or _SEMESTER.search(text) or _YEAR.search(text):
+        return message
+    text = re.sub(r"\b(?:next|coming|upcoming) sem(?:ester)?\b", f"sem {min(current + 1, 8)}", text)
+    text = re.sub(r"\b(?:this|current|present|my) sem(?:ester)?\b", f"sem {current}", text)
+    return text if _SEMESTER.search(text) else message
+
+
+def assumes_own_class(wanted: Lookup) -> bool:
+    """Whether the lookup says nothing about the class and so needs the reader's own."""
+    if wanted.programme or wanted.teacher:
+        return False
+    if wanted.tool == "timetable":
+        return wanted != Lookup(tool="timetable") and wanted.about != "contact"
+    return wanted.tool == "courses" and wanted.semester is not None and not wanted.course
+
+
+def _plain_course(rest: list[str]) -> bool:
+    """Whether the words left over can be the short name of a course, and not a matter of the campus."""
+    return 0 < len(rest) <= 5 and not rest[0][0].isdigit() and not _CAMPUS.search(" ".join(rest).lower())
+
+
 def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     """The lookup a plain message asks for, or None when a language model should read it."""
     text = " ".join(message.lower().replace("\u2019", "'").split())
     if _OTHER_DEGREE.search(text):
         return None
+    said = text
     text = _BEFORE_IT.sub("prerequisites of ", text)
     text = _WRITTEN_OUT.sub(lambda name: _SHORT[name[1]], text)
     found: dict[str, Any] = {}
@@ -376,8 +506,17 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
         return electives_of
     if degree_credits := _degree_credits(text):
         return degree_credits
-    if not (previous and previous.get("programme")) and (mine := _mine(text)):
+    if of_curriculum := _of_the_curriculum(text):
+        return of_curriculum
+    if not (previous and previous.get("programme")) and (mine := _mine(text) or _my_day(text) or _my_teacher(text)):
         return mine
+    if previous and previous.get("tool") == "timetable" and previous.get("programme") and (moment := _my_day(text)):
+        # "Next class" after a question about ECE B is that class's. "My next class" is the reader's.
+        if re.search(r"\bmy\b|\b(?:am|do) i\b", text):
+            return moment
+        if not re.search(r"\b(?:we|our|us)\b", text) and _MOMENT.search(text):
+            same = {key: previous[key] for key in _CLASS if previous.get(key)}
+            return moment.model_copy(update=same)
     project = _FINAL_PROJECT.search(text) is not None
     text = _FINAL_PROJECT.sub(" ", text)
     # "professional electives in cse 2023" asks for a list. "is X an elective" does not.
@@ -417,6 +556,8 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
     for name, start in (("afternoon", "after"), ("morning", "before")):
         if take(re.compile(rf"\b{name}\b")):
             found[start] = "13:00"
+    if re.search(r"\bcredits?\b|\bsyllabus\b|\bltpc?\b|\bbooks?\b", text):
+        text = re.sub(r"(?<=[a-z] )laboratory\b", "labcourse", text)  # Part of the printed name.
     named_day = take(_DAY) is not None
     same_day = take(re.compile(r"\b(?:that|the same|same) day\b|\bthen\b")) is not None
     lab = re.search(r"\blab(?:oratory|s)?\b", text) is not None
@@ -425,7 +566,10 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
         cues = ["syllabus"]
     if sections:
         take(re.compile(r"\b(?:secs?|sections?|sessions?)\b"))
+    # The number of "hindi i credits" is part of the name, the "i" of "do i need" is not.
+    text = re.sub(r"\b([a-z]{3,}) i(?=\s*(?:\||$))", lambda m: m[0] if m[1] in _PLAIN else f"{m[1]} 1st", text)
     rest = [word for word in re.findall(r"[a-z0-9&]+", text) if word not in _PLAIN]
+    rest = [{"1st": "i", "labcourse": "laboratory"}.get(word, word) for word in rest]
     if len(rest) > 6:
         return None
 
@@ -455,6 +599,8 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
             return None
         wanted = {"tool": "exams", "course": course, **details, "batch_year": year_named}
         exact = course and (re.search(r"\d{2}[A-Z]{2,4}\d{3}", course) or "programme" in found or year_named)
+        # "When is daa end sem" is about the reader's own batch.
+        exact = exact or (course and "exam_type" in found and "programme" not in found and _plain_course(rest))
         settled = exact or (not course and ("programme" in found and (year or year_named or "semester" in found)))
     elif ({"credits", "prerequisites", "subjects"} | _COURSE_PARTS) & set(cues):
         whole_semester = not course and {"programme", "semester"} <= found.keys()
@@ -466,7 +612,8 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
         wanted["batch_year" if kind == "batch" else "regulation_year"] = year_named
         wanted["about"] = cues[0] if cues[0] in _COURSE_PARTS | {"prerequisites"} else None
         listing = not course and "course_type" in found and "programme" in found
-        settled = whole_semester or listing or (course and "subjects" not in cues)
+        its_semester = not course and "semester" in found and "programme" not in found and cues == ["subjects"]
+        settled = whole_semester or listing or its_semester or (course and "subjects" not in cues)
     else:
         wanted = {"tool": "timetable", **kept, **details, "course": course, "labs_only": lab, "all_sections": sections}
         if "programme" in found and "section" not in found:
@@ -476,4 +623,14 @@ def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:
             wanted["weekdays"] = before.get("weekdays", [])
         named = wanted.get("section") or sections
         settled = named and wanted.get("programme") and (wanted.get("semester") or year) and not year_named
+        # "Cse b timetable" without a semester: the timetable takes the reader's own, or asks.
+        settled = settled or (not rest and "programme" in found and "section" in found and not year_named)
+        if _plain_course(rest) and not year_named and not kept:
+            asks_teacher = "faculty" in cues or ("contact" in cues and re.search(r"\b(?:sir|mam|faculty)\b", said))
+            one_class = {"programme", "section"} <= found.keys() or not {
+                "programme",
+                "section",
+                "semester",
+            } & found.keys()
+            settled = settled or (one_class and (asks_teacher or named_day or sections))
     return Lookup.model_validate(wanted) if settled else None
