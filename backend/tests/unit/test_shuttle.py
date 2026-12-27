@@ -1,0 +1,89 @@
+from datetime import datetime
+
+import pytest
+
+from app.services import shuttle_service
+
+MORNING = datetime(2026, 12, 28, 11, 0)
+EVENING = datetime(2026, 12, 28, 16, 0)
+
+
+def ask(message: str, now: datetime = MORNING, previous: dict | None = None, off: bool = False) -> str:
+    found = shuttle_service.asked_about(message, previous, now, off)
+    assert found and found.direct, message
+    return found.direct
+
+
+def test_the_stored_times_are_those_of_the_poster() -> None:
+    first, last = shuttle_service.schedule().ways
+    assert (len(first), len(last)) == (18, 19)
+    assert last[:-1] == first
+    assert last[-1].isoformat() == "16:40:00"
+    assert first == sorted(first)
+
+
+def test_the_next_shuttle() -> None:
+    both = ask("when is the next shuttle")
+    assert "**11:30 AM**, then 11:40 AM and 12:20 PM" in both
+    assert both.count("11:30") == 1
+    evening = ask("next shuttle", EVENING)
+    assert "3:50 PM, which is over" in evening
+    assert "**4:40 PM**, which is the last one" in evening
+
+
+def test_the_way_follows_from_the_stops() -> None:
+    assert "From AB1" in ask("bus from ab1 to ab3")
+    assert "From the swimming pool" in ask("shuttle from asb to ab1")
+    assert "No times are printed for Library Junction" in ask("shuttle from library to ab3")
+
+
+def test_first_last_and_a_time() -> None:
+    assert "**4:40 PM**" in ask("last shuttle from ab3")
+    after = ask("shuttle from ab1 after 3pm")
+    assert "**3:40 PM**" in after
+    assert "**3:00 PM**" not in after
+    assert "**3:00 PM**" in ask("shuttle from ab1 at 3pm")
+    assert "no shuttle after 5:00 PM" in ask("shuttle after 5")
+
+
+def test_the_whole_schedule_and_the_stops() -> None:
+    assert ask("campus shuttle timings").count("\n|") == 21
+    assert ask("shuttle tomorrow").count("\n|") == 21
+    assert "ASB Junction" in ask("where does the shuttle stop")
+    assert "no stop named after Main Canteen" in ask("shuttle to main canteen")
+
+
+def test_days_that_are_not_printed_are_not_guessed() -> None:
+    sunday = ask("does the shuttle run on sunday")
+    assert "doesn't say" in sunday
+    assert "|" not in sunday
+    assert "doesn't say" in ask("next shuttle", off=True)
+    assert "doesn't say" not in ask("next shuttle")
+
+
+def test_a_follow_up() -> None:
+    before = {"tool": "shuttle"}
+    assert "From the swimming pool" in ask("and from swimming pool?", previous=before)
+    assert "**4:40 PM**" in ask("last one?", previous=before)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "bus from gandhipuram",
+        "when is last bus",
+        "next bus to town",
+        "bus to railway station",
+        "bus fee",
+        "what is dbms",
+    ],
+)
+def test_other_buses_are_not_the_shuttle(message: str) -> None:
+    assert shuttle_service.asked_about(message, None, MORNING) is None
+
+
+def test_a_walk_between_stops_offers_the_ride() -> None:
+    assert shuttle_service.offer("how to go to library from ab1") == [
+        "When is the next shuttle from Academic Block 1 to Central Library?"
+    ]
+    assert shuttle_service.offer("where is ab1") == []

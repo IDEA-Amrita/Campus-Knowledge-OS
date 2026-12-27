@@ -37,6 +37,7 @@ from app.services import (
     place_service,
     pyq_service,
     quick_plan,
+    shuttle_service,
     solution_service,
     teacher_service,
     timetable_service,
@@ -225,7 +226,12 @@ async def _answer(
         return
     whole = follow_up.complete(message, history) if only is None else message
     place = follow_up.place_before(message, history) or previous
-    off = place_service.asked_about(message, place) if only is None else None
+    off = None
+    if only is None and shuttle_service.asked_about(message, previous, now := datetime.now(INDIA)):
+        day_off = await calendar_service.is_off(db, user, calendar_service.day_named(message, today) or today)
+        off = shuttle_service.asked_about(message, previous, now, day_off)
+    if off is None and only is None and (off := place_service.asked_about(message, place)):
+        off.choices = [*off.choices, *shuttle_service.offer(message)]
     if off is None and only is None:
         off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
@@ -250,7 +256,7 @@ async def _answer(
     if user.batch_year and not (previous and previous.get("semester")):
         plain = quick_plan.with_semester(plain, lookup_service.current_semester(user.batch_year, today))
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
-    if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place"):
+    if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place", "shuttle"):
         previous = None
     if previous and previous.get("teacher"):
         previous = {key: value for key, value in previous.items() if key != "teacher"}
@@ -387,7 +393,7 @@ async def _answer(
 
     if only is None and intent == "search":
         # A longer question about a place. The documents seldom say where anything is.
-        evidence = [*place_service.mentioned(message), *evidence]
+        evidence = [*shuttle_service.mentioned(message), *place_service.mentioned(message), *evidence]
 
     def abstain(reason: str) -> Answer:
         return Answer(answer=None, abstained=True, abstention_reason=reason, intent=intent, lookups=remembered)
