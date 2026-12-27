@@ -1,0 +1,11 @@
+{
+  "source": ["Campus Shuttle Bus Schedule (Office of Student Affairs)", "https://intranet.cb.amrita.edu/2025/Campus_Shuttle_Bus_Schedule.jpg"],
+  "stops": [
+    {"name": "Academic Block 1 parking area", "short": "AB1", "near": ["ab1"]},
+    {"name": "ASB Junction", "short": "ASB Junction", "near": ["asb", "mbacanteen"]},
+    {"name": "Library Junction", "short": "Library Junction", "near": ["library", "ab2"]},
+    {"name": "Swimming pool parking area", "short": "the swimming pool (AB3)", "near": ["pool", "ab3"]}
+  ],
+  "from_first": ["09:35", "09:45", "10:35", "10:40", "11:30", "11:40", "12:20", "12:30", "13:05", "13:10", "13:20", "13:25", "13:55", "14:00", "14:50", "15:00", "15:40", "15:50"],
+  "from_last": ["09:35", "09:45", "10:35", "10:40", "11:30", "11:40", "12:20", "12:30", "13:05", "13:10", "13:20", "13:25", "13:55", "14:00", "14:50", "15:00", "15:40", "15:50", "16:40"]
+}

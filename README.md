@@ -112,7 +112,7 @@ A campus document with the category `mess_menu` is read day by day, for question
 
 ## Places on campus
 
-"Where is the library", "how do I walk from AB1 to AB3", "nearest ATM to AB2" and "where is C304" are answered without a language model. The places are kept in `backend/app/campus/places.json`, one line for each: its name, other names people use, what it stands next to, and where that is known from. To add a place, add a line and give either `xz` (metres east and south of 10.9027 N, 76.9006 E) or `at`, the building it is in. `paths.json` holds the walking paths.
+"Where is the library", "how do I walk from AB1 to AB3", "nearest ATM to AB2" and "where is C304" are answered without a language model. The places are kept in `backend/app/campus/places.json`, one line for each: its name, other names people use, what it stands next to, and where that is known from. To add a place, add a line and give either `xz` (metres east and south of 10.9027 N, 76.9006 E) or `at`, the building it is in. `paths.json` holds the walking paths. The stops and times of the campus shuttle are in `shuttle.json`; change them there when a new schedule comes out.
 
 Positions and paths come from [Amrita-3D-Map](https://github.com/IDEA-Amrita/Amrita-3D-Map) (map data © OpenStreetMap contributors, ODbL), checked against a photo of the campus signboard. Room numbers come from the intranet. Walking times are estimates.
 
