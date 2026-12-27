@@ -1,9 +1,10 @@
 """The shuttle bus inside the campus: its stops, and the next, first and last one. The city buses are documents."""
 
 import json
+import math
 import re
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -76,8 +77,32 @@ def _time_in(text: str) -> tuple[str, time] | None:
     return {"by": "before", "at": "from", "around": "from"}.get(found[1], found[1]), at
 
 
-def asked_about(message: str, previous: dict[str, Any] | None, now: datetime, off: bool = False) -> Found | None:
-    """None when it is about another bus or is not understood. "off": the day asked about is a holiday."""
+def _closest(here: place_service.Here) -> list[int]:
+    """The stop closest to the reader, or two when the position is too rough to choose."""
+    places = place_service.campus().places
+    away = []
+    for number, stop in enumerate(schedule().stops):
+        at = places[stop["near"][0]]
+        away.append((math.dist((here.x or 0, here.z or 0), (at.x or 0, at.z or 0)), number))
+    (first, one), (second, two) = sorted(away)[:2]
+    return [one] if second - first > here.accuracy else [one, two]
+
+
+def _walk_to(here: place_service.Here, stop: int) -> place_service.Walk | None:
+    return place_service.walk(here, place_service.campus().places[schedule().stops[stop]["near"][0]])
+
+
+def asked_about(
+    message: str,
+    previous: dict[str, Any] | None,
+    now: datetime,
+    off: bool = False,
+    here: place_service.Here | None = None,
+) -> Found | None:
+    """None when it is about another bus or is not understood. "off": the day asked about is a holiday.
+
+    Without "here", an answer that depends on the reader's position is marked "locate".
+    """
     text = " ".join(re.sub(r"[?!,]", " ", message.lower()).split())
     if len(text.split()) > 16:
         return None
@@ -105,7 +130,7 @@ def asked_about(message: str, previous: dict[str, Any] | None, now: datetime, of
         start, ends = ends[0], ends[1:]
     end = ends[0] if ends else None
     days = bool(_SUNDAY.search(text))
-    return _answer(text, start, end, limit, now, off or days)
+    return _answer(text, start, end, limit, now, off or days, here)
 
 
 def _anywhere(places: list[tuple[place_service.Place, int]], stops: list[tuple[int | None, int]]) -> Found:
@@ -118,10 +143,49 @@ def _anywhere(places: list[tuple[place_service.Place, int]], stops: list[tuple[i
 
 
 def _answer(
-    text: str, start: int | None, end: int | None, limit: tuple[str, time] | None, now: datetime, unsure_day: bool
+    text: str,
+    start: int | None,
+    end: int | None,
+    limit: tuple[str, time] | None,
+    now: datetime,
+    unsure_day: bool,
+    here: place_service.Here | None,
 ) -> Found:
     held = schedule()
     last_stop = len(held.stops) - 1
+    edge = re.search(r"\b(first|last|latest)\b", text)
+    whole = re.search(r"\b(?:schedule|timings?|timetable|all|times|time table)\b", text)
+    moment = bool(re.search(r"\b(?:next|now|upcoming|when|today|still)\b", text)) or stops_named(start, end)
+    if re.search(r"\btomorrow\b", text):
+        moment = False
+    timed = bool(limit or edge or (moment and not whole))
+    near_me = bool(re.search(r"\b(?:near(?:est|by)?|clos(?:est|e))\b", text)) and not stops_named(start, end)
+    # Where the reader stands decides which times matter.
+    own = start is None and (timed or near_me)
+    clock, stand, missed = now, [], ""
+    if own and here:
+        closest = _closest(here)
+        names = " or ".join(f"**{held.stops[stop]['name']}**" for stop in closest)
+        if len(closest) == 1:
+            start = closest[0]
+            way_there = _walk_to(here, start)
+            stand = [f"The shuttle stop closest to you is {names}{f', {way_there.said()}' if way_there else ''}."]
+            if start == end:
+                stand.append("That is also the stop you want to go to, so you don't need the shuttle.")
+                said_so = " ".join([*stand, f"All stops: {', '.join(stop['name'] for stop in held.stops)}. [1]"])
+                return Found([held.evidence()], direct=said_so, computed=True, noted={"tool": "shuttle"})
+            if way_there and start in (0, last_stop):
+                minutes = math.ceil(way_there.seconds / 60)
+                clock = min(now + timedelta(minutes=minutes), now.replace(hour=23, minute=59))
+                leaving = held.ways[0 if start == 0 else 1]
+                gone = [at for at in leaving if now.time() <= at < clock.time().replace(second=0, microsecond=0)]
+                if gone and not (limit or edge):
+                    missed = (
+                        f"The one at {_say(gone[0])} leaves too soon to walk to the stop, so this is the one after it."
+                    )
+        else:
+            stand = [f"The shuttle stop closest to you is {names}. Your location is too rough to say which."]
+        stand.append("")
     if start is not None and end is not None:
         ways = [0 if start < end else 1]
     elif start in (0, last_stop) or end in (0, last_stop):
@@ -129,20 +193,15 @@ def _answer(
     else:
         ways = [0, 1]
     route = " \u2194 ".join(stop["name"] for stop in held.stops)
-    lines: list[str] = []
+    lines: list[str] = stand
     if unsure_day:
         lines += ["The schedule doesn't say whether the shuttle runs on Sundays, Saturdays off and holidays. [1]", ""]
-    edge = re.search(r"\b(first|last|latest)\b", text)
-    whole = re.search(r"\b(?:schedule|timings?|timetable|all|times|time table)\b", text)
-    moment = bool(re.search(r"\b(?:next|now|upcoming|when|today|still)\b", text)) or stops_named(start, end)
-    if re.search(r"\btomorrow\b", text):
-        moment = False
     if re.search(r"\b(?:where|stops?|route|which places|points?)\b", text) and not (
         limit or edge or stops_named(start, end)
     ):
         lines.append(f"The campus shuttle runs both ways between these stops: {route}. [1]")
-    elif limit or edge or (moment and not whole):
-        said = [_one_way(way, edge[1] if edge else None, limit, now.time()) for way in ways]
+    elif timed or (here and near_me):
+        said = [_one_way(way, edge[1] if edge else None, limit, clock.time()) for way in ways]
         if len(said) == 2 and said[0] == said[1]:
             ends = f"{held.stops[0]['short']} and from {held.stops[-1]['short']}"
             lines.append(f"From {ends}, {said[0]}")
@@ -150,6 +209,8 @@ def _answer(
             for way, times in zip(ways, said, strict=True):
                 begin, goal = held.stops[-way]["short"], held.stops[way - 1]["short"]
                 lines.append(f"- From {begin} towards {goal}, {times}")
+        if missed:
+            lines += ["", missed]
     elif unsure_day and _SUNDAY.search(text) and not whole:
         lines.pop()
     else:
@@ -164,7 +225,9 @@ def _answer(
         lines += ["", f"No times are printed for {between}. The bus passes it a little after it leaves the first stop."]
     choices = ["Campus shuttle timings"] if not whole else ["When is the next shuttle?", "Where does the shuttle stop?"]
     noted = {"tool": "shuttle"}
-    return Found([held.evidence()], direct="\n".join(lines), choices=choices, computed=True, noted=noted)
+    found = Found([held.evidence()], direct="\n".join(lines), choices=choices, computed=True, noted=noted)
+    found.locate = own and here is None
+    return found
 
 
 def stops_named(start: int | None, end: int | None) -> bool:
@@ -192,9 +255,11 @@ def _one_way(way: int, edge: str | None, limit: tuple[str, time] | None, clock: 
     return f"the next shuttle is at **{_say(ahead[0])}**{then}. [1]"
 
 
-def offer(message: str) -> list[str]:
+def offer(message: str, here: place_service.Here | None = None) -> list[str]:
     """A walk between two stops can also be a ride."""
     named = [(place, stop) for place, _ in place_service.read(message).places if (stop := _stop(place)) is not None]
+    if here and len(named) == 1:
+        return [] if named[0][1] in _closest(here) else [f"When is the next shuttle to {named[0][0].short}?"]
     if len(named) != 2 or named[0][1] == named[1][1]:
         return []
     start, end = named

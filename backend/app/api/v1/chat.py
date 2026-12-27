@@ -31,8 +31,16 @@ async def chat(request: Request, db: DB, user: User, body: ChatRequest) -> Respo
     await chat_service.check_rate(user)
     if body.conversation_id:
         await chat_service.get_conversation(db, user, body.conversation_id)
-    events = chat_service.reply(user, message, body.conversation_id, request)
-    if "text/event-stream" in request.headers.get("accept", ""):
+    streams = "text/event-stream" in request.headers.get("accept", "")
+    events = chat_service.reply(
+        user,
+        message,
+        body.conversation_id,
+        request,
+        position=body.position,
+        can_locate=streams and body.can_locate,
+    )
+    if streams:
 
         async def stream() -> AsyncIterator[str]:
             async for kind, data in events:

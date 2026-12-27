@@ -615,6 +615,43 @@ async def test_streaming_and_the_audit_trail(client, sign_in, db, llm):
     assert "unit 1" not in json.dumps(row.context)
 
 
+async def test_the_position_is_asked_for_only_when_needed_and_never_stored(client, sign_in, db):
+    student = await sign_in(CSE)
+    headers = {**student["headers"], "Accept": "text/event-stream"}
+    before = await db.scalar(select(func.count()).select_from(ChatMessage))
+    asked = {"message": "how do i get to the library", "can_locate": True}
+    response = await client.post("/chat", json=asked, headers=headers)
+    assert response.text.strip() == "event: locate\ndata: {}"
+    assert await db.scalar(select(func.count()).select_from(ChatMessage)) == before
+    # A question that doesn't need it is answered at once.
+    where = await client.post("/chat", json={"message": "where is the library", "can_locate": True}, headers=headers)
+    assert "event: done" in where.text and "event: locate" not in where.text
+
+    position = {"latitude": 10.906230, "longitude": 76.897526, "accuracy": 12}
+    asked = {"message": "how do i get to the library", "position": position}
+    reply = (await client.post("/chat", json=asked, headers=student["headers"])).json()
+    assert reply["answer"].startswith("From where you are to the Central Library")
+    rows = await db.execute(
+        select(ChatMessage.content, ChatMessage.evidence).where(
+            ChatMessage.conversation_id == UUID(reply["conversation_id"])
+        )
+    )
+    saved = str(rows.all())
+    assert "10.9062" not in saved and "76.8975" not in saved
+    log = await db.scalar(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(1))
+    assert "10.9062" not in json.dumps(log.context)
+
+    # Refused, too far away, or too rough: the answer starts from the main gate.
+    refused = {"message": "how do i get to the library", "position": None}
+    reply = (await client.post("/chat", json=refused, headers=student["headers"])).json()
+    assert reply["answer"].startswith("From the main gate")
+    asked["position"] = {**position, "latitude": 11.5}
+    reply = (await client.post("/chat", json=asked, headers=student["headers"])).json()
+    assert reply["answer"].startswith("Your location is outside the campus") and "From the main gate" in reply["answer"]
+    asked["position"] = {**position, "latitude": 200}
+    assert (await client.post("/chat", json=asked, headers=student["headers"])).status_code == 422
+
+
 async def test_busy_models_are_reported_and_nothing_is_saved(client, sign_in, monkeypatch, db, llm):
     async def busy(*_, **__):
         raise LLMUnavailable

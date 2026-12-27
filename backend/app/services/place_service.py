@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlencode
 from uuid import NAMESPACE_URL, uuid5
 
+from app.schemas.chat import Position
 from app.services.lookup_service import Found
 from app.services.search_service import Evidence
 
@@ -30,6 +31,13 @@ START = "gate"
 CLOSEST_PATH = 95
 PASSING = 60
 MOST_PASSED = 4
+# A position further than this from every path is not on campus.
+OUTSIDE = 150
+# A device that knows its position less exactly than this can't tell one building from the next.
+ROUGH = 200
+# Off the paths, in metres a second. The reader can choose among the paths that are about as close as the nearest one.
+PACE = 1.0
+CHOICE = 40
 FLOORS = ("ground", "first", "second", "third", "fourth")
 COMPASS = ("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
 BLOCKS = ("ab1", "ab2", "ab3", "ab4")
@@ -62,6 +70,15 @@ _FROM = re.compile(
     r"(?:in|at|near|inside))(?: the| my)?\s*$"
 )
 _BACK = re.compile(r"\b(?:there|it|that|this|here)\b")
+# The reader's own position.
+_ME = re.compile(
+    r"\b(?:near(?:est|by|er)?|clos(?:e|est|er)|next|beside|around|from|to|of|between)(?: to)?"
+    r" (?:me|us|here|where (?:i am|im|we are)|(?:my|our) (?:current )?(?:location|position|place))\b"
+    r"|\bnear(?:by|est)$|\baround here\b"
+)
+_WHERE_AM_I = re.compile(r"\bwhere (?:am i|are we|i am|im)\b|\b(?:my|our) (?:current )?(?:location|position)\b")
+_FAR = re.compile(r"\bfar\b|\bdistance\b|\bhow (?:close|long)\b")
+_AROUND = re.compile(r"\bwhat\b|\bwhats\b|\bwhich\b|\bplaces\b|\bbuildings?\b|\blandmarks?\b|\bblocks?\b")
 _CAMPUS_MAP = re.compile(
     r"\b(?:campus|college|university|amrita|3d) map\b|\bmap of (?:the )?(?:campus|college|university)\b"
 )
@@ -89,12 +106,12 @@ HEADINGS = {
 _FILLER = set(
     """a about academic actually after all also am amrita an and anna any are area around as at be before behind
     beside between bhai block branch bro building buildings buy by called campus can close closeby closer
-    closest coimbatore collect college come correct could currently department dept different direction
+    closest coimbatore collect college come correct could current currently department dept different direction
     directions distance do does each every exact exactly far fast find first floor for fresher freshers from
     get give go going got guest guests guide hai has have hello help here hey hi how i iam im in inside is
     it joined just kindly know landmark landmarks list locate located location long look looking m machan
     main many map me meet metres minutes my name names near nearby nearer nearest need new next now number
-    of ok okay on one open or our out outside parent parents path place places plan please pls plz possible
+    of ok okay on one open or our out outside parent parents path place places plan please pls plz position possible
     present proper quickly reach room route s say second see shall shortest should show side sir sitting
     situated so standing student students take tell that the their then there these this time to today too
     total u university us various visit visitors walk walking want was way we were what whats when where
@@ -135,6 +152,13 @@ class Place:
     @property
     def short(self) -> str:
         return re.sub(r"\s*\(.*\)", "", self.name)
+
+
+@dataclass(frozen=True)
+class Here(Place):
+    """Where the reader stands. It is never stored."""
+
+    accuracy: float = 0
 
 
 @dataclass
@@ -228,12 +252,30 @@ def read(message: str) -> Read:
     return Read(text, sorted(found, key=lambda item: item[1]), kind, who, room, set(rest.split()) - _FILLER)
 
 
+def _spot(place: Place) -> tuple[float, float]:
+    return (place.x or 0.0, place.z or 0.0)
+
+
 def _node(place: Place) -> int | None:
     if place.x is None or place.z is None:
         return None
     spots = campus().nodes
-    best = min(range(len(spots)), key=lambda one: math.dist(spots[one], campus_spot(place.id)))
-    return best if math.dist(spots[best], campus_spot(place.id)) <= CLOSEST_PATH else None
+    best = min(range(len(spots)), key=lambda one: math.dist(spots[one], _spot(place)))
+    most = OUTSIDE if isinstance(place, Here) else CLOSEST_PATH
+    return best if math.dist(spots[best], _spot(place)) <= most else None
+
+
+def stand(position: Position) -> Here | str:
+    """The reader's place on campus, or why the position can't be used."""
+    x = (position.longitude - LONGITUDE) * METRES_PER_DEGREE * math.cos(math.radians(LATITUDE))
+    z = (LATITUDE - position.latitude) * METRES_PER_DEGREE
+    away = min(math.dist((x, z), spot) for spot in campus().nodes)
+    if away - position.accuracy > OUTSIDE:
+        return "Your location is outside the campus, so it isn't used here."
+    if position.accuracy > ROUGH or away > OUTSIDE:
+        near = f"{position.accuracy / 1000:.1f} km" if position.accuracy >= 1000 else f"{position.accuracy:.0f} m"
+        return f"Your device knows your location only to about {near}, which is too rough to use here."
+    return Here("here", "where you are", "here", "", x, z, (), (), accuracy=position.accuracy)
 
 
 @dataclass
@@ -247,20 +289,35 @@ class Walk:
         return f"about {minutes} minute{'s' * (minutes > 1)} on foot ({max(10, round(self.metres, -1)):.0f} m)"
 
 
-@lru_cache(maxsize=512)
-def walk(start: str, end: str) -> Walk | None:
+def walk(start: Place, end: Place) -> Walk | None:
     """The quickest way along the campus paths, uphill and downhill included."""
-    first, last = _node(campus().places[start]), _node(campus().places[end])
+    first, last = _node(start), _node(end)
     if first is None or last is None:
         return None
-    queue: list[tuple[float, float, int]] = [(0.0, 0.0, first)]
+    if not isinstance(start, Here):
+        return _quickest(first, last)
+    # A building is measured from its path, but the reader can stand anywhere.
+    away = [(math.dist(_spot(start), spot), node) for node, spot in enumerate(campus().nodes)]
+    most = min(away)[0] + CHOICE
+    return _search({node: metres for metres, node in away if metres <= most}, last)
+
+
+@lru_cache(maxsize=512)
+def _quickest(first: int, last: int) -> Walk | None:
+    return _search({first: 0.0}, last)
+
+
+def _search(starts: dict[int, float], last: int) -> Walk | None:
+    """From the best of some nodes, each with the metres it takes to get to it."""
+    queue = [(metres / PACE, metres, node) for node, metres in starts.items()]
+    heapq.heapify(queue)
     came: dict[int, int] = {}
-    best = {first: 0.0}
+    best = {node: metres / PACE for node, metres in starts.items()}
     while queue:
         seconds, metres, node = heapq.heappop(queue)
         if node == last:
             nodes = [node]
-            while nodes[-1] != first:
+            while nodes[-1] in came:
                 nodes.append(came[nodes[-1]])
             return Walk(metres, seconds, nodes[::-1])
         if seconds > best[node]:
@@ -285,7 +342,7 @@ def _passed(way: Walk, start: Place, end: Place) -> list[str]:
         for one, two in pairwise(spots)
         for part in range(4)
     ]
-    ends = [campus_spot(place.id) for place in (start, end)]
+    ends = [_spot(start), _spot(end)]
     seen: list[tuple[int, float, str]] = []
     for place in campus().places.values():
         if place.at or place.map is None or place.x is None or place.z is None or place.kind in ("gate", "parking"):
@@ -302,8 +359,7 @@ def _passed(way: Walk, start: Place, end: Place) -> list[str]:
 
 
 def campus_spot(key: str) -> tuple[float, float]:
-    place = campus().places[key]
-    return (place.x or 0.0, place.z or 0.0)
+    return _spot(campus().places[key])
 
 
 class _Sources:
@@ -366,7 +422,7 @@ def _where(place: Place, start: Place | None = None) -> Found:
         lines += ["", "What is there:" if place.x is not None else "They are here:"]
         lines += [f"- {line}" for line in place.inside]
     begin = start or campus().places[START]
-    way = walk(begin.id, place.id) if place.id != begin.id and not place.also else None
+    way = walk(begin, place) if place.id != begin.id and not place.also else None
     if way and way.metres > 15:
         lines += ["", f"From {_named(begin)} it is {way.said()}."]
     links = []
@@ -385,6 +441,8 @@ def _where(place: Place, start: Place | None = None) -> Found:
 
 
 def _named(place: Place) -> str:
+    if isinstance(place, Here):
+        return place.name
     bare = place.kind in ("hostel", "academic", "hall") and place.id not in ("mtech", "cir", "pandal")
     bare = bare or place.id in _BARE
     name = place.short[0].lower() + place.short[1:] if place.id == START else place.short
@@ -392,10 +450,14 @@ def _named(place: Place) -> str:
 
 
 def _way(start: Place, end: Place) -> Found:
-    way = walk(start.id, end.id)
+    way = walk(start, end)
     if way is None:
         return _where(end)
     sources = _Sources()
+    if isinstance(start, Here) and math.dist(_spot(start), _spot(end)) <= max(40, start.accuracy):
+        marks = sources.of(end) or sources.on_map(end) or ""
+        close = f"As far as your location shows, you are right by {_named(end)}. It is {end.where}. {marks}"
+        return Found(sources.items, direct=close + _exact(start), computed=True, noted=_noted(end))
     if (start.at or start.id) == (end.at or end.id) or way.metres < 15:
         marks = sources.of(end) or sources.on_map(end) or ""
         same = f"You are already there: {_named(end)} is {end.where}. {marks}"
@@ -408,7 +470,8 @@ def _way(start: Place, end: Place) -> Found:
         about = f"Walk from {start.name} to {end.name}: {way.said()}."
         link = sources.add("3D campus map, walking route", address, about)
     lines = [f"From {_named(start)} to {_named(end)} it is **{way.said()}**.", ""]
-    lines.append(f"1. Leave {_named(start)} towards the {_heading(spots[0], ahead)}.")
+    leave = "Start" if isinstance(start, Here) else f"Leave {_named(start)}"
+    lines.append(f"1. {leave} towards the {_heading(spots[0], ahead)}.")
     passed = _passed(way, start, end)
     if passed:
         listed = passed[0] if len(passed) == 1 else f"{', '.join(passed[:-1])} and then {passed[-1]}"
@@ -419,7 +482,14 @@ def _way(start: Place, end: Place) -> Found:
         lines += ["", f"The 3D campus map shows every turn {link}."]
     elif pinned := sources.pin(end):
         lines += ["", f"See the place in Google Maps {pinned}."]
-    return Found(sources.items, direct="\n".join(lines), computed=True, noted=_noted(end))
+    return Found(sources.items, direct="\n".join(lines) + _exact(start), computed=True, noted=_noted(end))
+
+
+def _exact(start: Place | None) -> str:
+    """How far off the position can be, when that matters."""
+    if not isinstance(start, Here) or start.accuracy <= 40:
+        return ""
+    return f"\n\nYour device gives your location to about {start.accuracy:.0f} m, so the start can be a little off."
 
 
 def _group(kind: str, who: str | None, near: Place | None) -> Found | None:
@@ -429,7 +499,7 @@ def _group(kind: str, who: str | None, near: Place | None) -> Found | None:
     if not chosen:
         return None
     sources = _Sources()
-    ways = {place.id: walk(near.id, place.id) for place in chosen} if near else {}
+    ways = {place.id: walk(near, place) for place in chosen} if near else {}
     if near:
         chosen = [place for place in chosen if ways[place.id] and place.id != near.id]
         chosen = sorted(chosen, key=lambda place: ways[place.id].seconds)[:3]  # type: ignore[union-attr]
@@ -446,24 +516,41 @@ def _group(kind: str, who: str | None, near: Place | None) -> Found | None:
     if near is None:
         lines += ["", f"See them on the 3D campus map {sources.add('3D campus map', MAP, title)}."]
     choices = [f"Where is {_named(place)}?" for place in chosen[:2]] if near is None else []
-    return Found(sources.items, direct="\n".join(lines), choices=choices, computed=True, noted=_noted(chosen[0]))
+    whole = "\n".join(lines) + _exact(near)
+    return Found(sources.items, direct=whole, choices=choices, computed=True, noted=_noted(chosen[0]))
 
 
 def _around(place: Place) -> Found | None:
     others = [
         (way.seconds, other, way)
         for other in campus().places.values()
-        if other.x is not None and not other.at and other.id != place.id and (way := walk(place.id, other.id))
+        if other.x is not None and not other.at and other.id != place.id and (way := walk(place, other))
     ]
     if not others:
         return None
     sources = _Sources()
     lines = [f"Closest to {_named(place)}:", ""]
+    if isinstance(place, Here):
+        first = min((other for _, other, _ in others), key=lambda other: math.dist(_spot(place), _spot(other)))
+        lines = [f"As far as your location shows, you are near **{first.name}**.", "", "Closest to you:", ""]
     for _, other, way in sorted(others, key=lambda item: item[0])[:6]:
         lines.append(f"- **{other.name}**, {way.said()}")
-    mark = sources.on_map(place) or sources.pin(place)
-    lines += ["", f"See them on the map {mark}."]
+    if isinstance(place, Here):
+        # A pin would write the reader's position into the saved answer.
+        mark = sources.add("3D campus map", MAP, "Map of the Coimbatore campus")
+        lines += ["", f"See them on the map {mark}."]
+        return Found(sources.items, direct="\n".join(lines) + _exact(place), computed=True, noted=_noted(first))
+    shown = sources.on_map(place) or sources.pin(place)
+    lines += ["", f"See them on the map {shown}."]
     return Found(sources.items, direct="\n".join(lines), computed=True, noted=_noted(place))
+
+
+def _which_building(question: str) -> Found:
+    """The position is needed and not known."""
+    ask = "I can't see where you are. Which building are you at, or close to?"
+    named = ("ab1", "ab2", "ab3", "library", "maincanteen")
+    known = [campus().places[key] for key in named if key in campus().places]
+    return Found(ask=ask, choices=[f"{question} {_named(place)}?" for place in known], locate=True)
 
 
 def _room(room: re.Match[str], block: Place | None) -> Found:
@@ -477,7 +564,7 @@ def _room(room: re.Match[str], block: Place | None) -> Found:
         lines = [f"**{name}** in {block.name} is on the **{floor} floor**. {mark}"]
         lines += [f"It is the {place.short}. {sources.of(place)}" for place in known]
         lines += ["", f"{block.short} is {block.where}. {sources.on_map(block)}"]
-        way = walk(START, block.id)
+        way = walk(campus().places[START], block)
         lines += ["", f"From the main gate it is {way.said()}."] if way else []
         return Found(sources.items, direct="\n".join(lines), computed=True, noted=_noted(block))
     rule = "the first digit is the floor, and 1 is the ground floor"
@@ -490,8 +577,11 @@ def _room(room: re.Match[str], block: Place | None) -> Found:
     return Found(sources.items, direct="\n".join(lines), choices=choices, computed=True, noted=noted)
 
 
-def asked_about(message: str, previous: dict[str, Any] | None = None) -> Found | None:
-    """Answers only when every word of the message is understood. Anything else is no plain question about a place."""
+def asked_about(message: str, previous: dict[str, Any] | None = None, here: Here | None = None) -> Found | None:
+    """Answers only when every word of the message is understood. Anything else is no plain question about a place.
+
+    Without "here", an answer that depends on the reader's position is marked "locate".
+    """
     if len(message) > 300:
         return None
     said = read(message)
@@ -515,17 +605,29 @@ def asked_about(message: str, previous: dict[str, Any] | None = None) -> Found |
     if said.room:
         block = next((place for place in places if place.id in BLOCKS), None)
         return _room(said.room, block) if asks or block else None
+    own = bool(_ME.search(said.text))
+    if not places and said.kind is None and (_WHERE_AM_I.search(said.text) or (own and _AROUND.search(said.text))):
+        return _around(here) if here else _which_building("What is near")
     start = next((place for place, position in said.places if _FROM.search(said.text[:position])), None)
     if len(places) == 2 and start is None and re.search(r"\bab\d to |\w to \w", said.text):
         between = said.text[said.places[0][1] : said.places[1][1]]
         # "Library to AB3", but not "how to go to AB3".
         start = places[0] if re.search(r"\bto(?: the)?\s*$", between) and said.places[0][1] < 12 else None
     ends = [place for place in places if place is not start]
+    if start and not ends and _FAR.search(said.text) and re.search(r"\b(?:am i|i am|im|are we|we are)\b", said.text):
+        # "How far am I from AB3".
+        ends, start, own = [start], None, True
     last = campus().places.get(previous.get("place", "")) if previous else None
     if said.kind and (asks or _LISTS.search(said.text)):
         near = start or (ends[0] if ends and _NEAR.search(said.text) else None)
         if near is None and _NEAR.search(said.text) and _BACK.search(said.text):
-            near = last
+            near = last if not own else None
+        if near is None and not ends and _NEAR.search(said.text):
+            found = _group(said.kind, said.who, here)
+            if found and found.direct and here is None:
+                found.locate = True
+                found.direct = f"{found.direct}\n\nTell me which building you are at, and I can say which is closest."
+            return found
         if near or not ends:
             return _group(said.kind, said.who, near)
     if last and not ends and (start or (asks and _BACK.search(said.text))):
@@ -553,8 +655,13 @@ def asked_about(message: str, previous: dict[str, Any] | None = None) -> Found |
     # "Is the library near AB2" and "the distance between the library and AB3".
     if len(ends) > 1 and (_NEAR.search(said.text) or re.search(r"\bfar\b|\bdistance\b", said.text)):
         return _way(ends[1], end)
-    if _GOES.search(said.text) and end.id != START:
-        return _way(campus().places[START], end)
+    goes = bool(_GOES.search(said.text))
+    if goes or own or _FAR.search(said.text):
+        if here:
+            return _way(here, end)
+        found = _way(campus().places[START], end) if goes and end.id != START else _where(end)
+        found.locate = True
+        return found
     return _where(end)
 
 
@@ -572,7 +679,7 @@ def mentioned(message: str) -> list[Evidence]:
         return []
     lines = []
     for place in chosen:
-        way = walk(START, place.id)
+        way = walk(campus().places[START], place)
         far = f" From the main gate it is {way.said()}." if way and place.id != START else ""
         lines.append(f"{place.name}: {place.where}.{far} {' '.join(place.inside)}".strip())
     return [Evidence(uuid5(NAMESPACE_URL, MAP), "3D campus map", 1, None, "\n".join(lines), MAP, live=True)]
