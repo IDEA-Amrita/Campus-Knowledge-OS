@@ -17,6 +17,7 @@ from app.services.rbac import reader_scope
 
 Area = Literal["curriculum", "campus", "notices"]
 CANDIDATES = 24
+NAMED = 6  # Passages of documents whose title holds every word of the question.
 PREFERRED = 1.15  # For the kind of document a question seems to be about. Only a guess, so the others count too.
 # Every document is about this university, so its name in a question only pulls in pages that print it large.
 _UNIVERSITY = re.compile(
@@ -70,6 +71,18 @@ def is_noise(content: str) -> bool:
     return len(body) < 120 and len(words) >= 6 and sum(map(len, words)) / len(words) < 2.6
 
 
+_SAID_AROUND = re.compile(
+    r"\b(?:get|getting|apply|applying|need|want|use|using|know|find|tell|show|give|issues?|problems?|not|work|working"
+    r"|new|procedure|process|steps|details|information|about|please|pls|campus|college|amrita)\b",
+    re.IGNORECASE,
+)
+
+
+def _title_words(query: str) -> str:
+    """ "How to get bonafide certificate" without the words that no title has."""
+    return _SAID_AROUND.sub(" ", query)
+
+
 async def search(
     db: AsyncSession,
     user: CurrentUser,
@@ -114,7 +127,12 @@ async def search(
             .order_by(func.ts_rank_cd(model.search, any_word, 1).desc())
             .limit(CANDIDATES)
         )
-        for ranking in (by_meaning, by_words):
+        # "Dress code" is the name of a circular. Course tables only repeat the word "Code" more often.
+        titled = func.to_tsvector("english", func.coalesce(Document.title, ""))
+        by_title = base.where(titled.op("@@")(func.plainto_tsquery("english", _title_words(query))))
+        by_title = by_title.order_by(distance).limit(NAMED)
+        rankings = (by_meaning, by_words) if area == "curriculum" else (by_meaning, by_words, by_title)
+        for ranking in rankings:
             rows = [
                 row for row in (await db.execute(ranking)).all() if area == "curriculum" or not is_noise(row[0].content)
             ]

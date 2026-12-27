@@ -65,6 +65,17 @@ async def test_holidays(client, sign_in, llm, calendar):  # noqa: F811
     assert "follows Monday's timetable" in classes and "Graphs" in classes and "Systems" not in classes
 
 
+async def test_a_holiday_by_its_name(client, sign_in, llm, calendar):  # noqa: F811
+    llm.plan = None
+    student = await sign_in(CSE)
+    christmas = (await ask(client, student, "christmas leave?"))["answer"]
+    assert "is a holiday (Christmas)" in christmas and "Pongal" not in christmas
+    assert "(Pongal)" in (await ask(client, student, "when is pongal"))["answer"]
+    assert "(Pongal)" in (await ask(client, student, "next holiday after christmas"))["answer"]
+    summer = await ask(client, student, "summer vacation dates")
+    assert summer["abstained"] and "summer vacation" in summer["abstention_reason"]  # Never the winter break.
+
+
 async def test_dates_become_weekdays(client, sign_in, llm, calendar):  # noqa: F811
     llm.plan = None
     ahead = next(calendar + timedelta(n) for n in range(4, 12) if (calendar + timedelta(n)).weekday() == 0)

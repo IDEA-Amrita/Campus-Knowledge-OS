@@ -533,6 +533,13 @@ def asked_about(message: str, previous: dict[str, Any] | None = None) -> Found |
     if not ends:
         return None
     end = ends[0]
+    if said.kind == "hostel" and start is None and _GOES.search(said.text) and last is None:
+        # "From hostel to AB1" can start at any of them.
+        hostels = [one for one in campus().places.values() if one.kind == "hostel" and said.who in (None, one.who)]
+        return Found(
+            ask=f"Which hostel do you start from? Then I can show the way to {_named(end)}.",
+            choices=[f"How do I walk from {one.short} to {_named(end)}?" for one in hostels[:6]],
+        )
     if not (asks or about_last or start or (end.kind not in _SUBJECTS and _INSIDE.search(said.text))):
         return None
     if start:

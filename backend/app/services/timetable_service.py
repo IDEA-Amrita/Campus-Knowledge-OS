@@ -1,8 +1,8 @@
 """Answers from the stored weekly timetables: classes, free periods, staff, and sections side by side."""
 
 import re
-from dataclasses import dataclass, field
-from datetime import date, time
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import Select, select
@@ -18,6 +18,7 @@ from app.services.rbac import reader_scope
 # A class counts as "after 14:00" when at least this much of it is.
 MIN_OVERLAP_MINUTES = 20
 MAX_ROWS = 45
+INDIA = timezone(timedelta(hours=5, minutes=30))
 Window = tuple[time, time]
 
 
@@ -32,6 +33,7 @@ class Week:
     document: Document
     classes: list[TimetableEntry] = field(default_factory=list)
     names: dict[str, str] = field(default_factory=dict)  # Official course names from the curricula.
+    edge: str = ""  # Only the "first" or "last" class of each day is left in it.
 
     @property
     def who(self) -> str:
@@ -160,7 +162,8 @@ async def timetable(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: 
     if degree:
         options = [row for row in options if row.degree == degree]
     semester = wanted.semester
-    if semester is None and (batch := wanted.batch_year or (user.batch_year if not wanted.programme else None)):
+    own = not wanted.programme or code == user.department_code
+    if semester is None and (batch := wanted.batch_year or (user.batch_year if own else None)):
         semester = current_semester(batch, today)
     section = (wanted.section or "").upper() or None
     mine = (
@@ -206,9 +209,76 @@ async def timetable(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: 
         wanted = wanted.model_copy(update={"course": course})
     if wanted.about in ("faculty", "contact"):
         return _staff(week, wanted)
+    now = datetime.now(INDIA)
+    if (
+        _NOW.search(message.lower())
+        and not wanted.course
+        and (not wanted.weekdays or _RIGHT_NOW.search(message.lower()))
+    ):
+        return _at_the_moment(week, message.lower(), now)
     if wanted.free:
         return _free(week, wanted)
+    if edge := _EDGE.search(message.lower()):
+        week = _only(week, wanted, "first" if edge["first"] else "last")
     return _classes(week, wanted)
+
+
+# "What class do I have now" and "my next class", but not "next week" or "next semester".
+_RIGHT_NOW = re.compile(r"\b(?:right now|now|currently|current (?:class|hour|period|lecture))\b")
+_NOW = re.compile(rf"{_RIGHT_NOW.pattern}|\bnext (?:class|hour|period|lecture|lab)\b")
+_EDGE = re.compile(
+    r"\b(?P<first>first (?:class|hour|period|lecture)|(?:class(?:es)?|college) (?:starts?|begins?))\b"
+    r"|\blast (?:class|hour|period|lecture)\b|\b(?:class(?:es)?|college) (?:ends?|gets? over|over|finish(?:es)?)\b"
+)
+
+
+def asks_now(message: str) -> bool:
+    return bool(_NOW.search(message.lower()))
+
+
+def _only(week: Week, wanted: Lookup, edge: str) -> Week:
+    """The first or the last class of each day. Two halves of a section can have labs at the same time."""
+    kept = []
+    for day in days_of(wanted) or sorted({item.weekday for item in week.classes}):
+        held = [item for item in week.classes if item.weekday == day]
+        if held and edge == "first":
+            kept += [item for item in held if item.starts_at == min(one.starts_at for one in held)]
+        elif held:
+            kept += [item for item in held if item.ends_at == max(one.ends_at for one in held)]
+    return replace(week, classes=kept, edge=edge) if kept else week
+
+
+def _at_the_moment(week: Week, message: str, now: datetime) -> Found:
+    """The class that is running and the one after it, by the regular timetable."""
+    today, clock = (now.weekday() + 1) % 7, now.time()
+    asked = [item for item in week.classes if item.is_lab] if "lab" in message else week.classes
+    running = [item for item in asked if item.weekday == today and item.starts_at <= clock < item.ends_at]
+    ahead = sorted(
+        ((item.weekday - today) % 7 or (7 if item.starts_at <= clock else 0), item.starts_at) for item in asked
+    )
+    following = [
+        item
+        for item in asked
+        if ahead and ((item.weekday - today) % 7 or (7 if item.starts_at <= clock else 0), item.starts_at) == ahead[0]
+    ]
+    if not following:
+        return _classes(week, Lookup(tool="timetable", labs_only=True))
+    sources = week.sources([*running, *following], list(map(week.line, [*running, *following])))
+    marks, lines = _marks(sources), []
+
+    def say(item: TimetableEntry) -> str:
+        return f"**{week.name(item)}**, {span(item)}" + (f", {item.room}" if item.room else "")
+
+    if running:
+        lines.append(f"{week.who} has this class now: {listed([say(item) for item in running])}. {marks}")
+    elif _RIGHT_NOW.search(message):
+        lines.append(f"{week.who} has no class right now. {marks}")
+    days = ahead[0][0]
+    day = {0: "today", 1: f"tomorrow ({DAYS[following[0].weekday]})"}.get(days, f"on {DAYS[following[0].weekday]}")
+    kind = "lab" if "lab" in message else "class"
+    lines.append(f"The next {kind} is {day}: {listed([say(item) for item in following])}. {marks}")
+    lines.append("This is the regular timetable. A holiday or a changed day in the calendar can differ.")
+    return Found(sources, direct="\n\n".join(lines), settled=True)
 
 
 async def _weeks(db: AsyncSession, user: CurrentUser, query: Select[Any]) -> list[Week]:
@@ -306,7 +376,8 @@ def _classes(week: Week, wanted: Lookup) -> Found:
     if days := days_of(wanted):
         asked = listed([DAYS[day] for day in days])
         on_days = [item for item in shown if item.weekday in days]
-        problem = problem or ("" if on_days else f"Nothing is scheduled on {asked}.")
+        what = "lab" if wanted.labs_only else f"{wanted.course} class" if wanted.course else "class"
+        problem = problem or ("" if on_days else f"{week.who} has no {what} on {asked}.")
         if not wanted.course and not wanted.labs_only and not on_days:
             text = f"{week.who} has no classes on {asked}."
             return Found(week.sources([], [text]), direct=f"{text} [1]", settled=True)
@@ -329,7 +400,8 @@ def _classes(week: Week, wanted: Lookup) -> Found:
     elif wanted.labs_only:
         opening = f"{week.who} has labs on {on}{when}: {marks}"
     elif wanted.weekdays or window:
-        opening = f"{week.who} has these classes on {on}{when}: {marks}"
+        what = f"this {week.edge} class" if week.edge else "these classes"
+        opening = f"{week.who} has {what} on {on}{when}: {marks}"
     else:
         opening = f"The week of {week.who}: {marks}"
     if len(shown) <= 3:

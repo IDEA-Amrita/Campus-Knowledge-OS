@@ -25,7 +25,9 @@ _TOMORROW = r"(?:tomorrow|tomorow|tmrw|tmr|tmw)"
 _WEEKDAY = re.compile(r"\b(this |next |coming )?(sun|mon|tues?|wed(?:nes)?|thurs?|fri|satu?r?)(?:day)?\b")
 _OFF = re.compile(
     r"\b(?:holidays?|leave|working day|day off|college (?:open|closed|there|working)"
-    r"|(?:is|are) (?:the )?(?:college|campus|university) (?:open|closed|working))\b"
+    r"|(?:is|are) (?:the )?(?:college|campus|university) (?:open|closed|working)"
+    r"|(?:class(?:es)?|college) (?:on )?(?:this |next |coming )?(?:[1-5](?:st|nd|rd|th) )?saturdays?"
+    r"|(?:[1-5](?:st|nd|rd|th) )?saturday (?:is |a )*(?:working|leave|class|holiday))\b"
 )
 # Leave rules, holiday homework and the like are not questions about dates.
 _OTHER = re.compile(r"\b(?:apply|application|form|policy|rules?|medical|how many|sanction|hostel|library|bus|mess)\b")
@@ -33,7 +35,7 @@ _NAMES_A_CLASS = re.compile(
     r"\b(?:last|previous|past|over)\b|\b20\d\d\b|\bbatch\b|\byears?\b|\bsem(?:ester)? ?\d"
     r"|\b(?:cse|ece|eee|mech|mee|cce|aie|cys|rai|elc|civil|cie|che|aee)\b"
 )
-_BEGINS = r"(?:start|begin|commence|open)(?:s|ing|ed)?"
+_BEGINS = r"(?:(?:start|begin|commence)(?:s|ing|ed)?|open(?:s|ing|ed)?(?! (?:lab|elective)))"
 _EVENTS: list[tuple[str, re.Pattern[str], re.Pattern[str]]] = [
     (name, re.compile(asked), re.compile(printed, re.IGNORECASE))
     for name, asked, printed in (
@@ -41,12 +43,13 @@ _EVENTS: list[tuple[str, re.Pattern[str], re.Pattern[str]]] = [
         ("end semester exams", r"\bend[\s-]*sem(?:ester)?s?\b", r"\bend sem(?:ester)?(?: exam)? commencement"),
         (
             "last working day",
-            r"\blast (?:instruction|working|class) day\b|\blast day of class(?:es)?\b",
+            r"\blast (?:instruction|working|class) day\b|\blast day of class(?:es)?\b"
+            r"|\b(?:this |the |odd |even )?sem(?:ester)? (?:ends?|gets? over|finish(?:es)?)\b",
             r"\blast instruction",
         ),
         (
             "winter break",
-            r"\b(?:winter|semester|sem|pongal) (?:break|vacation|holidays)\b|\bvacations?\b",
+            r"\b(?:winter|semester|sem|pongal) (?:break|vacation|holidays)\b|(?<!summer )\bvacations?\b",
             r"\bbreak\b",
         ),
         ("start of the even semester", r"\beven sem(?:ester)?\b", r"\bcommencement of even sem"),
@@ -93,6 +96,12 @@ def day_named(message: str, today: date) -> date | None:
         return today + timedelta(1)
     if re.search(r"\b(?:today|now)\b", text):
         return today
+    if saturday := re.search(r"\b([1-5])(?:st|nd|rd|th) saturday\b", text):
+        # The one of this month, or of the next when it is over.
+        for ahead in range(62):
+            day = today + timedelta(ahead)
+            if day.weekday() == 5 and (day.day - 1) // 7 + 1 == int(saturday[1]):
+                return day
     if found := _DATED.search(text):
         number, month = int(found[1] or found[4]), _month(found[2] or found[3])
         for year in (today.year, today.year + 1):
@@ -131,6 +140,30 @@ def _say(day: date, known: dict[str, Any]) -> str:
     if known["follows"]:
         return f"{said}. It follows {known['follows']}'s timetable."
     return f"{said}. The calendar notes: {known['notes']}." if known["notes"] else f"{said}."
+
+
+_SPELT = {"deepavali": "diwali", "xmas": "christmas", "new year": "newyear", "good friday": "goodfriday"}
+_NO_NAMES = {"first", "begins", "campus", "level", "pooja", "tamil", "jayanthi", "celeberations", "day"}
+
+
+def _holiday_called(text: str, calendar: Calendar, today: date) -> date | None:
+    """The day of "christmas leave?" or "when is republic day"."""
+    asks = _OFF.search(text) or re.search(r"\bwhen\b|\bwhich day\b|\bdate\b", text)
+    if not asks or re.search(r"\b(?:holidays|break|vacation|celebrations?|quiz|exams?|class(?:es)?)\b", text):
+        return None
+
+    def spelt(words: str) -> str:
+        for written, name in _SPELT.items():
+            words = words.replace(written, name)
+        return words
+
+    text, fitting = spelt(text), []
+    for day, known in calendar.days.items():
+        names = re.findall(r"[a-z]{3,}", spelt(_why(known).lower())) if known["holiday"] else []
+        if any(re.search(rf"\b{name}\b", text) for name in names if name not in _NO_NAMES):
+            # "Diwali" is the day itself and not its eve, and "new year" is not the Tamil one.
+            fitting.append((sum(name not in text for name in names), day < today, day))
+    return min(fitting)[2] if fitting else None
 
 
 def _event(text: str) -> tuple[str, re.Pattern[str]] | None:
@@ -201,6 +234,17 @@ async def after_exams(
     return Found(evidence, direct="\n\n".join(said))
 
 
+async def not_out_yet(db: AsyncSession, user: CurrentUser, found: Found, exam_type: str | None, today: date) -> Found:
+    """No date of one paper is known. The start of these exams still helps."""
+    kind = {"midterm": "midterm exams", "end_semester": "end semester exams"}.get(exam_type or "")
+    calendar = await _calendar(db, user) if kind and found.missing else None
+    ahead = _dates(calendar, *_named_event(kind), "", today) if calendar and kind else None
+    if ahead is None or max(find_dates(ahead.direct or ""), default=today) < today:
+        return found
+    ahead.direct = f"{found.missing}. {ahead.direct}"
+    return ahead
+
+
 def _shifted(text: str, by: int) -> str:
     return re.sub(r"\[(\d+)\]", lambda mark: f"[{int(mark[1]) + by}]", text)
 
@@ -210,6 +254,24 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: 
     text = message.lower()
     if _OTHER.search(text) or len(text.split()) > 14:
         return None
+    if re.search(r"\bsummer (?:break|vacations?|holidays?|leave)\b", text):
+        calendar = await _calendar(db, user)
+        exams = _dates(calendar, *_named_event("end semester exams"), "", today) if calendar else None
+        if calendar is None:
+            return None
+        if exams is None:
+            return Found(missing="The academic calendar doesn't print a summer vacation", final=True)
+        exams.direct = f"The academic calendar doesn't print a summer vacation. {exams.direct}"
+        return exams
+    calendar = await _calendar(db, user)
+    called = _holiday_called(text, calendar, today) if calendar else None
+    if calendar and called and re.search(r"\bafter\b", text):
+        named = [day for day, known in calendar.days.items() if day > called and known["holiday"] and _why(known)]
+        called = min(named, default=None)
+    if calendar and called:
+        was = f"{_say(called, calendar.days[called])} [1]"
+        was = was.replace(" is a ", " was a ", 1) if called < today else was
+        return Found(calendar.evidence([called]), direct=was, settled=True)
     if printed := _event(text):
         calendar = await _calendar(db, user)
         return _dates(calendar, *printed, text, today) if calendar else None

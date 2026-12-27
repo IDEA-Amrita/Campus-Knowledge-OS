@@ -185,7 +185,7 @@ def test_a_plain_question_needs_no_language_model(message, previous, lookup):
 @pytest.mark.parametrize(
     "message",
     ["what is cse", "is cse a good branch", "wifi password", "mess timings on monday", "os exam",
-     "which bus goes to Gandhipuram?", "mtech ai 2026 machine learning books", "labs on monday", "credits"],
+     "which bus goes to Gandhipuram?", "mtech ai 2026 machine learning books", "credits"],
 )  # fmt: skip
 def test_anything_else_goes_to_the_language_model(message):
     assert quick_plan.read(message, None) is None
