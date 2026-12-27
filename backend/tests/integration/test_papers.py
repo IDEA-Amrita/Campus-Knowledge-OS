@@ -8,10 +8,11 @@ import pymupdf
 import pytest
 from sqlalchemy import func, select, update
 
+from app.ai.llm import LLMUnavailable
 from app.core.config import get_settings
 from app.models import Document, PyqPaper, PyqQuestion, User
 from app.schemas.auth import CurrentUser
-from app.services import document_service, pyq_service, solution_service
+from app.services import document_service, pyq_service, solution_service, tutor_service
 from tests.integration.test_answers import (  # noqa: F401 - the fixtures are used by name
     ADMIN,
     CSE,
@@ -301,3 +302,69 @@ async def test_wrong_sums_of_a_solution_are_corrected_or_named(client, sign_in, 
     reviewer.said = [["Wrong order."]] * 3
     answer = await solve(2, "T1 reads first.", "T1 reads first!", "T1 still reads first.")
     assert "A second AI check doubts" in answer and "- Wrong order." in answer
+
+
+async def test_a_topic_is_taught_with_real_questions_only(client, sign_in, llm, monkeypatch):
+    reviewer = Reviewer(["Step 2 is wrong."])
+    monkeypatch.setattr(tutor_service, "get_llm", lambda lesson=False, review=False: reviewer if review else llm)
+    monkeypatch.setattr(tutor_service, "VERSION", str(uuid4()))
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    await upload(client, admin)
+
+    async def say(message, chat=None):
+        body = {"message": message, "conversation_id": chat}
+        return (await client.post("/chat", headers=student["headers"], json=body)).json()
+
+    llm.answer = "Two transactions wait for each other, as in a[1]."
+    llm.plan = {
+        "question": "Teach deadlock",
+        "lookups": [{"tool": "tutor", "topic": "deadlock", "course": "Database Management Systems"}],
+    }
+    taught = await say("teach me deadlock using pyqs")
+    assert taught["intent"] == "tutor" and taught["answer"].startswith("*Written by AI")
+    assert "Explain deadlock" in llm.prompts[-1] and tutor_service.NO_PAST not in taught["answer"]
+    lesson, listed = taught["answer"].split(tutor_service.DIVIDER)
+    assert "Step 2 is wrong." in lesson and "Explain deadlock" in listed and taught["citations"]
+
+    # A lesson is no list to choose from, but its questions can be solved by number.
+    llm.answer = "Simply put, both wait."
+    simpler = await say("explain it more simply", taught["conversation_id"])
+    assert simpler["intent"] == "tutor" and "both wait" in simpler["answer"]
+
+    llm.plan = {"question": "Teach zymurgy", "lookups": [{"tool": "tutor", "topic": "zymurgy"}]}
+    without = await say("teach me zymurgy using pyqs")
+    assert tutor_service.NO_PAST in without["answer"] and not without["citations"]
+    assert "PAST EXAM QUESTIONS none" in llm.prompts[-1]
+
+    # What was already written stays when the model breaks off.
+    async def breaks_off(*_, **__):
+        yield "A long lesson. " * 60
+        raise LLMUnavailable
+
+    with monkeypatch.context() as patch:
+        patch.setattr(llm, "stream_text", breaks_off)
+        kept = await say("teach me xylography")
+        assert "A long lesson." in kept["answer"] and tutor_service.BROKEN_OFF in kept["answer"]
+        assert kept["suggestions"] == ["Continue the lesson"]
+
+    llm.answer = None
+    llm.plan = {"question": "Teach yodelling", "lookups": [{"tool": "tutor", "topic": "yodelling"}]}
+    assert (await say("teach me yodelling"))["abstained"]
+
+
+async def test_a_message_about_nothing_gets_no_campus_facts(client, sign_in, llm):
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    await upload(client, admin)
+    llm.plan = {"question": "How are you?", "reply": "Dr. X teaches it.", "off_topic": True, "lookups": []}
+    for message in ("sughalle?", "wntha mwone", "who won the world cup"):
+        reply = (await client.post("/chat", headers=student["headers"], json={"message": message})).json()
+        assert reply["answer"].startswith("I can only help with your studies") and not reply["citations"]
+
+
+async def test_what_is_asked_most_is_counted(client, sign_in, llm):
+    admin, student = await sign_in(ADMIN), await sign_in(CSE)
+    await upload(client, admin)
+    llm.plan = {"question": "x", "lookups": [{"tool": "papers", "course": "Mechanics of Solids"}]}
+    body = {"message": "important topics for mechanics of solids"}
+    reply = (await client.post("/chat", headers=student["headers"], json=body)).json()
+    assert reply["abstained"] and "I have papers of" in reply["abstention_reason"] and reply["suggestions"]

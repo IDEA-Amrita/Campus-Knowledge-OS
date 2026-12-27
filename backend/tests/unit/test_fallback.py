@@ -28,7 +28,7 @@ class Model(LLMProvider):
         return result
 
     async def generate_json(self, system_prompt, user_prompt, response_schema, temperature=0.0):
-        return Plan(question=self._next())
+        return Plan(question=self._next(), reply="Hello")
 
     async def stream_text(self, system_prompt, user_prompt, temperature=0.1):
         result = self._next()

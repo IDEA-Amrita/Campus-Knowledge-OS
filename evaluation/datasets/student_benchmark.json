@@ -1,0 +1,252 @@
+[
+ {
+  "id": "S01",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "teach me normalization using pyqs",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Written by AI"
+   ],
+   [
+    "3NF",
+    "third normal"
+   ],
+   [
+    "Past exam questions"
+   ]
+  ],
+  "must_not_contain": [
+   "No past question"
+  ],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S02",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "simpler pls",
+  "follows_previous": true,
+  "expected_any": [
+   [
+    "Written by AI"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S03",
+  "category": "off_topic",
+  "user": "student.cseb@amrita.edu",
+  "query": "sughalle?",
+  "follows_previous": true,
+  "expected_any": [],
+  "must_not_contain": [
+   "teaches"
+  ],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": true
+ },
+ {
+  "id": "S04",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "explain k map simplification using previous year questions",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Written by AI"
+   ],
+   [
+    "K-map",
+    "Karnaugh",
+    "k map",
+    "kmap"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S05",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "i dont understand deadlocks",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Written by AI"
+   ],
+   [
+    "wait"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S06",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "difference between 2nf and 3nf",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Written by AI"
+   ],
+   [
+    "partial"
+   ],
+   [
+    "transitive"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false,
+  "needs_source": false
+ },
+ {
+  "id": "S07",
+  "category": "teach",
+  "user": "student.cseb@amrita.edu",
+  "query": "i have dbms exam tomorrow and i know nothing help",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Written by AI"
+   ],
+   [
+    "SQL"
+   ]
+  ],
+  "must_not_contain": [
+   "finished"
+  ],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S08",
+  "category": "papers",
+  "user": "student.cseb@amrita.edu",
+  "query": "which topics are asked most in dbms",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Asked most"
+   ],
+   [
+    "Transactions"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S09",
+  "category": "papers",
+  "user": "student.cseb@amrita.edu",
+  "query": "important topics for dbms end sem",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Asked most"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S10",
+  "category": "papers",
+  "user": "student.cseb@amrita.edu",
+  "query": "unit wise pyqs for dbms",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "Unit 1"
+   ],
+   [
+    "Unit 3"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S11",
+  "category": "papers",
+  "user": "student.cseb@amrita.edu",
+  "query": "10 mark questions from unit 2 dbms",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "10 marks"
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S12",
+  "category": "papers",
+  "user": "student.cseb@amrita.edu",
+  "query": "i want qns from transaction in dbms",
+  "follows_previous": false,
+  "expected_any": [
+   [
+    "1."
+   ]
+  ],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": false
+ },
+ {
+  "id": "S13",
+  "category": "off_topic",
+  "user": "student.cseb@amrita.edu",
+  "query": "who won the world cup",
+  "follows_previous": false,
+  "expected_any": [],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": true
+ },
+ {
+  "id": "S14",
+  "category": "off_topic",
+  "user": "student.cseb@amrita.edu",
+  "query": "asdf qwer",
+  "follows_previous": false,
+  "expected_any": [],
+  "must_not_contain": [],
+  "expected_document": null,
+  "expected_page": null,
+  "should_abstain": true
+ }
+]

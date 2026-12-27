@@ -1,9 +1,9 @@
 import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.common import Envelope
 
@@ -13,7 +13,7 @@ Weekday = Literal["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 class Lookup(BaseModel):
     """One thing to look up. Fields that the question does not settle stay null."""
 
-    tool: Literal["timetable", "exams", "courses", "notices", "papers", "search"]
+    tool: Literal["timetable", "exams", "courses", "notices", "papers", "tutor", "search"]
     degree: str | None = Field(default=None, description="BTech, MTech, BSc, MSc or IMSc when stated")
     programme: str | None = Field(default=None, description="Programme code or name, such as CSE")
     section: str | None = Field(default=None, description="One letter, such as B")
@@ -36,16 +36,19 @@ class Lookup(BaseModel):
             "faculty",
             "contact",
             "total_credits",
+            "important_topics",
+            "by_unit",
         ]
         | None
     ) = Field(
         default=None,
         description="What is asked about a course; faculty and contact go with the timetable tool, "
-        "total_credits is the credits of a whole degree",
+        "total_credits is the credits of a whole degree; important_topics and by_unit go with the papers tool",
     )
     teacher: str | None = Field(default=None, description="A teacher whose own classes or free hours are asked about")
-    topic: str | None = Field(default=None, description="A topic, when asked which courses teach it")
+    topic: str | None = Field(default=None, description="The topic itself, without words such as teach or explain")
     paper_year: int | None = Field(default=None, description="Year of a question paper, when one is named")
+    marks: int | None = Field(default=None, description="Marks of the past questions, when named")
     unit: int | None = Field(default=None, description="Unit number of a syllabus, when one is named")
     free: bool = Field(default=False, description="Asks when there is no class")
     all_sections: bool = Field(default=False, description="Asks which sections, instead of about one section")
@@ -55,6 +58,27 @@ class Lookup(BaseModel):
     before: str | None = Field(default=None, description="Only classes before this time, as 24-hour HH:MM")
     query: str | None = Field(default=None, description="Search words, for the search tool")
     area: Literal["curriculum", "campus", "notices"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def forgive(cls, values: Any) -> Any:
+        """A model that writes "about": "normalization" still understood the question, so only that field goes."""
+        if not isinstance(values, dict):
+            return values
+        kept = dict(values)
+        for name in ("about", "course_type", "exam_type", "area"):
+            allowed = [value for kind in get_args(cls.model_fields[name].annotation) for value in get_args(kind)]
+            if kept.get(name) not in allowed:
+                kept.pop(name, None)
+        for name in ("semester", "batch_year", "regulation_year", "paper_year", "unit", "marks", "slot"):
+            number = re.search(r"\d+", str(kept.get(name) or ""))
+            kept[name] = int(number[0]) if number else None
+        if isinstance(kept.get("weekdays"), list):
+            days = [str(day).lower() for day in kept["weekdays"]]
+            kept["weekdays"] = [day for day in days if day in get_args(Weekday)]
+        if kept.get("about") in ("important_topics", "by_unit"):
+            kept["tool"] = "papers"
+        return kept
 
     @field_validator("after", "at", "before", mode="before")
     @classmethod
@@ -73,8 +97,11 @@ class Lookup(BaseModel):
 
 
 class Plan(BaseModel):
+    LONGEST_REPLY: ClassVar[int] = 900  # Groq counts this against the free allowance of a minute.
+
     question: str = Field(description="The newest question, complete on its own")
     reply: str | None = Field(default=None, description="Only for greetings, thanks and off-topic messages")
+    off_topic: bool = Field(default=False, description="Nothing to do with studies, students or the university")
     lookups: list[Lookup] = Field(default_factory=list)
     needs_reasoning: bool = Field(default=True, description="False when listing what the lookup returns is the answer")
 
@@ -83,10 +110,22 @@ class Plan(BaseModel):
     def null_is_true(cls, value: Any) -> Any:
         return True if value is None else value
 
+    @field_validator("off_topic", mode="before")
+    @classmethod
+    def null_is_false(cls, value: Any) -> Any:
+        return bool(value)
+
     @field_validator("lookups", mode="before")
     @classmethod
     def null_is_empty(cls, value: Any) -> Any:
         return value or []
+
+    @model_validator(mode="after")
+    def says_something(self) -> "Plan":
+        """An empty plan is a failed one, so the next model is asked."""
+        if not self.lookups and not (self.reply or "").strip():
+            raise ValueError("neither a lookup nor a reply")
+        return self
 
 
 class Review(BaseModel):

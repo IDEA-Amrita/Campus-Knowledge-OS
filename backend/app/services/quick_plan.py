@@ -119,6 +119,13 @@ _PAPERS = re.compile(
 )
 # Asking about the papers, and not for questions from them.
 _ABOUT_PAPERS = re.compile(r"\b(?:who|how|when|why|pattern|leak\w*|model|format|difficult|easy|valuation|scheme)\b")
+# These want a lesson, advice or a count and not a list of questions.
+_MORE_THAN_A_LIST = re.compile(
+    r"\b(?:teach\w*|explain\w*|learn\w*|understand\w*|help\w*|stud(?:y|ying)|prepar\w*|revis\w*|us(?:e|ing)|through"
+    r"|solv\w*|solutions?|answers?|practi[cs]e|quiz\w*|mock|mcqs?|similar|like|important|imp|repeat\w*|frequent\w*"
+    r"|most|often|usually|likely|expect\w*|predict\w*|unit[\s-]*wise|topic[\s-]*wise|each|every|marks?|then|so|because"
+    r"|if|should|must|best|good|enough|only|not|no|don'?t|without|between|vs|versus|and then|summar\w*|notes?)\b"
+)
 _PAPER_WORDS = re.compile(
     r"\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is|are|was"
     r"|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from|regarding"
@@ -134,7 +141,7 @@ _SHORT = {"mechanical": "mech", "chemical": "chem", "aerospace": "aero", "comput
 
 def _papers(text: str) -> Lookup | None:
     """ "dbms 2022 question paper" and "previous year questions on deadlocks in os"."""
-    if not _PAPERS.search(text) or _ABOUT_PAPERS.search(text):
+    if not _PAPERS.search(text) or _ABOUT_PAPERS.search(text) or _MORE_THAN_A_LIST.search(text):
         return None
     text = _PAPERS.sub(" ", text)
     found: dict[str, Any] = {}
@@ -313,10 +320,44 @@ def course_judged(message: str) -> str | None:
     return asked["course"] if asked else None
 
 
+# Only matters of the campus are looked for in its documents. "How does Dijkstra work" is no such matter.
+_CAMPUS = re.compile(
+    r"\b(?:hostels?|wardens?|mess|library|books?|bus(?:es)?|shuttle|transport|wi-?fi|internet|laptops?|fees?|refund\w*"
+    r"|scholarships?|attendance|leave|od|on duty|condonation|cgpa|gpa|sgpa|grad(?:e|es|ing)|results?|revaluation"
+    r"|arrears?|supplementary|backlogs?|registration|register|certificates?|bonafide|transcripts?|id ?card|aums"
+    r"|admissions?|convocation|placements?|internships?|clubs?|sports?|gym|pool|hospital|clinic|medical|doctor|counsell?\w*"
+    r"|ragging|dress ?code|rules?|regulations?|polic(?:y|ies)|holidays?|vacation|visitors?|parking|vehicles?|bikes?"
+    r"|canteen|curfew|out ?pass|gate ?pass|insurance|forms?|branch change|withdraw\w*|malpractice|ombuds\w*|grievance"
+    r"|campus|amrita|college|university)\b"
+)
+
+
+_HOW = re.compile(
+    r"^(?:how (?:to|do|does|can|should)|what (?:is|are)|why|explain|tips|guide|roadmap|steps|difference)\b"
+)
+
+
+def names_campus(message: str) -> bool:
+    text = message.lower()
+    return bool(_CAMPUS.search(text) or _RECORDS.search(text))
+
+
+def is_short_and_open(message: str) -> bool:
+    """Whether passages that sound alike may be shown as they are, when no model is free to read the question."""
+    text = message.lower()
+    return 2 <= len(text.split()) <= 14 and not _RECORDS.search(text)
+
+
+def is_general(message: str) -> bool:
+    """ "How to become a data scientist" is about no matter of the campus, so no document will answer it."""
+    text = message.lower().strip()
+    return bool(_HOW.search(text)) and not names_campus(text)
+
+
 def is_plain_search(message: str) -> bool:
     """Whether a first question can be searched for as it is, without a model that words it again."""
     text = message.lower()
-    return 2 <= len(text.split()) <= 14 and not _RECORDS.search(text)
+    return 2 <= len(text.split()) <= 14 and bool(_CAMPUS.search(text)) and not _RECORDS.search(text)
 
 
 def read(message: str, previous: dict[str, Any] | None) -> Lookup | None:

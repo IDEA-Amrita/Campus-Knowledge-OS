@@ -24,6 +24,15 @@ These runs were made while the free AI allowance was available.
 
 Most of the 8 misses were "busy" messages. In two, loosely related pages were quoted for something that doesn't exist; quoting is now limited to plain campus questions. A repeat with a model available is still to be done, as is the first full run of `short_benchmark` (22 short questions such as "attendance rule").
 
+**After the change of 27 December**, in which a language model reads every sentence the fixed rules don't fully understand and topics can be taught:
+
+| Question set | Passed |
+|---|---|
+| `m1_benchmark` | 43 of 43 |
+| `student_benchmark` (14 sentences as students type them) | 13 of 14 in the last full run |
+
+The miss was a lesson that ran into its length limit. The limit was raised and the question answered correctly when asked again, but the set was not run again after that. Lessons are checked for a few words only, not for correctness: a wrong step was seen in one of them.
+
 ## Targets
 
 The table describes the first runs.
@@ -54,7 +63,7 @@ The course type (core, professional elective, open elective) wasn't part of this
 
 ## Automated tests
 
-413 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+623 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
 
 ## What these numbers don't show
 

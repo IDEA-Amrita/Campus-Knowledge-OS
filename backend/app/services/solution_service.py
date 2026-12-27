@@ -43,6 +43,7 @@ _SOLVE = re.compile(
     r"\b(?:answers?|ans|solve[ds]?|solutions?|solving|explain|work(?:ed)? out"
     r"|how (?:to|do i|do you|can i) (?:do|solve|answer))\b"
 )
+_TEACH = re.compile(r"\b(?:explain|teach|define)\b")
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 _QUESTION = r"(?:questions?|qns?|ques|q|problems?|pyqs?|ones?|sums?)"
 _PLACE = re.compile(
@@ -72,6 +73,10 @@ async def wanted(
     ids: list[str] = listed.evidence["questions"]
     just_now = listed is replies[-1]
     solved = next((item.get("number") for item in listed.evidence.get("lookups", []) if item.get("tool") == INTENT), 0)
+    # After a lesson "explain it more simply" is about the lesson, and only a numbered question is about the list.
+    lesson = any(item.get("tool") == "tutor" for item in listed.evidence.get("lookups", []))
+    if lesson and not re.search(rf"\b{_QUESTION}\b", text):
+        return None
     if place := _PLACE.search(text):
         named = re.search(rf"\b{_QUESTION}\b", text)
         if not just_now and not named:
@@ -88,6 +93,8 @@ async def wanted(
     if not just_now or len(text) > 400:
         return None
     left = _words(_SOLVE.sub(" ", text))
+    if lesson or (left and _TEACH.search(text) and not _IT.search(text) and not re.search(rf"\b{_QUESTION}\b", text)):
+        return None  # "Explain normalization" wants a lesson.
     if not left or (_IT.search(text) and len(left) <= 1):
         return ids, solved or (1 if len(ids) == 1 else None)
     # "Solve the ACID one", or the text of a question.

@@ -98,6 +98,20 @@ def _phrases(topic: str) -> list[str]:
     return [phrase for short, full in _SHORT_WORDS if short.search(plain) for phrase in full] or [plain]
 
 
+# What a lesson does with a topic, not the topic: "K-map simplification" is asked as "using K-Map".
+_ABOUT_IT = re.compile(
+    r"\b(?:simplif\w*|minimi[sz]ation|explanation|examples?|questions?|solving|basics?|concepts?|introduction|overview"
+    r"|methods?|techniques?|problems?|in (?:dbms|os|databases?))\b"
+)
+
+
+def names_in_papers(topic: str) -> list[str]:
+    """The topic, its plain core and its other names, in the order to look for them in question papers."""
+    plain = " ".join(re.sub(r"\bkarnaugh\b", "k", topic.lower()).split())
+    core = " ".join(_ABOUT_IT.sub(" ", plain).split())
+    return list(dict.fromkeys(filter(None, [topic.lower(), core, *(_phrases(core or plain))])))
+
+
 def _words(text: str) -> set[str]:
     text = re.sub(r"\be-r\b", "er", text.lower()).replace("'s", "").replace("\u2019s", "")
     return {word[:-1] if word.endswith("s") else word for word in re.findall(r"[a-z0-9]{2,}", text)} - _EMPTY
@@ -350,7 +364,13 @@ _LEFT = re.compile(
 )
 _QUESTION = re.compile(
     r"^(?:what|which|when|how|can|could|do|does|is|are|am|will|who|where|why|did|has|have (?:you|we|they)|should|if"
-    r"|list|show|give|tell|any)\b"
+    r"|list|show|give|tell|any|teach|explain|help)\b"
+)
+# "I know nothing, help" and "I missed today's class, what was taught" want help. They tell of no studying.
+_WANTS_HELP = re.compile(
+    r"\bhelp\b|\bteach\b|\bexplain\b|\?\s*$"
+    r"|\b(?:what|which|how|who|where|when) (?:was|is|are|were|do|does|did|to|should|can)\b"
+    r"|\b(?:missed|skipped)\b.*\b(?:class|classes|lecture|exam|bus|lab)\b"
 )
 _ALL = re.compile(r"\b(?:every ?thing|all|whole|entire|both|today|todays|yesterday|yesterdays|plan)\b|today['\u2019]s")
 
@@ -358,7 +378,7 @@ _ALL = re.compile(r"\b(?:every ?thing|all|whole|entire|both|today|todays|yesterd
 def reports(text: str) -> bool:
     """Whether the message tells what was studied, rather than asking something."""
     told = _DONE.search(text) or re.search(r"\b(?:skipped|missed|nothing)\b|n['\u2019]?t study\b|\bnot study\b", text)
-    return bool(told) and not _QUESTION.search(text)
+    return bool(told) and not _QUESTION.search(text) and not _WANTS_HELP.search(text)
 
 
 def _mentioned(piece: str, words: set[str], part: Part) -> float:
@@ -379,9 +399,10 @@ def understand(text: str, tasks: Sequence[Task], today: date) -> tuple[list[Part
     text = re.sub(r"unit(\d)\s*,?\s*parts?\s*(\d)", r"unit\1part\2", text)
     done: list[Part] = []
     left: list[Part] = []
-    finished = True
+    finished: bool | None = None  # Not said yet: "I have a DBMS exam" finishes nothing.
     named = False
     subject: list[Task] = []
+    waiting: list[Part] = []  # "Joins and deadlocks are done": what is said about them comes later.
     for piece in re.split(r"[,;.!\n]|\b(?:and|but|except|though|however)\b", _keep_except(text)):
         if not piece.strip():
             continue
@@ -403,10 +424,13 @@ def understand(text: str, tasks: Sequence[Task], today: date) -> tuple[list[Part
                 hit = [part for part in hit if part.planned_for and part.planned_for < today]
             elif re.search(r"\btoday", piece) or not of:
                 hit = [part for part in hit if part.planned_for and part.planned_for <= today]
-        if hit:
+        if hit and finished is None:
+            waiting.extend(hit)
+        elif hit:
             named = True
-            (done if finished else left).extend(hit)
-        elif re.search(r"\b(?:nothing|anything|study|studied)\b", piece) and not finished:
+            (done if finished else left).extend([*waiting, *hit])
+            waiting = []
+        elif re.search(r"\b(?:nothing|anything|study|studied)\b", piece) and finished is False:
             named = True
     if not named:
         return None
