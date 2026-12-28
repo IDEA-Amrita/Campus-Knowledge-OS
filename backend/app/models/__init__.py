@@ -5,6 +5,7 @@ from app.models.chat import ChatMessage, Conversation
 from app.models.class_update import ClassUpdate
 from app.models.curriculum import CurriculumChunk, CurriculumCourse, CurriculumPrerequisite
 from app.models.document import Document
+from app.models.event import Event, EventMail, MailSender
 from app.models.notice import Notice, NoticeChunk, NoticeExtractedAction, StudentReminder
 from app.models.pyq import PyqPaper, PyqQuestion
 from app.models.study import StudyTopic
@@ -21,7 +22,10 @@ __all__ = [
     "CurriculumCourse",
     "CurriculumPrerequisite",
     "Document",
+    "Event",
+    "EventMail",
     "ExamEntry",
+    "MailSender",
     "Notice",
     "NoticeChunk",
     "NoticeExtractedAction",

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { DataPage, when, type Column } from "@/components/admin/DataPage";
+import { EventMails } from "@/components/admin/EventMails";
 import { IntranetCheck } from "@/components/admin/IntranetCheck";
 import { Upload } from "@/components/admin/Upload";
 import { api } from "@/lib/api";
@@ -79,6 +80,7 @@ export function Documents() {
       empty="No documents yet. Add the first one above."
     >
       {user?.role === "platform_admin" && <IntranetCheck onFinished={reload} />}
+      {user?.role === "platform_admin" && <EventMails />}
       <Upload onAdded={reload} />
       {error && (
         <p role="alert" className="mt-4 text-sm text-bad">

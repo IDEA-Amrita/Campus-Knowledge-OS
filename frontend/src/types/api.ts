@@ -374,3 +374,52 @@ export interface Representative {
   batch_year: number | null;
   section: string | null;
 }
+
+export type EventKind =
+  | "hackathon"
+  | "workshop"
+  | "talk"
+  | "competition"
+  | "placement"
+  | "fest"
+  | "course"
+  | "announcement"
+  | "other";
+
+export interface CampusEvent {
+  id: string;
+  kind: EventKind;
+  title: string;
+  summary: string | null;
+  starts_on: string | null;
+  ends_on: string | null;
+  starts_at: string | null;
+  register_by: string | null;
+  when_text: string | null;
+  venue: string | null;
+  organiser: string | null;
+  eligibility: string | null;
+  link: string | null;
+  received_at: string;
+}
+
+export interface EventDetail extends CampusEvent {
+  subject: string;
+  original: string;
+}
+
+export interface EventList extends Page<CampusEvent> {
+  kinds: EventKind[];
+}
+
+export interface MailReport {
+  configured: boolean;
+  checked: string | null;
+  problem: string | null;
+  last_mail: string | null;
+  quiet_days: number | null;
+  waiting: number;
+  published: number;
+  held: { id: string; sender: string; subject: string; received_at: string; reason: string | null }[];
+  senders: { address: string; trusted: boolean }[];
+}

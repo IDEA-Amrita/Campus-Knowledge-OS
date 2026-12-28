@@ -15,6 +15,8 @@ os.environ.update(
     INTRANET_SYNC_HOURS="0",
     PAPERS_PER_CHECK="0",
     PAPERS_MATCH="",
+    EVENTS_MAIL_USER="",
+    EVENTS_MAIL_PASSWORD="",
     CANTEEN_SITE="",  # No test may call another website.
 )
 

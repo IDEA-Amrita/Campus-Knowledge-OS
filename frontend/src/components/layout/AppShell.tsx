@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   BookOpen,
   CalendarDays,
+  CalendarHeart,
   ClipboardList,
   FileQuestion,
   FolderOpen,
@@ -40,6 +41,7 @@ const main: Item[] = [
   { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
   { label: "Class updates", icon: ClipboardList, href: "/class" },
   { label: "Notices", icon: Megaphone, href: "/notices", count: "due" },
+  { label: "Events", icon: CalendarHeart, href: "/events" },
   { label: "Question papers", icon: FileQuestion, href: "/papers" },
   { label: "Timetables", icon: CalendarDays, href: "/timetables" },
 ];

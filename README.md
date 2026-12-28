@@ -118,6 +118,23 @@ Questions that depend on where the reader is ("next shuttle", "nearest canteen",
 
 Positions and paths come from [Amrita-3D-Map](https://github.com/IDEA-Amrita/Amrita-3D-Map) (map data © OpenStreetMap contributors, ODbL), checked against a photo of the campus signboard. Room numbers come from the intranet. Walking times are estimates.
 
+### Events from mails
+
+Mails about hackathons, workshops, talks and the like become events by themselves. They are listed under Events and answer questions such as "any hackathons this week?".
+
+1. Create a Gmail account that is used for nothing else. Turn on 2-step verification and create an app password at <https://myaccount.google.com/apppasswords>.
+2. Put the address into `EVENTS_MAIL_USER` and the app password into `EVENTS_MAIL_PASSWORD` in `.env`, then run `docker compose up -d backend worker`.
+3. In Outlook, make a rule that **redirects** the mails of the senders you want to that address. "Forward" replaces the sender, so such mails can't be recognised. Two or three people can have the same rule: a mail is taken once.
+4. The first mail of each sender waits under Documents, for the platform administrator. "Always publish this sender" lets all later ones through. `@amrita.edu` can stand for everybody there.
+
+What to know:
+
+- The mailbox is opened read-only. Nothing in it is changed or deleted.
+- The sender must be proven by the signature of the mail, as checked by the mail server. A mail that only claims to come from a trusted sender waits for the administrator.
+- Greetings, signatures, phone numbers and private addresses are removed. Then the text goes to the language models in `.env`. Mails about single people, such as marks, fees or selection lists, are dropped without keeping their text.
+- A date, place or name is kept only when the mail prints it. A mail without a date shows its own words. Every event shows the mail it came from.
+- Another server than Gmail needs `EVENTS_MAIL_HOST`, and `EVENTS_MAIL_CHECKED_BY` with the name it writes at the start of its `Authentication-Results`.
+
 ## Work on it
 
 You also need [uv](https://docs.astral.sh/uv/) and Node.js 24. The commands are the same on Windows, macOS and Linux.
