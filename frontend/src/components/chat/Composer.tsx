@@ -10,9 +10,10 @@ interface Props {
   onStop: () => void;
   busy: boolean;
   box: RefObject<HTMLTextAreaElement | null>;
+  placeholder?: string;
 }
 
-export function Composer({ value, onChange, onSend, onStop, busy, box }: Props) {
+export function Composer({ value, onChange, onSend, onStop, busy, box, placeholder = "Ask about your campus" }: Props) {
   return (
     <form
       onSubmit={(event) => {
@@ -26,7 +27,7 @@ export function Composer({ value, onChange, onSend, onStop, busy, box }: Props) 
         rows={1}
         maxLength={2000}
         aria-label="Your question"
-        placeholder="Ask about your campus"
+        placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {

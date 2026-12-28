@@ -5,7 +5,10 @@ from typing import Any
 
 from app.services.programmes import ALIASES
 
-_CODE = re.compile(r"\b(\d{2}[A-Z]{2,4}\d{3}[A-Z]?)\b")
+_CODE = re.compile(r"\b(\d{2}[A-Z]{2,4})[ -]?(\d{3}[A-Z]?)\b")
+# "23Hindi 230" is the course 23HIN230, and nothing else on the paper names it.
+_LANGUAGE = re.compile(r"\b(\d{2})\s?(HINDI|MALAYALAM|TAMIL|SANSKRIT|HIN|MAL|TAM|SAN)\s?(\d{3})\b", re.IGNORECASE)
+_LANGUAGES = {"HIN": "Hindi", "MAL": "Malayalam", "TAM": "Tamil", "SAN": "Sanskrit"}
 # Papers from before 2015 have codes without a year, such as CSE201.
 _OLD_CODE = re.compile(
     r"\b(?!(?:PART|MAX|TIME|PAGE|ROLL|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|YEAR|SEM)\b)"
@@ -78,14 +81,39 @@ def _exam(text: str) -> str | None:
     return next((name for name, pattern in _EXAMS if pattern.search(text)), None)
 
 
+def readable(name: str) -> str:
+    """ "LINEAR ALGEBRA" as a course name is usually written. A single word in capitals can be an abbreviation."""
+    if not name.isupper() or " " not in name:
+        return name
+    return re.sub(r"(?<=\s)(And|Of|The|For|In|To|With)\b", lambda word: word[0].lower(), name.title())
+
+
 def _name(text: str) -> str | None:
     text = re.split(r"\s{3,}|[\[(]|\b(?:time|max(?:imum)?|marks|duration)\b", text, maxsplit=1, flags=re.IGNORECASE)[0]
     text = " ".join(text.split()).strip(" :-\u2013\u2014.,|/")
-    return text[:255] if re.search(r"[A-Za-z]{3}", text) and not _NOT_A_NAME.search(text) else None
+    if not re.search(r"[A-Za-z]{3}", text) or _NOT_A_NAME.search(text):
+        return None
+    return readable(text)[:255]
+
+
+_SPELLINGS = [
+    (re.compile(pattern), usual)
+    for pattern, usual in (
+        (r"\belectronic engineering\b", "electronics engineering"),
+        (r"\bcommunications engineering\b", "communication engineering"),
+        (r"\bcomputer science engineering\b", "computer science and engineering"),
+        (r"\bautomation and robotics\b(?! engineering)", "automation and robotics engineering"),
+        # A branch of its own, whose papers are not those of CSE.
+        (r"\bcomputer science and engineering\s*\W\s*(?=cyber security)", ""),
+        (r"\bcomputer science and engineering\s*\W\s*artificial intelligence\b", "artificial intelligence engineering"),
+    )
+]
 
 
 def _branches(text: str) -> list[str]:
     plain = " ".join(text.lower().replace("&", " and ").split())
+    for spelling, usual in _SPELLINGS:
+        plain = spelling.sub(usual, plain)
     found = {code for code, name in ALIASES.items() if re.search(rf"\b{name}\b", plain)}
     # "(Common to CSE, ECE and EEE)"
     for listed in re.findall(r"(?:common (?:to|for)|branch(?:es)?\s*[:\-])\s*([^)\n]{2,80})", text, re.IGNORECASE):
@@ -111,12 +139,16 @@ def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
     header = header[:30]
     printed, hints = "\n".join(header), re.sub(r"%20|_", " ", hints)
     code = name = None
+    header = [_LANGUAGE.sub(lambda found: f"{found[1]}{found[2][:3].upper()}{found[3]}", line) for line in header]
+    language = _LANGUAGE.search(f"{printed}\n{hints}")
+    printed = "\n".join(header)
+    hints = _LANGUAGE.sub(lambda found: f"{found[1]}{found[2][:3].upper()}{found[3]}", hints)
     for text in (printed, hints.upper()):
         if found := _CODE.search(text) or _OLD_CODE.search(text):
             code = "".join(found.groups())
             break
     if code:
-        spaced = re.compile(rf"{code[:-3]}\s?-?{code[-3:]}" if len(code) <= 7 else code)
+        spaced = re.compile(rf"{code[:-3]}\s?-?{code[-3:]}" if code[-1].isdigit() else code)
         for number, line in enumerate(header):
             if found := spaced.search(line):
                 around = [
@@ -127,6 +159,8 @@ def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
                 ]
                 name = next((value for text in around if (value := _name(text))), None)
                 break
+    if language and (name is None or name.lower().startswith("set ")):
+        name = _LANGUAGES[language[2][:3].upper()]
     # "Introduction to Electrical and Electronics Engineering" is a course here, not a branch.
     branches = _branches(printed.replace(name, " ") if name else printed)
     return {

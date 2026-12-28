@@ -29,6 +29,8 @@ class PostRequest(ClassName):
     due_time: time | None = None
     venue: str | None = Field(default=None, max_length=100)
     details: str | None = Field(default=None, max_length=1000)
+    # Only for the student who adds it. The class is then their own, whatever is sent.
+    private: bool = False
 
     @field_validator("title", "course", "topics", "venue", "details", mode="before")
     @classmethod
@@ -84,6 +86,7 @@ class UpdateItem(ClassName):
     posted_name: str
     created_at: datetime
     can_edit: bool = False
+    private: bool = False
     study: list[TopicItem] = []
 
 

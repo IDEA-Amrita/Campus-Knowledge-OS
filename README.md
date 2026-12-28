@@ -12,7 +12,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | M1 | Document upload, curriculum and campus answers, chat with memory | Done |
 | M2 | Curriculum accuracy and a 60-question evaluation | Done |
 | M3 | Notices with administrator review | Done |
-| M4 | Question papers, timetable pages, teacher hours and the academic calendar | Done. Real papers are still to be loaded |
+| M4 | Question papers, timetable pages, teacher hours and the academic calendar | Done |
 | M5 | End-to-end tests, evaluation report, production setup and account management | In review |
 
 ## Run it
@@ -49,9 +49,9 @@ uv run python scripts/ingest_cli.py --manifest ../data/import/manifest.jsonl
 
 Add a circular on the Documents page, or drop the file into `data/inbox/notices/`. PDFs, scans and photos work. The worker reads the title, dates, venue and audience, usually within 15 seconds, and moves the file to `processed/` (or `refused/`, when it can't be read).
 
-Circulars from the campus intranet go live at once, because the college checked them before it published them. Dates that were read from them say so.
+Notices go live as soon as they are read: circulars of the campus intranet, because the college checked them, and uploads, because only staff can add them. Nobody confirmed the dates that were read from them, and each date says so.
 
-A notice that somebody uploads here doesn't reach students yet. An administrator compares what was read with the original under **Check notices**, corrects it and approves it. If the notice looks like a newer version of a live one, the page shows what changed and asks whether it replaces the old one.
+A new version from the same place on the intranet replaces the old one. An upload replaces an earlier upload for the same readers when it looks like a newer version of it, but never a circular of the college. If something is wrong, an administrator takes the notice back under **Manage notices**, corrects it and publishes it again.
 
 Students then see it if it is meant for their role, department, batch and degree. They can read a short version in English or Tamil and set a reminder, which appears inside the website.
 
@@ -66,14 +66,23 @@ Teachers and class representatives write one line under **Class updates**, such 
 - Students say "I finished k-map but not counters" or tick topics on the page, and the plan is made again from what is left. Asked on a later day, it moves what was missed to the days that remain. Only the student sees their own ticks.
 - After a list of past questions, "answer the first one" writes a worked solution. Papers hold no answers, so a model writes it from what it knows, and it says so. The app calculates the sums in it again and a different model reviews the reasoning. Mistakes are sent back for correction, and whatever is still doubtful is named below the solution. Numbers inside tables are not checked. When the stronger models are used up, it says so instead of giving a weak solution.
 
+### The Study page
+
+**Study** brings this together for a student: the tests, assignments and official exams ahead, a plan for each day until then, and a place to study each topic.
+
+- A topic opens its past questions. **Show answer** writes a worked solution, checked as described above and kept for 30 days for everyone who may see the question. The last day before a test opens a whole paper.
+- **Ask and learn** is the assistant on the same page. "Explain this" is about the open topic, and "I finished counters" changes the plan.
+- A student can add a test that nobody posted. Only they see it, not even administrators do.
+
 ### Learning a topic
 
 - "Teach me normalization using pyqs", "explain deadlocks" or "quiz me on transactions" gets a lesson written by a model, always marked as such. The real past questions on the topic and the unit of the syllabus stand below it with their sources. When a past question was worked through, a second model reviews it if one is free. Without a matching question the lesson says so and calls its examples made up.
 - "Important topics for dbms" counts what the stored papers ask most. "Unit wise pyqs" and "10 mark questions from unit 2" list questions. No model decides what is in these answers.
+- When every model is at its limit, a worked solution or a lesson offers **Ask Gemini**. It copies the question, as a picture when its text has gaps, and opens Gemini, where the reader pastes it in their own account. The button also comes when an answer fails or takes longer than a minute. Questions about the university never get this button.
 - Lessons and worked solutions are the only answers that don't come from a document. Facts about the campus never come from a model's own knowledge.
 - A message that has nothing to do with studies or the campus, or that makes no sense, gets one fixed reply and no campus information.
 
-Teachers can also add notices and question papers for their department on the Documents page. An administrator still approves those notices.
+Teachers can also add notices and question papers for their department on the Documents page.
 
 ## Question papers
 
@@ -83,10 +92,18 @@ Add a paper on the Documents page or drop it into `data/inbox/pyq/`. Each questi
 
 ```
 cd backend
-uv run python scripts/fetch_papers.py --match "Database Management Systems" --list
+uv run python scripts/fetch_papers.py --list                       # the exams it holds, newest first
+uv run python scripts/fetch_papers.py --match "CSE202|CSE212" --limit 100
+uv run python scripts/ingest_cli.py --manifest ../data/import/papers/manifest.jsonl
 ```
 
-Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl` for `ingest_cli.py`.
+An exam is one page with a file for each course, named after its course code, so match codes rather than names.
+
+The reader adds up the marks it found and compares them with the maximum the paper prints. Both numbers are kept with the document (`marks_found`, `marks_printed`). When they differ, some marks were misread or the paper itself doesn't add up. The original is always shown beside the text.
+
+Formulas and figures often get lost when text is taken out of a PDF. For such questions the page shows the printed picture instead of the text. Before an answer is written, a model that can see reads the question again from that picture. Its reading is shown with the answer, because it can be wrong too.
+
+The archive has no answer keys, so answers are written by AI and say so.
 
 ## Keeping up with the intranet
 

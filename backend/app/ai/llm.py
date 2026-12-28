@@ -1,10 +1,11 @@
 """Language models behind one interface. Free services run out or get busy, so several stand in for each other."""
 
 import asyncio
+import base64
 import re
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from functools import lru_cache
 from typing import Any, TypeVar
 
@@ -36,6 +37,8 @@ WRITER_ORDER = ["main", "fast", "backup", "groq", "cloudflare", "groq_backup", "
 # mistakes, and more thinking made the one of Cloudflare slower but not better.
 CAREFUL_ORDER = ["groq_careful", "cloudflare_careful", "main"]
 # Others than the writers, because a model seldom sees its own mistake.
+# Free models that can see. They read a printed question whose formulas or figure the text has lost.
+PICTURE_ORDER = ["fast", "groq_eyes", "backup", "main"]
 REVIEW_ORDER = ["fast", "groq_backup", "backup", "groq_fast"]
 THINKING: dict[str, Any] = {"max_completion_tokens": 4500, "timeout": 90, "reasoning_effort": "medium"}
 BRIEFLY = {**THINKING, "reasoning_effort": "low"}
@@ -85,6 +88,12 @@ class LLMProvider(ABC):
     @abstractmethod
     def stream_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> AsyncIterator[str]: ...
 
+    async def read_pictures(
+        self, system_prompt: str, user_prompt: str, pictures: Sequence[bytes], response_schema: type[T]
+    ) -> T:
+        """PNG pictures and a request about them."""
+        raise NotImplementedError
+
     async def generate_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
         return "".join([part async for part in self.stream_text(system_prompt, user_prompt, temperature)])
 
@@ -107,13 +116,22 @@ class GeminiProvider(LLMProvider):
     async def generate_json(
         self, system_prompt: str, user_prompt: str, response_schema: type[T], temperature: float = 0.0
     ) -> T:
+        return await self._json(system_prompt, user_prompt, response_schema, temperature)
+
+    async def read_pictures(
+        self, system_prompt: str, user_prompt: str, pictures: Sequence[bytes], response_schema: type[T]
+    ) -> T:
+        shown = [self._types.Part.from_bytes(data=picture, mime_type="image/png") for picture in pictures]
+        return await self._json(system_prompt, [*shown, user_prompt], response_schema, 0.0)
+
+    async def _json(self, system_prompt: str, contents: Any, response_schema: type[T], temperature: float) -> T:
         config = self._config(
             system_prompt,
             temperature,
             response_mime_type="application/json",
             response_json_schema=response_schema.model_json_schema(),
         )
-        response = await self._client.aio.models.generate_content(model=self.model, contents=user_prompt, config=config)
+        response = await self._client.aio.models.generate_content(model=self.model, contents=contents, config=config)
         return response_schema.model_validate_json(response.text or "")
 
     async def stream_text(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> AsyncIterator[str]:
@@ -138,12 +156,22 @@ class OpenAICompatProvider(LLMProvider):
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key or "not-needed", timeout=timeout, max_retries=0)
 
     @staticmethod
-    def _messages(system_prompt: str, user_prompt: str) -> Any:
+    def _messages(system_prompt: str, user_prompt: Any) -> Any:
         return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
 
     async def generate_json(
         self, system_prompt: str, user_prompt: str, response_schema: type[T], temperature: float = 0.0
     ) -> T:
+        return await self._json(system_prompt, user_prompt, response_schema, temperature)
+
+    async def read_pictures(
+        self, system_prompt: str, user_prompt: str, pictures: Sequence[bytes], response_schema: type[T]
+    ) -> T:
+        shown = [f"data:image/png;base64,{base64.b64encode(picture).decode()}" for picture in pictures]
+        content = [{"type": "image_url", "image_url": {"url": address}} for address in shown]
+        return await self._json(system_prompt, [*content, {"type": "text", "text": user_prompt}], response_schema, 0.0)
+
+    async def _json(self, system_prompt: str, content: Any, response_schema: type[T], temperature: float) -> T:
         schema: Any = {
             "type": "json_schema",
             "json_schema": {"name": "result", "schema": compact_schema(response_schema)},
@@ -151,7 +179,7 @@ class OpenAICompatProvider(LLMProvider):
         longest = getattr(response_schema, "LONGEST_REPLY", self.options.get("max_completion_tokens", LONGEST_REPLY))
         response = await self._client.chat.completions.create(
             model=self.model,
-            messages=self._messages(system_prompt, user_prompt),
+            messages=self._messages(system_prompt, content),
             temperature=temperature,
             response_format=schema,
             **{**self.options, "max_completion_tokens": longest},
@@ -233,11 +261,23 @@ class FallbackLLM(LLMProvider):
     async def generate_json(
         self, system_prompt: str, user_prompt: str, response_schema: type[T], temperature: float = 0.0
     ) -> T:
+        return await self._first(
+            lambda provider: provider.generate_json(system_prompt, user_prompt, response_schema, temperature)
+        )
+
+    async def read_pictures(
+        self, system_prompt: str, user_prompt: str, pictures: Sequence[bytes], response_schema: type[T]
+    ) -> T:
+        return await self._first(
+            lambda provider: provider.read_pictures(system_prompt, user_prompt, pictures, response_schema)
+        )
+
+    async def _first(self, ask: Callable[[LLMProvider], Awaitable[T]]) -> T:
         late: list[str] = []
         async for provider, patience in self._turns(late):
             try:
                 async with asyncio.timeout(patience):
-                    return await provider.generate_json(system_prompt, user_prompt, response_schema, temperature)
+                    return await ask(provider)
             except Exception as error:
                 self._failed(provider, error, late)
         raise LLMUnavailable
@@ -295,6 +335,10 @@ def _providers() -> tuple[dict[str, LLMProvider], dict[str, float]]:
         providers["groq_lesson"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_model, **LESSON)
         providers["groq_fast"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_fast_model, reasoning_effort="low")
         providers["groq_backup"] = OpenAICompatProvider(GROQ_URL, key, settings.groq_backup_model)
+        # Without thinking first, which used up the reply before it had copied a word.
+        providers["groq_eyes"] = OpenAICompatProvider(
+            GROQ_URL, key, settings.groq_backup_model, reasoning_effort="none"
+        )
     if (key := settings.cloudflare_api_token.get_secret_value()) and settings.cloudflare_account_id:
         address = CLOUDFLARE_URL.format(account=settings.cloudflare_account_id)
         providers["cloudflare"] = OpenAICompatProvider(address, key, settings.cloudflare_model, reasoning_effort="low")
@@ -320,10 +364,13 @@ def get_llm(
     careful: bool = False,
     review: bool = False,
     lesson: bool = False,
+    pictures: bool = False,
     patience: float = FIRST_REPLY_SECONDS,
 ) -> LLMProvider:
     order = (
-        LESSON_ORDER
+        PICTURE_ORDER
+        if pictures
+        else LESSON_ORDER
         if lesson
         else REVIEW_ORDER
         if review
@@ -336,7 +383,7 @@ def get_llm(
         else MAIN_ORDER
     )
     patience = max(patience, CAREFUL_REPLY_SECONDS) if careful or lesson else patience
-    if get_settings().llm_provider == "openai_compat":
+    if get_settings().llm_provider == "openai_compat" and not pictures:
         order = ["custom", *(name for name in order if name != "custom")]
     providers, resting = _providers()
     return FallbackLLM([providers[name] for name in order if name in providers], resting, patience)

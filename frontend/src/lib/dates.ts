@@ -10,6 +10,10 @@ export function longDate(day: string): string {
   return local(day).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
 }
 
+export function weekday(day: string): string {
+  return local(day).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+}
+
 export function clock(time: string | null): string {
   if (!time) return "";
   const [hour = 0, minute = 0] = time.split(":").map(Number);

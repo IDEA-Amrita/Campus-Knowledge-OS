@@ -39,6 +39,7 @@ MISSING = AppError(404, "NOT_FOUND", "That update doesn't exist or isn't yours t
 NO_SECTION = "I only see updates for your whole batch, because your section isn't set. Choose it under Class updates."
 MOST_IN_CHAT = 15
 SURE_COURSE = 0.9
+DAYS_AHEAD = 60
 
 
 def _day(value: date) -> str:
@@ -56,7 +57,8 @@ def class_name(item: ClassName | ClassUpdate) -> str:
 def visible_to(user: CurrentUser) -> ColumnElement[bool]:
     """Students see their own class. Teachers see what they posted and their department, administrators as usual."""
     update = ClassUpdate
-    live = update.status == "active"
+    # What a student added for themselves is nobody else's business, administrators included.
+    live = and_(update.status == "active", or_(update.only_for.is_(None), update.only_for == user.id))
     if user.role == "platform_admin":
         return live
     if user.role != "student":
@@ -78,6 +80,8 @@ def may_post(user: CurrentUser, wanted: ClassName) -> bool:
 
 
 def _may_change(user: CurrentUser, update: ClassUpdate) -> bool:
+    if update.only_for:
+        return update.only_for == user.id
     if update.posted_by == user.id:
         return may_post(user, ClassName.model_validate(update, from_attributes=True))
     if user.role == "department_admin":
@@ -89,7 +93,9 @@ def _may_change(user: CurrentUser, update: ClassUpdate) -> bool:
 
 
 def _item(update: ClassUpdate, user: CurrentUser) -> UpdateItem:
-    return UpdateItem.model_validate(update).model_copy(update={"can_edit": _may_change(user, update)})
+    return UpdateItem.model_validate(update).model_copy(
+        update={"can_edit": _may_change(user, update), "private": update.only_for is not None}
+    )
 
 
 async def updates(db: AsyncSession, user: CurrentUser, today: date, past: bool, request_id: str) -> UpdateList:
@@ -330,14 +336,20 @@ async def read_line(db: AsyncSession, user: CurrentUser, text: str, today: date,
 
 
 async def _fill(db: AsyncSession, user: CurrentUser, update: ClassUpdate, asked: PostRequest, today: date) -> None:
-    if not may_post(user, asked):
+    if update.only_for:
+        if not user.department_code or not user.batch_year:
+            raise AppError(409, "CONFLICT", "Your account has no department or batch yet, so nothing can be added")
+        own = {"department_code": user.department_code, "batch_year": user.batch_year, "section": user.section}
+        asked = asked.model_copy(update=own)
+    elif not may_post(user, asked):
         raise AppError(403, "FORBIDDEN", "You can't post to this class")
     if asked.due_date < today:
         raise AppError(422, "VALIDATION_ERROR", "This date is already over")
     if asked.due_date > today + timedelta(366):
         raise AppError(422, "VALIDATION_ERROR", "This date is more than a year away")
     same = [
-        ClassUpdate.status == "active",
+        # Only what this reader sees. Someone else's own entry must not show in the message below.
+        visible_to(user) if update.only_for else and_(ClassUpdate.status == "active", ClassUpdate.only_for.is_(None)),
         ClassUpdate.department_code == asked.department_code,
         ClassUpdate.batch_year == asked.batch_year,
         ClassUpdate.section == asked.section if asked.section else ClassUpdate.section.is_(None),
@@ -353,21 +365,30 @@ async def _fill(db: AsyncSession, user: CurrentUser, update: ClassUpdate, asked:
     if update.id:
         same.append(ClassUpdate.id != update.id)
     if earlier := await db.scalar(select(ClassUpdate).where(*same).limit(1)):
-        raise AppError(409, "CONFLICT", f"{earlier.posted_name} already posted this for the class")
+        whose = (
+            "You already added this" if earlier.only_for else f"{earlier.posted_name} already posted this for the class"
+        )
+        raise AppError(409, "CONFLICT", whose)
     for field in ("department_code", "batch_year", "section", "kind", "title", "topics", "due_date", "due_time"):
         setattr(update, field, getattr(asked, field))
     update.venue, update.details, update.course_code, update.course_name = asked.venue, asked.details, code, name
 
 
 async def post(db: AsyncSession, request: Request, user: CurrentUser, asked: PostRequest, today: date) -> UpdateItem:
-    update = ClassUpdate(posted_by=user.id, posted_name=user.full_name)
+    if asked.private and user.role != "student":
+        raise AppError(422, "VALIDATION_ERROR", "Only students keep a study plan, so this has to go to a class")
+    update = ClassUpdate(posted_by=user.id, posted_name=user.full_name, only_for=user.id if asked.private else None)
     await _fill(db, user, update, asked, today)
     db.add(update)
     await db.flush()
-    audit.record(db, request, "class_update.posted", user.id, "class_update", update.id, to=class_name(update))
+    audit.record(db, request, "class_update.posted", user.id, "class_update", update.id, to=_whose(update))
     await db.commit()
     await db.refresh(update)
     return _item(update, user)
+
+
+def _whose(update: ClassUpdate) -> str:
+    return "only the student" if update.only_for else class_name(update)
 
 
 async def _changeable(db: AsyncSession, user: CurrentUser, update_id: UUID) -> ClassUpdate:
@@ -384,7 +405,7 @@ async def change(
 ) -> UpdateItem:
     update = await _changeable(db, user, update_id)
     await _fill(db, user, update, asked, today)
-    audit.record(db, request, "class_update.changed", user.id, "class_update", update.id, to=class_name(update))
+    audit.record(db, request, "class_update.changed", user.id, "class_update", update.id, to=_whose(update))
     await db.commit()
     await db.refresh(update)
     return _item(update, user)
@@ -502,8 +523,8 @@ def _evidence(update: ClassUpdate) -> Evidence:
         if value
     ]
     posted = f"{update.created_at.astimezone(INDIA):%d %B %Y}".lstrip("0")
-    lines.append(f"Posted by {update.posted_name} on {posted}")
-    name = f"Class update by {update.posted_name}"
+    lines.append(f"{'Added by you' if update.only_for else f'Posted by {update.posted_name}'} on {posted}")
+    name = "Added by you" if update.only_for else f"Class update by {update.posted_name}"
     return Evidence(update.id, name, 1, _subject(update), "\n".join(lines), PAGE, live=True)
 
 
@@ -585,6 +606,17 @@ async def asked_about(
     if user.role == "student" and not user.section:
         found.direct = f"{found.direct}\n\n{NO_SECTION}"
     return found
+
+
+async def ahead(
+    db: AsyncSession, user: CurrentUser, today: date
+) -> list[tuple[study_service.Task, ClassUpdate | None]]:
+    """All evaluations, assignments and official exams of the next weeks, with the update that announced each."""
+    ends = today + timedelta(DAYS_AHEAD)
+    rows = await _upcoming(db, user, today, ends)
+    tasks = await _tasks(db, user, rows, await _official_exams(db, user, today, ends))
+    announced = {str(row.id): row for row in rows}
+    return [(task, announced.get(task.key)) for task in tasks]
 
 
 async def _tasks(

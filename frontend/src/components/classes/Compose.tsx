@@ -16,12 +16,14 @@ interface FormProps {
   classes: ClassOption[];
   /** The update that is being changed. */
   id?: string;
+  /** Only for the plan of the student who writes it. */
+  own?: boolean;
   onDone: () => void;
   onCancel: () => void;
 }
 
 /** What was understood, to check and correct before the class sees it. */
-export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) {
+export function UpdateForm({ draft, classes, id, own = false, onDone, onCancel }: FormProps) {
   const programmes = [...new Set([...classes.map((item) => item.department_code), draft.department_code].filter((code) => code !== null))];
   const [programme, setProgramme] = useState(draft.department_code ?? "");
   const [batch, setBatch] = useState(draft.batch_year ? String(draft.batch_year) : "");
@@ -32,14 +34,14 @@ export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) 
   const chosen = batches.find((item) => String(item.batch_year) === batch);
   const sections = [...new Set([...(chosen?.sections ?? []), ...(section ? [section] : [])])].sort();
   // Someone with a single class has nothing to choose.
-  const fixed = classes.length === 1 && classes[0]?.sections.length === 1;
+  const fixed = own || classes.length === 1 && classes[0]?.sections.length === 1;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = Object.fromEntries(
       [...new FormData(event.currentTarget)].map(([name, value]) => [name, String(value).trim() || null]),
     );
-    const body = JSON.stringify({ ...values, department_code: programme, batch_year: Number(batch), section: section || null });
+    const body = JSON.stringify({ ...values, department_code: programme, batch_year: Number(batch), section: section || null, private: own });
     setBusy(true);
     setError("");
     try {
@@ -51,10 +53,11 @@ export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) 
     }
   }
 
+  const wide = own ? "sm:col-span-2" : "sm:col-span-2 lg:col-span-3";
   const target = `${programme}${section ? ` ${section}` : ""}`;
   return (
     <form onSubmit={(event) => void submit(event)} className="rise mt-4 text-sm font-medium">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className={`grid gap-4 sm:grid-cols-2 ${own ? "" : "lg:grid-cols-3"}`}>
         <label>
           What
           <input name="title" required minLength={3} maxLength={200} defaultValue={draft.title} className={field} />
@@ -85,13 +88,13 @@ export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) 
           Venue
           <input name="venue" maxLength={100} defaultValue={draft.venue ?? ""} className={field} />
         </label>
-        <label className="sm:col-span-2 lg:col-span-3">
+        <label className={wide}>
           Topics
           <input name="topics" maxLength={1000} defaultValue={draft.topics ?? ""} placeholder="Separate them with commas. The study plan uses them." className={field} />
         </label>
-        <label className="sm:col-span-2 lg:col-span-3">
+        <label className={wide}>
           Note
-          <input name="details" maxLength={1000} defaultValue={draft.details ?? ""} placeholder="Anything else the class should know" className={field} />
+          <input name="details" maxLength={1000} defaultValue={draft.details ?? ""} placeholder={own ? "Anything to remember" : "Anything else the class should know"} className={field} />
         </label>
         {!fixed && (
           <>
@@ -145,7 +148,7 @@ export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) 
       <div className="mt-4 flex flex-wrap gap-2">
         <button disabled={busy} className={primary}>
           {busy && <LoaderCircle size={16} className="animate-spin" />}
-          {id ? "Save changes" : programme ? `Post to ${target}` : "Post"}
+          {id ? "Save changes" : own ? "Add to my plan" : programme ? `Post to ${target}` : "Post"}
         </button>
         <button type="button" onClick={onCancel} className={plain}>
           Cancel
@@ -156,7 +159,7 @@ export function UpdateForm({ draft, classes, id, onDone, onCancel }: FormProps) 
 }
 
 export const EditUpdate = ({ item, ...rest }: Omit<FormProps, "draft" | "id"> & { item: ClassUpdate }) => (
-  <UpdateForm draft={asDraft(item)} id={item.id} {...rest} />
+  <UpdateForm draft={asDraft(item)} id={item.id} own={item.private} {...rest} />
 );
 
 /** One line, as it would be written in the class group. */

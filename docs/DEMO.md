@@ -33,17 +33,21 @@ Ask in one chat:
 ## 5. A notice, from upload to student
 
 1. Sign in as the CSE administrator. Open **Documents** and add a circular that you made for the demo.
-2. Open **Check notices**. Compare what was read with the original, correct a date and approve it.
+2. Wait until it is read. Open **Manage notices** and choose it: it is live already. To correct a date, take it back, change it and publish it again.
 3. Sign in as the CSE student. The notice is under **Notices**. Set a reminder.
-4. Upload a second version with a new date. The page shows what changed and asks whether it replaces the first.
+4. Upload a second version with a new date. It replaces the first one.
 
-Approve only circulars made for the demo. Approving a real one makes it visible to its audience.
+Add only circulars made for the demo, because they are visible to their audience at once.
 
 ## 6. Question papers
 
-Open **Question papers** and search `deadlock in dbms`. Each result opens the question as it was printed, with its marks. This needs papers, which are loaded from the campus network.
+Open **Question papers** and search `deadlock in dbms`. Each result opens the question as it was printed, with its marks. Then ask the chat `which topics are asked most in dbms?`. Papers have to be loaded first, from the campus network.
 
-## 7. Who may see what
+## 7. The Study page
+
+Sign in as `student.cseb@amrita.edu` and open **Study**. Choose a test, open a topic and press **Show answer** on a past question. Then write `explain this with a small example`, and `I finished` with the name of a topic: the plan changes at once.
+
+## 8. Who may see what
 
 1. Sign in as the ECE student. A notice for CSE isn't there, and the chat doesn't find it either.
 2. Sign in as the platform administrator and open **Audit log**. The uploads, approvals and sign-ins are listed. Rows can't be changed or deleted, even in the database.

@@ -180,6 +180,11 @@ class Answer(BaseModel):
     lookups: list[dict[str, Any]] = Field(default_factory=list)
     # The past questions that are listed, in their order, for "answer the second one".
     questions: list[str] = Field(default_factory=list)
+    # What the reader can ask Gemini in their own account while our models are at their limit. Only for solving and
+    # explaining: facts about the university never come from there.
+    for_gemini: str | None = None
+    # The past question it is about, so its printed picture can be copied when the text has gaps.
+    gemini_question: UUID | None = None
 
 
 class ChatResponse(Answer, Envelope):

@@ -224,8 +224,7 @@ async def _on_campus(
     """The shuttle and the places, from where the reader stands when that is known."""
     now = datetime.now(INDIA)
     if shuttle_service.asked_about(message, previous, now):
-        day_off = await calendar_service.is_off(db, user, calendar_service.day_named(message, now.date()) or now.date())
-        return shuttle_service.asked_about(message, previous, now, day_off, here)
+        return shuttle_service.asked_about(message, previous, now, here)
     found = place_service.asked_about(message, place, here)
     if found:
         # Without "locate" the reader's position plays no part.
@@ -304,6 +303,7 @@ async def _answer(
     only_search: Plan | None = None
     unknown: str | None = None
     misread = False
+    none: Answer | None = None
     if quick:
         yield "status", {"text": _status(quick)}
         found = await _look_up(db, user, quick, whole, today, whole)
@@ -313,6 +313,10 @@ async def _answer(
         misread = quick.tool == "papers" and found.missing is not None and bool(found.choices)
         # "Pyqs of os" names a real course, so there is nothing to misread.
         misread = misread and not await pyq_service.is_course(db, user, quick.course or quick.query or "")
+        if misread:
+            said = f"{found.missing}."
+            none = Answer(answer=None, abstained=True, abstention_reason=said, intent=quick.tool, lookups=noted)
+            none = none.model_copy(update={"suggestions": found.choices})
         if found.ask and not found.evidence:
             reply = Answer(answer=found.ask, intent=quick.tool, suggestions=found.choices, lookups=noted)
             yield "answer", (reply, [])
@@ -365,6 +369,10 @@ async def _answer(
             unwritten = Answer(answer=None, abstained=True, abstention_reason=NO_MODEL, intent="search")
             yield "answer", (unwritten.model_copy(update={"citations": pages}), likely)
             return
+    if misread and none and any(lookup.tool == "tutor" for lookup in plan.lookups):
+        # Past questions were asked for and there are none. A lesson with made-up ones is offered, not given.
+        yield "answer", (none, [])
+        return
     question = plan.question or message
     if plan.reply and not plan.lookups:
         # Only small talk is answered in a model's own words. It would answer "capital of Japan" as well.

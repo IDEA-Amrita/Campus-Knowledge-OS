@@ -15,7 +15,7 @@ import httpx
 import structlog
 
 log = structlog.get_logger()
-ARCHIVE = "http://dspace.amritanet.edu:8080/xmlui/handle/123456789/151"
+ARCHIVE = "http://dspace.amritanet.edu:8080/xmlui/handle/123456789/150"  # B.Tech
 AGENT = "Mozilla/5.0 (compatible; document reader)"
 MAX_BYTES = 40 * 1024 * 1024
 MAX_LIST_PAGES = 200
@@ -94,29 +94,15 @@ class Archive:
         reply = self.get(url)
         return Page(str(reply.url), reply.text) if reply else None
 
-    def collections(self) -> Iterator[Page]:
-        """Communities hold other communities and collections."""
-        waiting, seen = [self.start], set()
-        while waiting:
-            url = waiting.pop(0)
-            if url in seen:
-                continue
-            seen.add(url)
-            if (page := self.page(url)) is None:
-                continue
-            if any("CollectionViewer" in name for name in page.ids):
-                yield page
-            elif any("CommunityViewer" in name for name in page.ids):
-                waiting += [link for link in page.to("/handle/") if re.search(r"/handle/\d+/\d+$", link)]
-
-    def items(self, collection: Page) -> Iterator[str]:
-        seen = {collection.url.split("?")[0], self.start}
-        url: str | None = f"{collection.url.split('?')[0].rstrip('/')}/browse?type=dateissued"
+    def items(self) -> Iterator[str]:
+        """Everything under the start page, newest first. An item holds the papers of one exam, a file per course."""
+        url: str | None = f"{self.start.rstrip('/')}/browse?type=dateissued&sort_by=2&order=DESC&rpp=100"
+        seen = {self.start}
         for _ in range(MAX_LIST_PAGES):
             page = self.page(url) if url else None
             if page is None:
                 return
-            # The trail and the menu link to the communities above, which the item page check leaves out.
+            # The trail links to the communities above, which the item page check leaves out.
             for link in page.to("/handle/"):
                 if re.search(r"/handle/\d+/\d+$", link) and link not in seen:
                     seen.add(link)
@@ -134,25 +120,29 @@ class Paper:
 
 
 def new_papers(archive: Archive, match: str | None, have: set[str], visited: set[str]) -> Iterator[Paper]:
-    """Papers whose collection, item or file name fits. Files in "have" and items in "visited" are not opened again."""
+    """Papers whose item or file name fits. Files in "have" and items in "visited" are not opened again."""
     wanted = re.compile(match, re.IGNORECASE) if match else None
-    for collection in archive.collections():
-        for address in archive.items(collection):
-            if address in visited:
+    for address in archive.items():
+        if address in visited:
+            continue
+        item = archive.page(address)
+        if item is None:
+            continue
+        complete = True
+        for link in item.to("/bitstream/") if any("ItemViewer" in name for name in item.ids) else []:
+            name = unquote(urlsplit(link).path.rsplit("/", 1)[-1])
+            if not name.lower().endswith(".pdf") or link in have:
                 continue
-            item = archive.page(address)
-            if item is None:
+            if wanted and not wanted.search(f"{item.heading} {name}"):
                 continue
-            for link in item.to("/bitstream/") if any("ItemViewer" in name for name in item.ids) else []:
-                name = unquote(urlsplit(link).path.rsplit("/", 1)[-1])
-                if not name.lower().endswith(".pdf") or link in have:
-                    continue
-                if wanted and not wanted.search(f"{collection.heading} {item.heading} {name}"):
-                    continue
-                reply = archive.get(link)
-                if reply is None or not reply.content.startswith(b"%PDF") or len(reply.content) > MAX_BYTES:
-                    log.warning("paper_left_out", name=name)
-                    continue
-                have.add(link)
-                yield Paper(address, link, name, f"{collection.heading} {item.heading}", reply.content)
+            reply = archive.get(link)
+            if reply is None:
+                complete = False  # The network went away or the time is up, so the item is opened again next time.
+                continue
+            if not reply.content.startswith(b"%PDF") or len(reply.content) > MAX_BYTES:
+                log.warning("paper_left_out", name=name)
+                continue
+            have.add(link)
+            yield Paper(address, link, name, item.heading, reply.content)
+        if complete:
             visited.add(address)

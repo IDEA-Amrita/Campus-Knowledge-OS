@@ -4,7 +4,7 @@
     python scripts/fetch_papers.py --match "database|data struct|CSE30"     # save matching papers
     python scripts/ingest_cli.py --manifest ../data/import/papers/manifest.jsonl
 
-The words to match are looked for in the name of the collection, the item and the file. One page is opened at a time
+The words to match are looked for in the name of the exam and the file. One page is opened at a time
 with a pause after it, the archive's robots.txt is followed, no login is used, and files already saved are skipped, so
 it can be stopped and started again.
 """
@@ -51,7 +51,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--start", default=ARCHIVE)
     parser.add_argument("--match", help="Save only papers whose names match this pattern")
-    parser.add_argument("--list", action="store_true", help="Only show the collections")
+    parser.add_argument("--list", action="store_true", help="Only show the exams")
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--delay", type=float, default=1.5, help="Seconds between requests, at least 1")
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "data" / "import" / "papers")
@@ -63,8 +63,9 @@ def main() -> int:
             print("The archive can't be reached. It opens only on the campus network.")
             return 1
         if options.list:
-            for page in archive.collections():
-                print(f"{page.heading}  {page.url}")
+            for address in archive.items():
+                if (page := archive.page(address)) and any("ItemViewer" in name for name in page.ids):
+                    print(f"{page.heading}  {page.url}")
         else:
             print(f"{fetch(archive, options.out, options.match, options.limit)} papers saved in {options.out}")
         if archive.refused:

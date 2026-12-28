@@ -210,7 +210,7 @@ async def summarise_waiting(_: dict[str, Any]) -> None:
     """Writes a missing short version later, because the free language models are often busy. One notice at a time."""
     async with get_sessionmaker()() as db:
         tries = func.coalesce(Document.metadata_json["extraction"]["summary_tries"].as_integer(), 0)
-        # Official circulars are live already. The others wait for an administrator.
+        # Until an administrator confirmed it with a short version of their own.
         waiting = or_(
             Notice.status == "pending_verification",
             and_(Notice.status == "active", Notice.admin_verified.is_(False)),

@@ -41,7 +41,7 @@ def place(message: str, spot: tuple[float, float], accuracy: float = 15) -> str:
 
 
 def ride(message: str, spot: tuple[float, float], now: datetime = MORNING, accuracy: float = 15) -> str:
-    found = shuttle.asked_about(message, None, now, False, at(spot, accuracy))
+    found = shuttle.asked_about(message, None, now, at(spot, accuracy))
     assert found and found.direct, message
     assert grounded.check(found.direct, found.direct, found.evidence).problem is None
     return found.direct

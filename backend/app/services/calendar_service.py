@@ -87,13 +87,6 @@ async def _calendar(db: AsyncSession, user: CurrentUser) -> Calendar | None:
     return Calendar(document, {date.fromisoformat(day["date"]): day for day in found}) if document and found else None
 
 
-async def is_off(db: AsyncSession, user: CurrentUser, day: date) -> bool:
-    """A Sunday, or a holiday of the reader's calendar."""
-    calendar = await _calendar(db, user)
-    known = calendar.days.get(day) if calendar else None
-    return day.weekday() == 6 or bool(known and known["holiday"])
-
-
 def day_named(message: str, today: date) -> date | None:
     """The one date a message names: today, tomorrow or "26 dec"."""
     text = message.lower()

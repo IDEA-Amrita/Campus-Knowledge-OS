@@ -93,7 +93,8 @@ async def test_only_the_class_sees_it(as_user, db):
 
 async def test_who_may_post(as_user):
     assert (await as_user(STUDENT, "POST", "/updates", **EVAL)).status_code == 403
-    assert (await as_user(STUDENT, "POST", "/updates/read", text="quiz tomorrow")).status_code == 403
+    # Reading a line stores nothing, and students use it for a test of their own.
+    assert (await as_user(STUDENT, "POST", "/updates/read", text="quiz tomorrow")).status_code == 200
     assert (await as_user(REP, "POST", "/updates", **EVAL)).status_code == 201
     again = await as_user(FACULTY, "POST", "/updates", **EVAL)
     assert again.status_code == 409 and "CSE B Representative" in again.json()["message"]

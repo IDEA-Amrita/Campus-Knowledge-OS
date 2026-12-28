@@ -7,6 +7,7 @@ import {
   CalendarHeart,
   ClipboardList,
   FileQuestion,
+  GraduationCap,
   FolderOpen,
   LoaderCircle,
   LogOut,
@@ -38,6 +39,7 @@ interface Item {
 }
 const main: Item[] = [
   { label: "New chat", icon: SquarePen, href: "/assistant" },
+  { label: "Study", icon: GraduationCap, href: "/study", roles: ["student"] },
   { label: "Curriculum", icon: BookOpen, href: "/curriculum" },
   { label: "Class updates", icon: ClipboardList, href: "/class" },
   { label: "Notices", icon: Megaphone, href: "/notices", count: "due" },
@@ -47,7 +49,7 @@ const main: Item[] = [
 ];
 const manage: Item[] = [
   { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["faculty", "department_admin", "platform_admin"] },
-  { label: "Check notices", icon: BadgeCheck, href: "/admin/verify", count: "pending", roles: ["department_admin", "platform_admin"] },
+  { label: "Manage notices", icon: BadgeCheck, href: "/admin/verify", count: "pending", roles: ["department_admin", "platform_admin"] },
   { label: "Audit log", icon: ScrollText, href: "/admin/audit", roles: ["platform_admin"] },
 ];
 
@@ -164,7 +166,7 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
           </button>
         </div>
         <nav aria-label="Main" className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-          {nav(main)}
+          {nav(main.filter((item) => !item.roles || item.roles.includes(user.role)))}
           {allowed.length > 0 && <h2 className="px-2.5 pb-1 pt-5 text-xs font-medium text-soft">Manage</h2>}
           {nav(allowed)}
           <Suspense>
@@ -180,7 +182,7 @@ export function AppShell({ children, roles }: { children: ReactNode; roles?: Rol
           </button>
           <Brand />
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto">
+        <main className="relative min-h-0 flex-1 overflow-y-auto">
           {roles && !roles.includes(user.role) ? (
             <p className="p-8 text-soft">Your account does not have access to this page.</p>
           ) : (

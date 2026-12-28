@@ -204,6 +204,7 @@ async def lesson(
     key = f"lesson:{VERSION}:{hashlib.sha256((TUTOR + prompt).encode()).hexdigest()}"
     text = str(await get_redis().get(key) or "")
     below, broken = _below(found), False
+    elsewhere: str | None = None
     if text:
         yield "token", {"text": opening + text}
     else:
@@ -213,10 +214,20 @@ async def lesson(
                 text += part
         except LLMUnavailable:
             log.warning("lesson_failed", started=bool(text))
+            elsewhere = f"I study engineering. Answer this step by step, with a small example:\n\n{question}"
             if not below and len(text) < WORTH_KEEPING:
                 yield (
                     "answer",
-                    (Answer(answer=None, abstained=True, abstention_reason=BUSY, intent=INTENT), []),
+                    (
+                        Answer(
+                            answer=None,
+                            abstained=True,
+                            abstention_reason=BUSY,
+                            intent=INTENT,
+                            for_gemini=elsewhere,
+                        ),
+                        [],
+                    ),
                 )
                 return
             if broken := len(text) >= WORTH_KEEPING:
@@ -256,6 +267,7 @@ async def lesson(
         citations=citations,
         suggestions=["Continue the lesson"] if broken else _choices(found, wanted, quiz),
         questions=[str(row[0].id) for row in found.rows],
+        for_gemini=elsewhere,
         lookups=[wanted.model_dump(exclude_defaults=True) | ({"quiz": True} if quiz else {})],
     )
     yield "answer", (answer, found.evidence)

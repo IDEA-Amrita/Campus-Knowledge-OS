@@ -4,6 +4,7 @@ import { Check, Copy, FileText, SearchX } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { AskGemini } from "@/components/AskGemini";
 import type { Citation, Evidence } from "@/types/api";
 
 interface Props {
@@ -42,6 +43,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
           </div>
         )}
         <Choices evidence={evidence} onAsk={onAsk} />
+        {evidence.for_gemini && <AskGemini text={evidence.for_gemini} question={evidence.gemini_question} />}
       </div>
     );
   }
@@ -85,6 +87,7 @@ export function Answer({ text, evidence, onOpen: showPage, onAsk }: Props) {
         </p>
       )}
       <Choices evidence={evidence} onAsk={onAsk} />
+      {evidence?.for_gemini && <AskGemini text={evidence.for_gemini} question={evidence.gemini_question} />}
       {(citations.length > 0 || evidence?.intent === "tutor") && (
         <div className="rise mt-3 flex flex-wrap items-center gap-2">
           <Sources citations={citations} onOpen={onOpen} />

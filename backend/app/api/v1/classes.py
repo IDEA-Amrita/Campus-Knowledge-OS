@@ -5,7 +5,6 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response
 
 from app.api.deps import DB, Staff, User
-from app.core.exceptions import AppError
 from app.schemas.class_update import (
     Draft,
     LineRequest,
@@ -36,8 +35,6 @@ async def choices(request: Request, db: DB, user: User) -> PostingChoices:
 @router.post("/updates/read")
 async def read(body: LineRequest, request: Request, db: DB, user: User) -> Draft:
     """Splits one typed line into fields. Nothing is stored until it is posted."""
-    if user.role == "student" and not user.is_class_rep:
-        raise AppError(403, "FORBIDDEN", "Only teachers and class representatives can post updates")
     today = class_service.calendar_today()
     return await class_service.read_line(db, user, body.text, today, request.state.request_id)
 

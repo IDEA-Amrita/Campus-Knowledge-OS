@@ -80,6 +80,9 @@ _SHORT = {
     r"sop|pos": ["minimization of product of sums"],
     r"tabulation|tabular|quine mccluskey": ["tabular method for minimization"],
     r"mst": ["minimum spanning tree"],
+    r"dp": ["dynamic programming"],
+    r"bfs": ["breadth first search"],
+    r"dfs": ["depth first search"],
     r"lcs": ["longest common subsequence"],
     r"joins?|sub ?queries": ["intermediate sql"],
     r"views?|triggers?|jdbc|pl/?sql|(?:stored )?procedures?|cursors?": ["advanced sql"],
@@ -534,27 +537,54 @@ def _verb(task: Task) -> str:
     return "Work on" if task.kind == "assignment" else "Study"
 
 
-async def plan(
-    db: AsyncSession, user: CurrentUser, tasks: list[Task], today: date, only: date | None = None, first: str = ""
-) -> Found:
-    """The days until each date, without the topics that are finished. Asked again, it starts from what is left."""
-    await remember(db, user, tasks)
-    missed = [
+def arrange(
+    tasks: Sequence[Task], today: date
+) -> tuple[dict[date, list[tuple[Task, Part | None]]], list[tuple[Task, Part]]]:
+    """What to do on each day until everything is due, and what was planned earlier but isn't finished. None instead of
+    a part means the last day: revision and a whole paper."""
+    late = [
         (task, part)
         for task in tasks
         for part in task.open
         if part.planned_for is not None and part.planned_for < today
     ]
-    names = {
-        (number, index): (task, part) for number, task in enumerate(tasks) for index, part in enumerate(task.parts)
-    }
-    days = spread(
-        [
-            (task.due, [str(index) for index, part in enumerate(task.parts) if part.done_on is None], "last")
-            for task in tasks
-        ],
-        today,
-    )
+    asked = [
+        (task.due, [str(index) for index, part in enumerate(task.parts) if part.done_on is None], "last")
+        for task in tasks
+    ]
+    days: dict[date, list[tuple[Task, Part | None]]] = {}
+    for day, doing in spread(asked, today).items():
+        for number, what in doing:
+            part = None if what == "last" else tasks[number].parts[int(what)]
+            if part is not None:
+                part.planned_for = day
+            days.setdefault(day, []).append((tasks[number], part))
+    return days, late
+
+
+async def save_plan(db: AsyncSession, user: CurrentUser, days: dict[date, list[tuple[Task, Part | None]]]) -> None:
+    await _save(db, user, [(task, part) for doing in days.values() for task, part in doing if part is not None])
+
+
+async def practice(db: AsyncSession, user: CurrentUser, task: Task, part: Part, limit: int) -> list[pyq_service.Row]:
+    rows = await _questions(db, user, task, part, limit, set())
+    if part.name.startswith("Unit ") and task.course and part.unit and len(rows) < limit:
+        # What the papers ask from the unit without naming one of its printed topics.
+        known = {row[0].id for row in rows}
+        rows += [
+            row
+            for row in await pyq_service.of_unit(db, user, task.course, part.unit, 3 * limit)
+            if row[0].id not in known
+        ]
+    return rows[:limit]
+
+
+async def plan(
+    db: AsyncSession, user: CurrentUser, tasks: list[Task], today: date, only: date | None = None, first: str = ""
+) -> Found:
+    """The days until each date, without the topics that are finished. Asked again, it starts from what is left."""
+    await remember(db, user, tasks)
+    days, missed = arrange(tasks, today)
     sources, seen = _Sources(), set[UUID]()
     due = [
         f"- **{day_name(task.due)}**{task.at}: {task.subject}, {task.title} {sources.mark(task.source)}"
@@ -562,17 +592,12 @@ async def plan(
     ]
     lines: list[str] = []
     suggested: list[str] = []
-    changed: list[tuple[Task, Part]] = []
     for day, doing in days.items():
         said: list[str] = []
-        for number, what in doing:
-            task = tasks[number]
-            if what == "last":
+        for task, part in doing:
+            if part is None:
                 said.append(await _last_day(db, user, task, sources, shown=only in (None, day)))
                 continue
-            _, part = names[number, int(what)]
-            part.planned_for = day
-            changed.append((task, part))
             if day == today:
                 suggested.append(part.name)
             if only not in (None, day):
@@ -595,7 +620,7 @@ async def plan(
                 else f"- **{name}**\n" + "\n".join(said)
             )
     if user.role == "student":
-        await _save(db, user, changed)
+        await save_plan(db, user, days)
     head = [first, _progress(tasks)]
     if missed and not first:
         moved = listed([part.name for _, part in missed][:5])

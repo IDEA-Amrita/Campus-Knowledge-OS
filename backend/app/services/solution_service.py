@@ -3,6 +3,7 @@
 This is the one place where an answer does not come from a document, so it always says so.
 """
 
+import asyncio
 import hashlib
 import re
 import time
@@ -23,14 +24,18 @@ from app.models import ChatMessage
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Answer, Citation, Review
 from app.schemas.pyq import QuestionDetail
-from app.services import pyq_service
+from app.services import printed_question, pyq_service
+from app.services.printed_question import PrintedQuestion
 
 log = structlog.get_logger()
 INTENT = "solution"
 VERSION = 3  # Raise it when solutions are checked differently, so older ones are not shown again.
-KEEP_SECONDS = 24 * 3600  # A class asks for the same questions before a test, and free models are limited.
+KEEP_SECONDS = 30 * 24 * 3600  # A class asks for the same questions before a test, and free models are limited.
+LOCK_SECONDS = 90
 LABEL = "**Written by AI, not an official answer key.** Check the steps and numbers against your notes."
 FIGURE = "The question has a figure that I can't see, so compare the solution with the original."
+SEEN = "I read the question again from its picture, so compare it with the original:"
+UNCLEAR = "Not clear in the picture:"
 SCANNED = "The question was read from a scan, so compare it with the original first."
 UNSURE = "These steps did not add up when I calculated them again, so do not rely on the result:"
 BUSY = "The AI models that solve problems well are at their limit right now. Try again in a few minutes."
@@ -118,15 +123,30 @@ def _which(ids: list[str]) -> Answer:
     )
 
 
+def _quoted(text: str) -> str:
+    return "\n".join(f"> {line}" for line in text.splitlines() if line.strip())
+
+
 def _opening(found: QuestionDetail) -> str:
     marks = f", {found.marks} marks" if found.marks else ""
-    parts = [LABEL, f"**Question** ({found.title}{marks}) [1]"]
-    parts.append("\n".join(f"> {line}" for line in found.text.splitlines() if line.strip()))
-    if found.has_diagram:
+    return "\n\n".join([LABEL, f"**Question** ({found.title}{marks}) [1]", _quoted(found.text)]) + "\n\n"
+
+
+def cautions(found: QuestionDetail, seen: PrintedQuestion | None) -> list[str]:
+    """What the reader has to know about how the question was read."""
+    if seen is None:
+        said = FIGURE if found.has_diagram else SCANNED if found.scanned else ""
+        if not said and found.check_original:
+            said = pyq_service.CHECK_FORMULAS.replace("source", "original")
+        return [said] if said else []
+    parts = [SEEN, _quoted(seen.question)]
+    if seen.figure:
+        parts[-1] += "\n>\n" + _quoted(f"Figure: {seen.figure}")
+    elif found.has_diagram:
         parts.append(FIGURE)
-    elif found.scanned:
-        parts.append(SCANNED)
-    return "\n\n".join(parts) + "\n\n**Solution**\n\n"
+    if seen.unsure:
+        parts.append(f"{UNCLEAR} {'; '.join(seen.unsure)}.")
+    return parts
 
 
 @dataclass
@@ -161,7 +181,7 @@ async def _worked_out(prompt: str) -> Draft:
             text = readable(await get_llm(careful=True).generate_text(SOLVER, prompt + note)).strip()
         except LLMUnavailable:
             break
-        problems = ["It holds LaTeX or second thoughts."]
+        problems = ["It holds LaTeX, second thoughts or a drawing that is not in a fenced block."]
         if not is_messy(text):
             draft = await _checked(prompt, text)
             problems = draft.problems
@@ -189,6 +209,47 @@ def _warnings(draft: Draft) -> str:
     return said
 
 
+def _prompt(found: QuestionDetail, seen: PrintedQuestion | None) -> str:
+    marks = f"{found.marks} marks" if found.marks else "not printed"
+    scanned = found.scanned and seen is None
+    prompt = (
+        f"PAPER {found.title}\nMARKS {marks}\nHAS A FIGURE {'yes' if found.has_diagram else 'no'}\n"
+        f"READ FROM A SCAN {'yes' if scanned else 'no'}\nQUESTION\n<<<\n{seen.question if seen else found.text}\n>>>"
+    )
+    if seen and seen.figure:
+        prompt += f"\nFIGURE\n<<<\n{seen.figure}\n>>>"
+    if seen and seen.unsure:
+        prompt += f"\nNOT CLEAR IN THE PICTURE\n<<<\n{'; '.join(seen.unsure)}\n>>>"
+    return prompt
+
+
+def for_gemini(found: QuestionDetail) -> str:
+    marks = f" for {found.marks} marks" if found.marks else ""
+    return f"Solve this exam question{marks} step by step.\n\n{found.text}"
+
+
+async def written(found: QuestionDetail, seen: PrintedQuestion | None = None) -> str:
+    """The worked answer. One that passed both checks is kept, so a class before a test uses the free models once."""
+    prompt, redis = _prompt(found, seen), get_redis()
+    key = f"solution:{VERSION}:{hashlib.sha256((SOLVER + prompt).encode()).hexdigest()}"
+    waited = 0
+    while True:
+        if text := await redis.get(key):
+            return str(text)
+        if waited >= LOCK_SECONDS or await redis.set(f"{key}:writing", "1", ex=LOCK_SECONDS, nx=True):
+            break
+        await asyncio.sleep(2)  # A classmate asked for the same question a moment ago.
+        waited += 2
+    try:
+        draft = await _worked_out(prompt)
+        text = (draft.text + _warnings(draft)).strip()
+        if draft.reviewed and not draft.problems:
+            await redis.set(key, text, ex=KEEP_SECONDS)
+        return text
+    finally:
+        await redis.delete(f"{key}:writing")
+
+
 async def solve(
     db: AsyncSession, user: CurrentUser, ids: list[str], number: int | None
 ) -> AsyncIterator[tuple[str, object]]:
@@ -203,28 +264,28 @@ async def solve(
         return
     opening = _opening(found)
     yield "token", {"text": opening}
-    marks = f"{found.marks} marks" if found.marks else "not printed"
-    prompt = f"PAPER {found.title}\nMARKS {marks}\n"
-    prompt += (
-        f"HAS A FIGURE {'yes' if found.has_diagram else 'no'}\nREAD FROM A SCAN {'yes' if found.scanned else 'no'}\n"
-    )
-    prompt += f"QUESTION\n<<<\n{found.text}\n>>>"
-    key = f"solution:{VERSION}:{hashlib.sha256((SOLVER + prompt).encode()).hexdigest()}"
-    text = str(await get_redis().get(key) or "")
-    if text:
-        yield "token", {"text": text}
-    else:
-        try:
-            draft = await _worked_out(prompt)
-        except LLMUnavailable:
-            again = [f"Answer question {number}"]
-            busy = Answer(answer=None, abstained=True, abstention_reason=BUSY, intent=INTENT)
-            yield "answer", busy.model_copy(update={"suggestions": again, "questions": ids})
-            return
-        text = draft.text + _warnings(draft)
-        if draft.reviewed and not draft.problems:
-            await get_redis().set(key, text, ex=KEEP_SECONDS)
-        yield "token", {"text": text}
+    seen = await printed_question.read(db, found)
+    middle = "\n\n".join([*cautions(found, seen), "**Solution**"]) + "\n\n"
+    yield "token", {"text": middle}
+    opening += middle
+    try:
+        text = await written(found, seen)
+    except LLMUnavailable:
+        again = [f"Answer question {number}"]
+        busy = Answer(answer=None, abstained=True, abstention_reason=BUSY, intent=INTENT)
+        yield (
+            "answer",
+            busy.model_copy(
+                update={
+                    "suggestions": again,
+                    "questions": ids,
+                    "for_gemini": for_gemini(found),
+                    "gemini_question": found.id,
+                }
+            ),
+        )
+        return
+    yield "token", {"text": text}
     others = [f"Answer question {number + 1}"] if number < len(ids) else []
     source = Citation(
         number=1,

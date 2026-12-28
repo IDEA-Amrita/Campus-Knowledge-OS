@@ -31,6 +31,8 @@ class ClassUpdate(Identified, Base):
     due_time: Mapped[time | None]
     venue: Mapped[str | None] = mapped_column(String(100))
     details: Mapped[str | None] = mapped_column(Text)
+    # A student's own entry. Empty when the class sees it.
+    only_for: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(20), server_default="active")
     posted_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     posted_name: Mapped[str] = mapped_column(String(255))

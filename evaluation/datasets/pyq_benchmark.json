@@ -1,0 +1,346 @@
+[
+  {
+    "id": "P-001",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "canonical cover question in dbms 2023 paper",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "canonical cover"
+      ],
+      [
+        "2023"
+      ],
+      [
+        "5 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-002",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions on recoverable schedules in dbms",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "recoverable"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-003",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms previous year questions on wait-for graph",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "wait-for graph"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-004",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions on entity integrity and referential integrity in dbms",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Referential Integrity"
+      ],
+      [
+        "6 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-005",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms 2025 end sem question on B-tree",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "8, 15, 20, 25, 30"
+      ],
+      [
+        "2025"
+      ],
+      [
+        "6 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-006",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions on sql vs nosql in dbms",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "NoSQL"
+      ],
+      [
+        "4 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-007",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms previous year questions on pl/sql procedure",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "PL/SQL"
+      ],
+      [
+        "10 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-008",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms questions asked for CCE in 2026",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "responsibilities of a database"
+      ],
+      [
+        "10 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "23CCE212",
+    "expected_page": null
+  },
+  {
+    "id": "P-009",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions on bcnf decomposition in dbms",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "BCNF"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-010",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "23cse202 mid sem 2025 questions",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "hospital stores patient"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "23CSE202",
+    "expected_page": null
+  },
+  {
+    "id": "P-011",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "data structures 2022 question on friendship relation",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "friend"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-012",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions on merge sort in data structures and algorithms",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "merge sort"
+      ],
+      [
+        "10 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-013",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "data structures previous year question on deleting key 30 from a binary search tree",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "50, 30, 70, 20, 40, 60"
+      ],
+      [
+        "10 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-014",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "AVL tree questions from previous year data structures papers",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "AVL"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-015",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "data structures 2025 question on doubly linked list end of the list",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "Doubly linked list"
+      ],
+      [
+        "3 marks"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-016",
+    "category": "papers",
+    "user": "student.cse@amrita.edu",
+    "query": "data structures pyq on preorder and inorder reconstruct binary tree",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "D, B, E, A, C, F"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Data Structures",
+    "expected_page": null
+  },
+  {
+    "id": "P-017",
+    "category": "patterns",
+    "user": "student.cse@amrita.edu",
+    "query": "which topics are asked most in dbms?",
+    "follows_previous": false,
+    "should_abstain": false,
+    "expected_any": [
+      [
+        "SQL"
+      ],
+      [
+        "papers"
+      ]
+    ],
+    "must_not_contain": [],
+    "expected_document": "Database Management System",
+    "expected_page": null
+  },
+  {
+    "id": "P-018",
+    "category": "absent",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms previous year questions from 1998",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-019",
+    "category": "absent",
+    "user": "student.cse@amrita.edu",
+    "query": "previous year questions of 19XYZ999",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  },
+  {
+    "id": "P-020",
+    "category": "absent",
+    "user": "student.cse@amrita.edu",
+    "query": "dbms previous year questions on photosynthesis",
+    "follows_previous": false,
+    "should_abstain": true,
+    "expected_any": [],
+    "must_not_contain": [],
+    "expected_document": null,
+    "expected_page": null
+  }
+]
