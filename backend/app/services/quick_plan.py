@@ -131,9 +131,9 @@ _MORE_THAN_A_LIST = re.compile(
     r"|if|should|must|best|good|enough|only|not|no|don'?t|without|between|vs|versus|and then|summar\w*|notes?)\b"
 )
 _PAPER_WORDS = re.compile(
-    r"(?<!- )\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is|are"
-    r"|was|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from|regarding"
-    r"|related to|with|subject|course|topics?|questions?)\b"
+    r"(?<!- )\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is"
+    r"|are|was|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from"
+    r"|regarding|related to|with|subject|course|topics?|questions?)\b"
 )
 _FINAL_PROJECT = re.compile(r"\b(?:final[\s-]+year|major|main|capstone) projects?\b")
 # Only the B.Tech programmes have short codes, so "mtech ai" must not be read as B.Tech AI.
