@@ -68,5 +68,9 @@ jobs:
       - run: docker compose up -d --build --wait
       - run: curl --fail --insecure --retry 10 --retry-all-errors --retry-delay 3 https://localhost/api/v1/health
       - run: curl --fail --insecure --silent --output /dev/null https://localhost/login
+      - name: Check the settings of the public address
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.public.yml config --quiet
+          docker run --rm -v "$PWD/deploy/Caddyfile.public:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
       - if: failure()
         run: docker compose logs
