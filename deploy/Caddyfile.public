@@ -1,0 +1,28 @@
+# One address for the website and its API. The tunnel in front of it adds HTTPS.
+{
+	auto_https off
+	servers {
+		trusted_proxies static 127.0.0.1/32 ::1/128
+	}
+}
+
+:80 {
+	encode
+	header Strict-Transport-Security "max-age=31536000"
+
+	handle /api/* {
+		request_body {
+			max_size 55MB
+		}
+		# Answers are shown while they are being written.
+		reverse_proxy backend:8000 {
+			flush_interval -1
+			# The backend then refuses the published password of the development accounts.
+			header_up X-Public-Site 1
+		}
+	}
+
+	handle {
+		reverse_proxy public-frontend:3000
+	}
+}

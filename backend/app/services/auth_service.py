@@ -17,6 +17,7 @@ from app.core.security import (
 from app.models import User
 from app.schemas.auth import CurrentUser, TokenResponse
 from app.services import audit
+from scripts.seed import PASSWORD as published
 
 
 def _tokens(user: User, request: Request) -> TokenResponse:
@@ -41,6 +42,9 @@ async def _limit_guesses(key: str, message: str) -> None:
 
 
 async def login(db: AsyncSession, request: Request, email: str, password: str) -> TokenResponse:
+    if password == published and "x-public-site" in request.headers:
+        # Everyone can read this password, so it opens nothing on an address that everyone can reach.
+        raise AppError(403, "FORBIDDEN", "This password is published and works only on the development computer")
     address = request.client.host if request.client else "unknown"
     key = f"login:{email.lower()}:{address}"
     await _limit_guesses(key, "Too many sign-in attempts. Try again later.")
