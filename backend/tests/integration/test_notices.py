@@ -59,7 +59,7 @@ def no_model(monkeypatch):
 
 
 async def upload(client, who, content: str | bytes, **fields) -> dict:
-    """Uploads and reads a notice, and returns it as the approval queue shows it."""
+    """Uploads and reads a notice, takes it back, and returns it as the page for corrections shows it."""
     data = {"doc_type": "notice", **fields}
     body = content if isinstance(content, bytes) else pdf([content])
     files = {"file": (data.pop("filename", "notice.pdf"), body, "application/pdf")}
@@ -67,8 +67,9 @@ async def upload(client, who, content: str | bytes, **fields) -> dict:
     assert response.status_code == 202, response.text
     document_id = response.json()["document_id"]
     assert await document_service.ingest(UUID(document_id)) == "indexed"
-    waiting = (await client.get("/admin/notices/pending", headers=who["headers"])).json()["items"]
-    found = next(item for item in waiting if item["document_id"] == document_id)
+    live = (await client.get("/admin/notices/pending", params={"status": "active"}, headers=who["headers"])).json()
+    found = next(item for item in live["items"] if item["document_id"] == document_id)
+    await decide(client, who, {"id": found["id"], "actions": []}, action="reopen")
     return (await client.get(f"/admin/notices/{found['id']}", headers=who["headers"])).json()
 
 
@@ -84,7 +85,7 @@ async def feed(client, who, **query) -> list[str]:
     return [item["title"] for item in response.json()["items"]]
 
 
-async def test_nobody_sees_a_notice_before_it_is_approved(client, sign_in, llm):
+async def test_nobody_sees_a_notice_that_was_taken_back(client, sign_in, llm):
     admin, student = await sign_in(ADMIN), await sign_in(CSE)
     notice = await upload(client, admin, text())
     assert (notice["title"], notice["venue"], notice["issuing_authority"]) == (
@@ -112,6 +113,36 @@ async def test_nobody_sees_a_notice_before_it_is_approved(client, sign_in, llm):
     llm.answer = f"Return them by {day(10)} [1]."
     reply = await ask(client, student, "when do i return library books")
     assert not reply["abstained"] and reply["citations"][0]["document_id"] == notice["document_id"]
+
+
+async def add(client, who, content: str, **fields) -> None:
+    files = {"file": ("notice.pdf", pdf([content]), "application/pdf")}
+    data = {"doc_type": "notice", **fields}
+    reply = await client.post("/admin/documents/upload", data=data, files=files, headers=who["headers"])
+    assert reply.status_code == 202, reply.text
+    assert await document_service.ingest(UUID(reply.json()["document_id"])) == "indexed"
+
+
+async def test_a_notice_is_live_once_it_is_read(client, sign_in):
+    admin, teacher, student, ece = [await sign_in(who) for who in (ADMIN, FACULTY, CSE, ECE)]
+    await add(client, teacher, text(title="Project Review"))
+    assert (await feed(client, student), await feed(client, ece)) == (["Project Review"], [])
+    # The dates were only read by the system, and that stays visible.
+    [seen] = (await client.get("/notices", headers=student["headers"])).json()["items"]
+    assert not seen["next_action"]["deadline_verified"]
+
+    # A newer version takes the place of the teacher's own notice, not of one for the whole campus.
+    await add(client, teacher, text(title="Project Review Extended", last=20))
+    assert await feed(client, student) == ["Project Review Extended"]
+    await add(client, admin, text(title="Hostel Fee Payment"))
+    await add(client, teacher, text(title="Hostel Fee Payment Extended", last=20))
+    assert "Hostel Fee Payment" in await feed(client, ece)
+
+
+async def test_the_page_never_opens_a_notice_to_more_readers(client, sign_in):
+    admin, teacher, student = [await sign_in(who) for who in (ADMIN, FACULTY, CSE)]
+    await add(client, admin, text(more="To all students."), permitted_roles="faculty")
+    assert await feed(client, teacher) == ["Library Book Return"] and await feed(client, student) == []
 
 
 async def test_a_deadline_that_was_not_confirmed_is_marked(client, sign_in):
@@ -362,8 +393,7 @@ async def test_files_dropped_into_the_inbox(client, sign_in, db, tmp_path, monke
     document = await db.scalar(select(Document))
     assert (document.source_origin, document.doc_type) == ("watched_folder", "notice")
     assert await document_service.ingest(document.id) == "indexed"
-    waiting = (await client.get("/admin/notices/pending", headers=(await sign_in(ADMIN))["headers"])).json()
-    assert [item["title"] for item in waiting["items"]] == ["Library Book Return"]
+    assert await feed(client, await sign_in(CSE)) == ["Library Book Return"]
     (folder / "same again.pdf").write_bytes((folder / "processed" / "circular.pdf").read_bytes())
     await document_service.scan_inbox(ctx)
     await document_service.scan_inbox(ctx)

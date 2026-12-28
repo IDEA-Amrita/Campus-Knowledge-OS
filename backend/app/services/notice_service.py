@@ -1,4 +1,4 @@
-"""Notices: the approval queue, versions, the personal feed, reminders and the Tamil explanation."""
+"""Notices: publishing and correcting them, versions, the personal feed, reminders and the Tamil explanation."""
 
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -95,7 +95,7 @@ async def _actions(db: AsyncSession, notice_ids: Sequence[UUID]) -> dict[UUID, l
 
 
 async def store(db: AsyncSession, document: Document, facts: dict[str, Any], pages: list[str]) -> Notice:
-    """Saves what was read as candidates. The notice stays hidden until an administrator approves it."""
+    """Saves what was read and shows the notice to its readers. An administrator can take it back and correct it."""
     existing = await db.scalar(select(Notice).where(Notice.document_id == document.id).with_for_update())
     if existing and existing.status != "pending_verification":
         raise AppError(409, "CONFLICT", "This notice was already decided")
@@ -115,35 +115,47 @@ async def store(db: AsyncSession, document: Document, facts: dict[str, Any], pag
     if facts["actions"]:
         await db.execute(insert(Action), [{**action, "notice_id": notice.id} for action in facts["actions"]])
     await find_revision(db, notice, "\n".join(pages))
-    if document.source_origin == "intranet":
-        await _publish_official(db, notice, document)
+    await _publish(db, notice, document)
     return notice
 
 
-async def _publish_official(db: AsyncSession, notice: Notice, document: Document) -> None:
-    """The college checked a circular before it put it on the intranet, so it goes live at once.
+async def _publish(db: AsyncSession, notice: Notice, document: Document) -> None:
+    """Notices go live at once: the college checked its circulars, and only staff can add others.
 
     No person confirmed the dates that were read from it, so they stay marked as unconfirmed.
     """
     scope = Audience.model_validate(notice.audience_scope)
     document.permitted_departments = scope.departments or None
-    document.permitted_roles = [*scope.roles, *STAFF]
+    # What was read from the page never opens a notice to roles its uploader left out.
+    allowed = document.permitted_roles
+    document.permitted_roles = [role for role in dict.fromkeys([*scope.roles, *STAFF]) if role in allowed] or allowed
     document.title = notice.title
-    if document.source_url:
-        # The same address holds one circular, so what was there before is replaced.
-        earlier = await db.scalar(
-            select(Notice)
-            .join(Document, Document.id == Notice.document_id)
-            .where(Document.source_url == document.source_url, Notice.id != notice.id, Notice.status == "active")
-            .order_by(Notice.created_at.desc())
-            .limit(1)
-            .with_for_update(of=Notice)
-        )
-        if earlier:
-            earlier.status, notice.supersedes_id = "superseded", earlier.id
+    if earlier := await _earlier(db, notice, document):
+        earlier.status, notice.supersedes_id = "superseded", earlier.id
     notice.status, notice.verified_at = "active", datetime.now(UTC)
-    audit.record(db, None, "notice.published", None, "notice", notice.id, source="intranet")
+    audit.record(db, None, "notice.published", None, "notice", notice.id, source=document.source_origin)
     await db.flush()
+
+
+async def _earlier(db: AsyncSession, notice: Notice, document: Document) -> Notice | None:
+    """The live notice that this one replaces."""
+    query = select(Notice).join(Document, Document.id == Notice.document_id).where(Notice.status == "active")
+    if document.source_origin == "intranet":
+        # The same address holds one circular.
+        if not document.source_url:
+            return None
+        query = query.where(Document.source_url == document.source_url, Notice.id != notice.id)
+    else:
+        # An upload replaces only an upload for the same readers, never a circular of the college.
+        if not notice.revision_candidate_id:
+            return None
+        query = query.where(
+            Notice.id == notice.revision_candidate_id,
+            Document.source_origin != "intranet",
+            Document.permitted_departments.is_not_distinct_from(document.permitted_departments),
+        )
+    query = query.order_by(Notice.created_at.desc()).limit(1).with_for_update(of=Notice)
+    return await db.scalar(query)
 
 
 def text_of(document: Document) -> str:
@@ -197,7 +209,7 @@ async def find_revision(db: AsyncSession, notice: Notice, text: str) -> None:
             return
 
 
-# --- The approval queue ----------------------------------------------------------------------------
+# --- Corrections ---------------------------------------------------------------------------------
 
 
 async def _managed(

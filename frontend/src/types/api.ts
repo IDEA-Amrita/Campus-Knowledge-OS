@@ -67,6 +67,9 @@ export interface Evidence {
   citations: Citation[];
   confidence: "high" | "medium" | "low" | null;
   suggestions: string[];
+  /** What to ask Gemini instead, when our own AI is at its limit. */
+  for_gemini?: string | null;
+  gemini_question?: string | null;
 }
 
 export interface ChatResponse extends Evidence {
@@ -234,6 +237,13 @@ export interface Reminder {
 
 export type ExamKind = "mid_semester" | "end_semester" | "lab_evaluation" | "supplementary" | "model" | "other";
 
+interface Region {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
 export interface PaperQuestion {
   id: string;
   document_id: string;
@@ -243,10 +253,13 @@ export interface PaperQuestion {
   is_or_alternative: boolean;
   has_diagram: boolean;
   scanned: boolean;
+  /** Formulas may be wrong or missing in the text. */
+  check_original: boolean;
   topic: string | null;
   unit_number: number | null;
   page_number: number;
-  bbox: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** "rest" is where a long question goes on over the page. */
+  bbox: (Region & { rest: (Region & { page: number })[] }) | null;
   subject_code: string | null;
   subject_name: string;
   branches: string[];
@@ -336,6 +349,8 @@ export interface ClassUpdate {
   posted_name: string;
   created_at: string;
   can_edit: boolean;
+  /** Added by the reader for themselves. */
+  private: boolean;
   study: { name: string; covers: string[]; done: boolean }[];
 }
 
@@ -422,4 +437,55 @@ export interface MailReport {
   published: number;
   held: { id: string; sender: string; subject: string; received_at: string; reason: string | null }[];
   senders: { address: string; trusted: boolean }[];
+}
+
+/** One topic to study. */
+export interface StudyPart {
+  key: string;
+  name: string;
+  covers: string[];
+  unit: number | null;
+  done: boolean;
+  planned_for: string | null;
+}
+
+export interface StudyTask {
+  key: string;
+  update_id: string | null;
+  kind: "evaluation" | "assignment" | "exam";
+  subject: string;
+  title: string;
+  course: string | null;
+  due: string;
+  at: string | null;
+  venue: string | null;
+  details: string | null;
+  posted_by: string;
+  private: boolean;
+  unsaid: boolean;
+  parts: StudyPart[];
+}
+
+/** Without a part it is the last day: revision and one whole paper. */
+export interface StudyStep {
+  task: string;
+  part: string | null;
+}
+
+export interface StudyBoard {
+  today: string;
+  tasks: StudyTask[];
+  days: { day: string; steps: StudyStep[] }[];
+  moved: string[];
+  needs_section: boolean;
+}
+
+export interface Practice {
+  paper: string | null;
+  items: PaperQuestion[];
+}
+
+export interface WorkedAnswer {
+  text: string;
+  notes: string[];
 }

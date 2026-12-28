@@ -24,7 +24,6 @@ from app.services.timetable_service import Week
         "explain k map simplification using previous year questions",
         "teach me sql joins from the pyq",
         "unit wise pyqs for dbms",
-        "most repeated pyqs in dbms",
         "help me with dbms pyqs",
     ],
 )
@@ -183,3 +182,24 @@ def test_the_semester_of_the_reader_is_filled_in():
     assert quick_plan.with_semester("what subjects do we have next sem", 4) == "what subjects do we have sem 5"
     assert quick_plan.with_semester("ece subjects next sem", 4) == "ece subjects next sem"
     assert quick_plan.with_semester("electives next sem", 4) == "electives next sem"
+
+
+def test_explain_using_past_questions_asks_for_a_lesson():
+    planned = Lookup(tool="papers", course="Digital Logic Design", topic="K-map", about="important_topics")
+    taught = sharpen(planned, "explain k map simplification using previous year questions")
+    assert (taught.tool, taught.topic, taught.about) == ("tutor", "K-map", None)
+    assert sharpen(planned, "which topics are asked most in digital").tool == "papers"
+
+
+@pytest.mark.parametrize(
+    ("topic", "message", "about"),
+    [
+        ("SQL vs NoSQL", "previous year questions on sql vs nosql in dbms", None),
+        ("SQL", "most asked questions on sql in dbms", "important_topics"),
+        ("Database Management Systems", "what should i focus on from database management systems", "important_topics"),
+        ("exam focus", "what should i focus on in dbms pyqs", "important_topics"),
+    ],
+)
+def test_a_named_topic_is_not_answered_with_what_is_asked_most(topic, message, about):
+    planned = Lookup(tool="papers", course="Database Management Systems", topic=topic, about="important_topics")
+    assert sharpen(planned, message).about == about

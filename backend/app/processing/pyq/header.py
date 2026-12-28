@@ -6,6 +6,9 @@ from typing import Any
 from app.services.programmes import ALIASES
 
 _CODE = re.compile(r"\b(\d{2}[A-Z]{2,4})[ -]?(\d{3}[A-Z]?)\b")
+# "23Hindi 230" is the course 23HIN230, and nothing else on the paper names it.
+_LANGUAGE = re.compile(r"\b(\d{2})\s?(HINDI|MALAYALAM|TAMIL|SANSKRIT|HIN|MAL|TAM|SAN)\s?(\d{3})\b", re.IGNORECASE)
+_LANGUAGES = {"HIN": "Hindi", "MAL": "Malayalam", "TAM": "Tamil", "SAN": "Sanskrit"}
 # Papers from before 2015 have codes without a year, such as CSE201.
 _OLD_CODE = re.compile(
     r"\b(?!(?:PART|MAX|TIME|PAGE|ROLL|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|YEAR|SEM)\b)"
@@ -136,6 +139,10 @@ def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
     header = header[:30]
     printed, hints = "\n".join(header), re.sub(r"%20|_", " ", hints)
     code = name = None
+    header = [_LANGUAGE.sub(lambda found: f"{found[1]}{found[2][:3].upper()}{found[3]}", line) for line in header]
+    language = _LANGUAGE.search(f"{printed}\n{hints}")
+    printed = "\n".join(header)
+    hints = _LANGUAGE.sub(lambda found: f"{found[1]}{found[2][:3].upper()}{found[3]}", hints)
     for text in (printed, hints.upper()):
         if found := _CODE.search(text) or _OLD_CODE.search(text):
             code = "".join(found.groups())
@@ -152,6 +159,8 @@ def read_header(header: list[str], hints: str = "") -> dict[str, Any]:
                 ]
                 name = next((value for text in around if (value := _name(text))), None)
                 break
+    if language and (name is None or name.lower().startswith("set ")):
+        name = _LANGUAGES[language[2][:3].upper()]
     # "Introduction to Electrical and Electronics Engineering" is a course here, not a branch.
     branches = _branches(printed.replace(name, " ") if name else printed)
     return {

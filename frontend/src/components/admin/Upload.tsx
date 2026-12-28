@@ -39,9 +39,7 @@ export function Upload({ onAdded }: { onAdded: () => void }) {
       const text = result.duplicate
         ? "This file was already added, so nothing changed."
         : kind === "notice"
-          ? teaches
-            ? "Added. Students see it once your department administrator approves it."
-            : "Added. Once it is read, approve it under Check notices."
+          ? "Added. Students see it once it is read, usually within a minute."
           : "Added. It becomes searchable when its status is Ready.";
       setNote({ good: true, text });
       form.reset();

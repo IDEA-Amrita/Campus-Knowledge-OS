@@ -28,16 +28,25 @@ _PART = re.compile(r"^\s*(?:part|section)\s*[-\u2013\u2014:]?\s*(?:[a-e]|i{1,3}|
 _NOISE = re.compile(
     r"^\s*(?:(?:R\s+)?page\s*\d+(?:\s*of\s*\d+)?|R|\d+\s*/\s*\d+|-?\s*\d{1,2}\s*-?|[*_\-\u2013\u2014=\s.]+|p\.?\s?t\.?\s?o\.?"
     r"|answer\s+(?:all|any)\b.*|\(?\s*(?:turn over|contd\.?.*)\s*\)?|\W*end of (?:question )?paper\W*|roll\s*no.*"
-    r"|marks?|q\.?\s*no\.?.*marks.*)\s*$",
+    r"|commented\s+\[.*|marks?|q\.?\s*no\.?.*marks.*)\s*$",
     re.IGNORECASE,
 )
 # Tables printed after the questions, such as the marks for each course outcome.
 _CLOSING = re.compile(
-    r"^\W*(?:course\s+outcomes?\s*/\s*bloom.*|co\s+marks\s+btl\s+marks|bloom.?s\s+taxonomy\s+levels?\b.*"
+    r"^\W*(?:(?:table\s*\d+\s*:\s*)?course\s+outcomes?\s*/\s*bloom.*|co\s+(?:marks\s+)?(?:btl|bl)\s+marks|mark\s+distribution\s+table|"
+    r"bloom.?s\s+taxonomy\s+levels?\b.*"
     r"|(?:evaluation\s+scheme|rubrics?)\W*)$",
     re.IGNORECASE,
 )
-_TIMES = re.compile(r"\b(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2})\s*=\s*(\d{1,3})(?!\d)")
+_TIMES = re.compile(r"\b(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2}(?:\.5)?)\s*=\s*(\d{1,3})(?!\d)")
+# The sign is lost in some papers: "Part A (10  7 = 70 Marks)".
+_TIMES_LOST = re.compile(
+    r"[\[(]\s*(\d{1,2})(?:\s*[^\w\s+/=.-]+\s*|\s+)(\d{1,2})\s*=\s*(\d{1,3})\s*(?:marks?)?\s*[\])]", re.I
+)
+_SECTION = re.compile(
+    r"^\s*(?:I{1,3}|IV|V|part\b.{0,12}|section\b.{0,12})\s*[.):]?\s+.*(?:[\[(]|:)\s*(\d{1,3})\s*marks?\s*[\])]?\W*$",
+    re.I,
+)
 _EACH = re.compile(r"\beach\s+(?:question\s+)?carr(?:y|ies)\s+(\d{1,2}|two|three|four|five|ten)\s*marks?", re.I)
 _WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
 # Course outcome and Bloom level labels, such as [CO1] [BTL3], stand beside the marks.
@@ -50,10 +59,10 @@ _LABEL = (
 _LABELLED = re.compile(rf"(?:^|\s|(?<=[\])])|(?<=\d)(?=\[|CO))(?:{_LABEL}[\s,;|.]*)+$")
 _LABELLED_MARKS = re.compile(rf"(?:^|\s)(?:{_LABEL}[\s,;|.]*)+\s(\d{{1,2}})$")
 # "[7+4+3+6 = 20]" and "[5 x 2 = 10]" say the sum themselves.
-_NUMBERS = r"\d{1,2}(?:\.[05])?(?:\s*(?:[Mm]arks?)?\s*\+\s*\d{1,2}(?:\.[05])?)*"
+_NUMBERS = r"\d{1,2}(?:\.[05])?(?:\s*(?:[Mm](?:arks?)?)?\s*\+\s*\d{1,2}(?:\.[05])?)*"
 _MARKS = re.compile(
     r"(?:^|\s|(?<=[.?:;)\]]))(?:[\[(](?:[\d\s+*x\u00d7.()]*=)?"
-    rf"\s*({_NUMBERS})\s*-?\s*(?i:m|marks?)?\.?\s*[\])]|(\d{{1,2}})\s*(?:M|[Mm]arks?))[\s.]*$"
+    rf"\s*({_NUMBERS})\s*-?\s*(?i:m|marks?)?\.?\s*[\])]{{1,2}}|(\d{{1,2}})\s*(?:M|[Mm]arks?))[\s.]*$"
 )
 _GLUED = re.compile(r"[\[(]\s*(\d{1,2})\s*marks?\s*[\])][\s.]*$", re.IGNORECASE)  # "Show it in a sketch(2marks)"
 _RULE = re.compile(
@@ -64,6 +73,68 @@ _FIGURE_WORDS = re.compile(
     r"|\b(?:following|above)\s+(?:figure|graph|circuit|tree|diagram|table|network|automaton)\b",
     re.IGNORECASE,
 )
+
+
+# "1a." and "1b)" are the parts of question 1.
+_WITH_LETTER = re.compile(
+    r"^\s*(?:Q\s*\.?\s*)?(\d{1,2})\s*\.?\s*(?:([a-hA-H])\s*[).:]|\(\s*([a-hA-H])\s*\))(?=\s*\S)\s*(.*)$"
+)
+# Other ways to write "[2] [CO02] [BTL 2]".
+_INSIDE = re.compile(r"([\[(])\s*(\d{1,2}(?:\.[05])?)\s*(?:[Mm](?:arks?)?)?\s*[:;,|\-]?\s*(?=(?:CO|BTL)\s*\d)")
+_LISTED = re.compile(r"\[\s*(\d{1,2}\s*[Mm](?:arks?)?(?:\s*,\s*\d{1,2}\s*[Mm](?:arks?)?)+)\s*\]")
+_PRODUCT = re.compile(
+    r"[\[(]\s*(\d{1,2}(?:\s*\+\s*\d{1,2})*\s*\+\s*)?(\d{1,2})\s*[*x\u00d7]\s*(\d{1,2})\s*[\])](?=\W*(?:[\[(]?\s*(?:CO|BTL)|$))"
+)
+_LEVEL_ALONE = re.compile(
+    r"((?:[\[(]\s*\d[\dMm.+\s]*(?:arks?)?\s*[\])]|(?<!BTL)\s\d{1,2})\s*[\[(]?\s*COO?\s*\d[\d\s,CO]*[\])]?)"
+    r"\s*[\[(]\s*([1-6])\s*[\])]\s*$"
+)
+_ALL_ALONE = re.compile(r"(?:^|\s)(\d{1,2})\s*\[\s*([1-6])\s*\]\s*\[\s*([1-6])\s*\]\s*$")
+
+
+# "[[BTL3]", "(CO1:BTL2)", "[BTL: 1;2 & 3]", "[CO 02 03]", "[BTL Level 3]" and "BTL[5]".
+_LABEL_GROUP = re.compile(
+    r"[\[({]{1,2}\s*((?:COO?|C0|BTL|BT|BL)(?=[\s:.\d-])(?:COO?|C0|BTL|BT|BL|[Ll]evels?|and|[\d\s:;,.&/-])*)[\])}]{1,2}"
+    r"|(?<!\w)((?:CO|BTL)\s*)[\[(]\s*(\d(?:\s*[,&]\s*\d)*)\s*[\])]"
+)
+_ONE_KIND = re.compile(r"(CO|C0|BT|BL)(?:O|L)?((?:(?!CO|C0|BT|BL).)*)", re.DOTALL)
+
+
+_HALF = re.compile(r"(\d*)\s*\u00bd")
+# "(2.5 marks each, total 10 marks)", "(20 marks - 2 marks each)", "[BTL2]5 marks]" and "5x2 marks".
+_IN_ALL = re.compile(r"[\[(][^\[\]()]*\beach\b[^\[\]()]*\btotal\s*:?\s*(\d{1,2})\s*marks?\s*[\])]", re.I)
+_WITH_EACH = re.compile(r"[\[(]\s*(\d{1,2})\s*marks?\s*[-,:\u2013]\s*[\d.]+\s*(?:marks?)?\s*each\s*[\])]", re.I)
+_UNOPENED = re.compile(r"(?<=\])\s*(\d{1,2})\s*marks?\s*\]", re.I)
+_TIMES_MARKS = re.compile(r"(?:^|(?<=\s))(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2})\s*marks?(?=\W*(?:[\[(]|$))", re.I)
+_LEVEL_BARE = re.compile(r"(?<=\s)(\d{1,2})\s+CO\s*0?(\d)\s+([1-6])\s*$")  # "5 CO01 1"
+_ZERO = re.compile(r"(?<=\s)0([1-9])(?=\s*(?:[\[(]?\s*CO|$))")  # "05 CO01 BTL1"
+_ROMAN_ALONE = re.compile(r"^(?:(\d{1,2})\s+)?(i{1,3}|iv|v)\s+(?=[A-Z][a-z])")  # "1 i Find ..." and "ii Compute ..."
+
+
+def _plain_labels(found: re.Match[str]) -> str:
+    kinds = []
+    for kind, rest in _ONE_KIND.findall(found[1] or f"{found[2]}{found[3]}"):
+        numbers = ",".join(str(int(number)) for number in re.findall(r"\d+", rest) if int(number))
+        kinds.append(f"[{'CO' if kind in ('CO', 'C0') else 'BTL '}{numbers}]" if numbers else "")
+    return f" {' '.join(filter(None, kinds))} " if any(kinds) else found[0]
+
+
+def _tidy(text: str) -> str:
+    """The marks and labels of a line in the way most papers write them."""
+    text = _HALF.sub(lambda found: f"{found[1] or '0'}.5", text)
+    for whole in (_IN_ALL, _WITH_EACH, _UNOPENED):
+        text = whole.sub(r" [\1]", text)
+    text = _TIMES_MARKS.sub(lambda found: f"[{int(found[1]) * int(found[2])}]", text)
+    text = _INSIDE.sub(r"\1\2] \1", text)
+    if _LABEL_GROUP.search(text):
+        text = " ".join(_LABEL_GROUP.sub(_plain_labels, text).split())
+    text = _LEVEL_BARE.sub(r"[\1] [CO\2] [BTL \3]", text)
+    text = _ZERO.sub(r"\1", text)
+    text = _ROMAN_ALONE.sub(lambda found: f"{found[1] + '. ' if found[1] else ''}({found[2]}) ", text)
+    text = _LISTED.sub(lambda found: f"[{'+'.join(re.findall(r'[0-9]+', found[1]))}]", text)
+    text = _PRODUCT.sub(lambda found: f"[{_sum(found[1] or '') + int(found[2]) * int(found[3]):g}]", text)
+    text = _LEVEL_ALONE.sub(r"\1 [BTL \2]", text)
+    return _ALL_ALONE.sub(r" [\1] [CO\2] [BTL \3]", text)
 
 
 INDENT, LIST_INDENT = 28, 14
@@ -77,11 +148,13 @@ class _Node:
     label: str
     choice: bool = False
     # Marks printed for every question of its part of the paper.
-    usual_marks: int | None = None
+    usual_marks: float | None = None
     part: int = 0
     lines: list[Line] = field(default_factory=list)
-    marks: int | None = None
-    printed: list[tuple[int, bool]] = field(default_factory=list)  # Each number, and if a course outcome is beside it.
+    marks: float | None = None
+    printed: list[tuple[float, bool]] = field(
+        default_factory=list
+    )  # Each number, and if a course outcome is beside it.
     listed: bool = False  # Whether it holds a numbered list of its own.
     parts: list["_Node"] = field(default_factory=list)
 
@@ -97,11 +170,11 @@ class _Node:
         return self.parts[-1].deepest() if self.parts else self
 
 
-def _sum(numbers: str) -> int:
-    return round(sum(map(float, re.findall(r"\d+(?:\.\d)?", numbers))))
+def _sum(numbers: str) -> float:
+    return sum(map(float, re.findall(r"\d+(?:\.\d)?", numbers)))
 
 
-def _total(printed: list[tuple[int, bool]], way: str) -> int:
+def _total(printed: list[tuple[float, bool]], way: str) -> float:
     """A question can carry marks after each of its steps, and their total besides. The total is the largest number,
     or the one beside the course outcome, or there is none."""
     if way == "sum":
@@ -111,11 +184,12 @@ def _total(printed: list[tuple[int, bool]], way: str) -> int:
     return max(numbers) if len(numbers) > 2 and 2 * max(numbers) == sum(numbers) else sum(numbers)
 
 
-def _marked(text: str, bare: bool = True) -> tuple[str, int | None]:
+def _marked(text: str, bare: bool = True) -> tuple[str, float | None]:
     """The text without the marks and labels at its end, and the marks. "Bare" marks stand there without brackets."""
     if bare and (found := _LABELLED_MARKS.search(text)):
         return text[: found.start()].rstrip(), int(found[1])
-    labelled, marks = False, None
+    labelled = False
+    marks: float | None = None
     for _ in range(3):
         if found := _LABELLED.search(text):
             text, labelled = text[: found.start()].rstrip(), True
@@ -123,7 +197,12 @@ def _marked(text: str, bare: bool = True) -> tuple[str, int | None]:
             text, marks = text[: found.start()].rstrip(), _sum(found[1] or found[2])
         elif marks is None and (found := _GLUED.search(text)):
             text, marks = text[: found.start()].rstrip(), int(found[1])
-        elif bare and marks is None and labelled and (found := re.search(r"(?<![=+\-\u2212*/<>,])\s([1-9]\d?)$", text)):
+        elif (
+            bare
+            and marks is None
+            and labelled
+            and (found := re.search(r"(?:^|(?<![=+\-\u2212*/<>,])\s)([1-9]\d?)$", text))
+        ):
             text, marks = text[: found.start()].rstrip(), int(found[1])
     return text, marks
 
@@ -161,10 +240,11 @@ class _Reader:
         self.way = way
         self.questions: list[_Node] = []
         self.header: list[str] = []
-        self.usual_marks: int | None = None
+        self.usual_marks: float | None = None
         self.part = 0
         self.left = 0.0  # Where the first question begins.
-        self.sums: dict[int, tuple[int, int]] = {}  # "5 x 12 = 60" above a part, as it is printed.
+        self.sums: dict[int, tuple[int, float]] = {}  # "5 x 12 = 60" above a part, as it is printed.
+        self.totals: dict[int, int] = {}  # "Multiple choice questions (25 marks)", for all of them together.
         self.new_part = False
         self.after_or = False
         self.closed = False
@@ -172,7 +252,7 @@ class _Reader:
         self.lettered_q = False  # Whether the questions are written "Q1", so a bare number is something else.
 
     def read(self, line: Line) -> None:
-        text = line.text.strip()
+        text = _tidy(line.text.strip())
         if _CLOSING.match(text):
             self.closed = True
             return
@@ -182,13 +262,21 @@ class _Reader:
                 self.header.append(text)
             return
         # Bold digits in formulas are characters of their own.
-        times = _TIMES.search(unicodedata.normalize("NFKC", text))
+        shown = unicodedata.normalize("NFKC", text)
+        times = _TIMES.search(shown)
+        if times is None and (lost := _TIMES_LOST.search(shown)) and int(lost[1]) * int(lost[2]) == int(lost[3]):
+            times = lost
+        if times is None and not _NUMBER.match(text) and (whole := _SECTION.match(shown)):
+            self.usual_marks, self.new_part, self.closed = None, True, False
+            self.part += 1
+            self.totals[self.part] = int(whole[1])
+            return
         if _PART.match(text) or (times and len(text) < 60 and not _NUMBER.match(text)):
-            right = times is not None and int(times[1]) * int(times[2]) == int(times[3])
-            self.usual_marks, self.new_part = int(times[2]) if times and right else None, True
+            right = times is not None and int(times[1]) * float(times[2]) == int(times[3])
+            self.usual_marks, self.new_part = float(times[2]) if times and right else None, True
             self.part += 1
             if times and right:
-                self.sums[self.part] = (int(times[1]), int(times[2]))
+                self.sums[self.part] = (int(times[1]), float(times[2]))
             self.closed = False
             return
         if self.closed:
@@ -201,6 +289,7 @@ class _Reader:
         if (
             _START.match(text)
             and len(self.questions) <= 8
+            and not any(question.usual_marks for question in self.questions)
             and not any(node.marks is not None for question in self.questions for node in question.walk())
         ):
             self.header += [line.text for question in self.questions for line in question.every_line()]
@@ -216,7 +305,7 @@ class _Reader:
         elif _NOISE.match(text):
             return
         else:
-            text = self._question(text, line.box[0])
+            text = self._question(self._without_number(text, line), line.box[0])
         if not self.questions:
             self.header.append(text)
             return
@@ -234,9 +323,19 @@ class _Reader:
                 text, marks = shorter, own
             elif len(before) > 1 and node.marks is not None and sum(before) == marks:
                 marks = 0
-            node.printed.append((marks, _LABELLED.search(line.text.rstrip()) is not None))
+            node.printed.append((marks, _LABELLED.search(_tidy(line.text.strip())) is not None))
             node.marks = _total(node.printed, self.way)
         node.lines.append(Line(text, line.page, line.box, line.confidence))
+
+    def _without_number(self, text: str, line: Line) -> str:
+        """ "1b. ..." as "b. ..." once question 1 has begun, and "1a. ..." as "1. a. ..."."""
+        if not (found := _WITH_LETTER.match(text)):
+            return text
+        letter, number = (found[2] or found[3]).lower(), int(found[1])
+        current = self.questions[-1] if self.questions else None
+        if current and int(current.label) == number and letter == _next_letter(current.parts):
+            return f"{letter}. {found[4]}"
+        return f"{number}. {letter}. {found[4]}" if letter == "a" else text
 
     def _add(self, siblings: list[_Node], label: str) -> None:
         siblings.append(_Node(label, self.after_or, self.usual_marks, self.part))
@@ -260,6 +359,11 @@ class _Reader:
                 for question in mine:
                     if question.usual_marks == second:
                         question.usual_marks = first
+        for part, total in self.totals.items():
+            mine = [question for question in self.questions if question.part == part]
+            if mine and total % len(mine) == 0 and not any(node.printed for one in mine for node in one.walk()):
+                for question in mine:
+                    question.usual_marks = total // len(mine)
 
     def _question(self, text: str, left: float = 0) -> str:
         if not self.questions:
@@ -271,7 +375,8 @@ class _Reader:
         if self.lettered_q and not with_q:
             return text
         value, rest = int(found[1]), found[2]
-        if self.questions and re.match(r"[a-z]{2}", rest):
+        in_column = self.usual_marks is not None and abs(left - self.left) < 2 and _NUMBER.match(text) is not None
+        if self.questions and not in_column and re.match(r"[a-z]{2}", rest):
             return text  # "... from (0,\n3) to (2, 3)" goes on with a sentence.
         current = self.questions[-1] if self.questions else None
         number = int(current.label) if current else 0
@@ -362,7 +467,7 @@ class _Piece:
     label: str | None
     before: list[Line]  # Words printed above the parts, which each part needs to be understood.
     choice: bool
-    marks: int | None
+    marks: float | None
 
     @property
     def text(self) -> str:
@@ -381,12 +486,12 @@ def _complete(node: _Node) -> None:
         open_parts[0].marks = rest
 
 
-def _worth(node: _Node) -> int:
+def _worth(node: _Node) -> float:
     return max(node.marks or 0, sum(_worth(part) for part in node.parts))
 
 
 def _pieces(question: _Node, way: str) -> list[_Piece]:
-    def marks_of(node: _Node) -> int | None:
+    def marks_of(node: _Node) -> float | None:
         return next((inner.marks for inner in reversed(list(node.walk())) if inner.marks is not None), None)
 
     # Marks on numbered steps above the parts would be lost if only the parts were kept.
@@ -428,15 +533,32 @@ def _pieces(question: _Node, way: str) -> list[_Piece]:
     return pieces
 
 
-def _region(own: list[Line], figures: list[Box], below: float | None) -> tuple[Box, bool]:
+def _region(own: list[Line], figures: list[Box], below: float | None, from_top: bool = False) -> tuple[Box, bool]:
     """The band of the page from the first line of a question to its last line or picture, and whether it has one."""
     boxes = [line.box for line in own if line.page == own[0].page]
     top, limit = min(box[1] for box in boxes), below if below is not None else float("inf")
-    drawn = [box for box in figures if box[1] >= top - 4 and box[3] <= limit + 4]
+    drawn = [box for box in figures if (from_top or box[1] >= top - 4) and box[3] <= limit + 4]
     boxes += drawn
     left, right, bottom = min(b[0] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
-    region = (max(left - 10, 0), max(top - 6, 0), right + 10, bottom + 6)
+    region = (max(left - 10, 0), max(min(box[1] for box in boxes) - 6, 0), right + 10, bottom + 6)
     return (round(region[0], 1), round(region[1], 1), round(region[2], 1), round(region[3], 1)), bool(drawn)
+
+
+SIDES = ("x0", "y0", "x1", "y1")
+
+
+def _over_the_page(own: list[Line], after: list[_Piece], pages: PaperPages) -> tuple[list[dict[str, float]], bool]:
+    """Where a question goes on after its first page, and whether there is a picture."""
+    rest, drawn = [], False
+    for page in sorted({line.page for line in own} - {own[0].page}):
+        lines = [line for line in own if line.page == page]
+        last = max(line.box[3] for line in lines)
+        starts = [line.box[1] for piece in after for line in piece.node.every_line()[:1] if line.page == page]
+        below = min((top for top in starts if top >= last - 2), default=None)
+        box, more = _region(lines, pages.figures.get(page, []), below, from_top=True)
+        rest.append({"page": page, **dict(zip(SIDES, box, strict=True))})
+        drawn = drawn or more
+    return rest, drawn
 
 
 # What a set says before its first question, when it is one exercise with a story instead of separate questions.
@@ -498,6 +620,10 @@ def _read(lines: list[Line]) -> tuple[list[_Piece], list[str]]:
     return min(readings, key=lambda reading: abs(sum(piece.marks or 0 for piece in reading[0]) - (maximum or 0)))
 
 
+_OPEN_LABEL = re.compile(r"[\[(]\s*(?:(?:CO|BTL)[^\])]*|\d{1,2}\s*)$")
+_LABEL_REST = re.compile(r"^\s*(?:BTL|CO|Level|[Mm]arks?|M)?[\d\s,&-]{0,8}[\])](?:\s*[\[(]\s*(?:CO|BTL)[^\])]*[\])])*")
+
+
 def _rejoined(lines: list[Line]) -> list[Line]:
     """Marks that were broken over two lines, "[8" and "Marks]", come together again."""
     found: list[Line] = []
@@ -507,6 +633,12 @@ def _rejoined(lines: list[Line]) -> list[Line]:
             if cut := re.search(r"\s*[\[(]\s*[\d\s+.]{1,12}-?\s*$", before.text):
                 found[-1] = Line(before.text[: cut.start()], before.page, before.box, before.confidence)
                 line = Line(f"{cut[0].strip()} {line.text.strip()}", line.page, line.box, line.confidence)
+        elif found and _OPEN_LABEL.search(found[-1].text) and (rest := _LABEL_REST.match(line.text)):
+            before = found[-1]
+            found[-1] = Line(f"{before.text} {rest[0].strip()}", before.page, before.box, before.confidence)
+            line = Line(line.text[rest.end() :], line.page, line.box, line.confidence)
+            if not line.text.strip():
+                continue
         found.append(line)
     return found
 
@@ -516,14 +648,16 @@ def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
     heads = _running_heads(pages)
     lines = [line for line in pages.lines if line.text.strip() and _pattern(line.text) not in heads]
     lines = _rejoined(lines)
+    closing = [line for line in lines if _CLOSING.match(line.text.strip())]
     pieces, header = _sets(lines) or _read(lines)
-    pieces = [piece for piece in pieces if re.search(r"[A-Za-z]{2}", piece.text)]
+    pieces = [piece for piece in pieces if re.search(r"[A-Za-z]{2}|[\u0900-\u0dff]", piece.text)]
     found: list[dict[str, Any]] = []
     for position, piece in enumerate(pieces):
         # The words above the parts belong to the picture of each part.
         own = [*piece.before, *piece.node.every_line()]
         page = own[0].page
         box, drawn = None, False
+        rest: list[dict[str, float]] = []
         if pages.heights:
             last = max(line.box[3] for line in own if line.page == page)
             later = [
@@ -532,18 +666,23 @@ def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
                 for line in other.node.every_line()[:1]
                 if line.page == page and line.box[1] >= last - 2
             ]
+            # The table of marks after the last question is no figure of it.
+            later += [line.box[1] for line in closing if line.page == page and line.box[1] >= last - 2]
             box, drawn = _region(own, pages.figures.get(page, []), min(later, default=None))
+            rest, more = _over_the_page(own, pieces[position + 1 :], pages)
+            drawn = drawn or more
         sure = [line.confidence for line in own if line.confidence is not None]
         found.append(
             {
                 "question_number": piece.number,
                 "sub_question": piece.label,
                 "question_text": piece.text,
-                "marks": piece.marks,
+                "marks": None if piece.marks is None else int(piece.marks + 0.5),
+                "exact_marks": piece.marks,
                 "is_or_alternative": piece.choice,
                 "has_diagram": drawn or _FIGURE_WORDS.search(piece.text) is not None,
                 "page_number": page,
-                "bbox": dict(zip(("x0", "y0", "x1", "y1"), box, strict=True)) if box else None,
+                "bbox": {**dict(zip(SIDES, box, strict=True)), **({"rest": rest} if rest else {})} if box else None,
                 "ocr_confidence": round(sum(sure) / len(sure), 1) if sure else None,
             }
         )

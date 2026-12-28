@@ -2,7 +2,9 @@
 
 import { ExternalLink, LoaderCircle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Cuttings } from "@/components/papers/Cuttings";
 import { origin } from "@/components/papers/Question";
+import { WorkedAnswer } from "@/components/papers/WorkedAnswer";
 import { api } from "@/lib/api";
 import { usePageImage } from "@/lib/usePageImage";
 import type { PaperQuestion, PaperQuestionDetail } from "@/types/api";
@@ -12,8 +14,6 @@ export function Printed({ question, onClose }: { question: PaperQuestion; onClos
   const box = question.bbox;
   const [whole, setWhole] = useState(!box);
   const [detail, setDetail] = useState<PaperQuestionDetail | null>(null);
-  const region = box && !whole ? [box.x0, box.y0, box.x1, box.y1].join(",") : undefined;
-  const { image, error } = usePageImage(question.document_id, question.page_number, region);
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -40,20 +40,10 @@ export function Printed({ question, onClose }: { question: PaperQuestion; onClos
           </button>
         </header>
         <div className="min-h-32 overflow-auto p-4">
-          {error ? (
-            <p role="alert" className="text-sm text-bad">
-              {error}
-            </p>
-          ) : image ? (
-            // eslint-disable-next-line @next/next/no-img-element -- a private picture held in memory
-            <img
-              src={image}
-              alt={whole ? `Page ${question.page_number} of the paper` : `Question ${question.number} as printed`}
-              className="rise w-full rounded-lg border border-line bg-white"
-            />
-          ) : (
-            <LoaderCircle className="mx-auto my-10 animate-spin text-soft" aria-label="Loading picture" />
-          )}
+          {whole ? <WholePage question={question} /> : <Cuttings question={question} />}
+          <div className="mt-4">
+            <WorkedAnswer question={question} />
+          </div>
         </div>
         <footer className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line px-4 py-3 text-sm text-soft">
           {box && (
@@ -71,5 +61,21 @@ export function Printed({ question, onClose }: { question: PaperQuestion; onClos
         </footer>
       </div>
     </dialog>
+  );
+}
+
+function WholePage({ question }: { question: PaperQuestion }) {
+  const { image, error } = usePageImage(question.document_id, question.page_number);
+  if (error) {
+    return (
+      <p role="alert" className="text-sm text-bad">
+        {error}
+      </p>
+    );
+  }
+  if (!image) return <LoaderCircle className="mx-auto my-10 animate-spin text-soft" aria-label="Loading picture" />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- a private picture held in memory
+    <img src={image} alt={`Page ${question.page_number} of the paper`} className="rise w-full rounded-lg border border-line bg-white" />
   );
 }

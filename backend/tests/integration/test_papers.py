@@ -82,6 +82,8 @@ async def test_a_topic_is_found_across_years_and_branches(client, sign_in):
         ({"limit": 5, "offset": 10}, 12),
     ):
         assert (await search(client, student, **{**base, **asked}))["total"] == total, asked
+    # The papers of a code that was named lead, whatever newer ones there are of the same course.
+    assert (await search(client, student, query="15cse301"))["items"][0]["academic_year"] == 2021
     listed = await client.get("/pyq/papers", params={"subject": "dbms"}, headers=student["headers"])
     assert [(item["academic_year"], item["questions"]) for item in listed.json()["items"]] == [
         (2023, 4),
@@ -177,7 +179,7 @@ async def test_a_word_file_is_read_as_a_paper_only(client, sign_in, tmp_path):
     assert refused.status_code >= 400
 
 
-async def test_the_chat_lists_questions_without_a_model(client, sign_in):
+async def test_the_chat_lists_questions_without_a_model(client, sign_in, llm):
     admin, student = await sign_in(ADMIN), await sign_in(CSE)
     assert (
         "No question papers" in (await ask(client, student, "previous year questions on deadlock"))["abstention_reason"]
@@ -186,7 +188,10 @@ async def test_the_chat_lists_questions_without_a_model(client, sign_in):
     reply = await ask(client, student, "previous year questions on deadlock in dbms")
     assert not reply["abstained"] and "Explain deadlock prevention." in reply["answer"]
     assert [source["page"] for source in reply["citations"]] == [1]
-    assert "no question" in (await ask(client, student, "pyq on photosynthesis"))["abstention_reason"].lower()
+    # Even when the planning model would rather make some up.
+    llm.plan = {"question": "photosynthesis", "lookups": [{"tool": "tutor", "topic": "photosynthesis"}]}
+    none = await ask(client, student, "pyq on photosynthesis")
+    assert "no question" in none["abstention_reason"].lower() and none["suggestions"]
 
 
 async def test_papers_dropped_into_the_folder(tmp_path, monkeypatch, db):
@@ -329,7 +334,7 @@ async def test_a_topic_is_taught_with_real_questions_only(client, sign_in, llm, 
     # A lesson is no list to choose from, but its questions can be solved by number.
     llm.answer = "Simply put, both wait."
     simpler = await say("explain it more simply", taught["conversation_id"])
-    assert simpler["intent"] == "tutor" and "both wait" in simpler["answer"]
+    assert simpler["intent"] == "tutor" and "both wait" in simpler["answer"] and simpler["for_gemini"] is None
 
     llm.plan = {"question": "Teach zymurgy", "lookups": [{"tool": "tutor", "topic": "zymurgy"}]}
     without = await say("teach me zymurgy using pyqs")
@@ -349,7 +354,8 @@ async def test_a_topic_is_taught_with_real_questions_only(client, sign_in, llm, 
 
     llm.answer = None
     llm.plan = {"question": "Teach yodelling", "lookups": [{"tool": "tutor", "topic": "yodelling"}]}
-    assert (await say("teach me yodelling"))["abstained"]
+    full = await say("teach me yodelling")
+    assert full["abstained"] and "Teach yodelling" in full["for_gemini"]
 
 
 async def test_a_message_about_nothing_gets_no_campus_facts(client, sign_in, llm):

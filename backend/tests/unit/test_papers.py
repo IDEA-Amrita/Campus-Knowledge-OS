@@ -5,11 +5,11 @@ import pytest
 
 from app.processing.pyq.boundary_detector import split_paper
 from app.processing.pyq.header import papers_in, read_header
-from app.processing.pyq.lines import _HOLDS, _POWER, Line, PaperPages, read_lines
+from app.processing.pyq.lines import _HOLDS, _POWER, Line, PaperPages, _whole, read_lines
 from app.processing.pyq.pipeline import _drop_impossible
 from app.processing.pyq.topic_tagger import Unit, tag
-from app.services.pyq_service import _nothing, _plain
-from app.services.quick_plan import _papers
+from app.services.pyq_service import _nothing, _plain, is_doubtful
+from app.services.quick_plan import _from_a_course, _papers
 
 
 def paper(text: str, *later: str) -> PaperPages:
@@ -292,6 +292,11 @@ def test_topics_come_from_the_syllabus():
     [
         ("dbms 2022 question paper", {"query": "dbms", "paper_year": 2022}),
         ("previous year questions on deadlocks in os", {"query": "deadlocks in os"}),
+        ("past questions in deep learning", {"query": "deep learning"}),
+        ("dbms previous year questions from 1998", {"query": "dbms", "paper_year": 1998}),
+        ("engineering physics - a 2022 question paper", {"query": "engineering physics - a", "paper_year": 2022}),
+        ("past questions in cyber forensics", {"query": "cyber forensics"}),
+        ("dbms 2023 endsem questions", {"query": "dbms", "paper_year": 2023, "exam_type": "end_semester"}),
         ("show me pyqs", {}),
         ("cse end sem question papers for data structures", {"query": "data structures", "programme": "CSE", "exam_type": "end_semester"}),
         ("pyq from unit 3 of dbms", {"query": "dbms", "unit": 3}),
@@ -463,9 +468,155 @@ def test_a_reply_without_questions_names_only_close_courses():
 def test_impossible_marks_are_dropped():
     def after(maximum, *marks):
         questions = [{"marks": value, "is_or_alternative": False} for value in marks]
-        _drop_impossible(questions, maximum)
+        _drop_impossible(questions, sum(filter(None, marks)), maximum)
         return [question["marks"] for question in questions]
 
     assert after(100, 123, 10) == [None, 10]
     assert after(50, 40, 10) == [40, 10]  # A lab paper can have one large question.
     assert after(None, 123) == [123]
+
+
+def test_questions_that_lost_a_formula_are_named():
+    assert is_doubtful("Minimize the function in the interval .")
+    assert is_doubtful("Let f(x) = x^2 on the plane.")
+    assert not is_doubtful("Explain two phase locking. Which problem is it a part of?")
+
+
+def test_more_spellings_of_marks_and_labels():
+    marks = [
+        question[2]
+        for question in read(
+            """Answer all questions
+1. Define wellness. [2M:CO01:BTL2]
+2. Describe a stack. [7] [CO 02 03] [BTL 3 and 4]
+3. State the law. [3 marks] [CO1] [BTL: 1;2 & 3]
+4. Explain views. [4 Marks][CO01][[BTL3]
+5. Discuss the ledger. 10 Marks(CO1)(BTL-3)
+6. Find the slope. [4M,1M,3M][CO 02][BTL 4]
+7. Write a note on roads. 05 CO01 BTL1
+8. Name the parts of an engine. [7\u00bd] [CO01] [BTL2]
+9. Write about proteins. [1] [CO03][2]
+10. Compare the pumps. [2+4*2] [CO02][BTL6]
+11. Explain the clock. [CO01][BTL2]5 Marks]
+12. Answer the following. (2.5 Marks each, Total 10 Marks) [CO3 - BTL2]
+13. Explain the valve. 5 CO04 2"""
+        )
+    ]
+    assert marks == [2, 7, 3, 4, 10, 8, 5, 8, 1, 10, 5, 10, 5]
+
+
+def test_letters_glued_to_the_number_are_parts_of_one_question():
+    assert [
+        question[:3]
+        for question in read(
+            """Answer all questions
+1a. Define a signal. [4] [CO1]
+1b. Define a system. [6] [CO1]
+2a) Define noise. [3] [CO1]
+2b) Define gain. [7] [CO1]
+3. Define power. [5] [CO1]"""
+        )
+    ] == [
+        ("1a", "Define a signal.", 4),
+        ("1b", "Define a system.", 6),
+        ("2a", "Define noise.", 3),
+        ("2b", "Define gain.", 7),
+        ("3", "Define power.", 5),
+    ]
+
+
+def test_marks_printed_for_a_whole_part():
+    marks = [
+        question[2]
+        for question in read(
+            """I Multiple choice questions: (4 Marks)
+1. Pick a stack.
+2. Pick a queue.
+3. Pick a tree.
+4. Pick a graph.
+Part B (2 \uf0b4 8 = 16 marks)
+5. Explain sorting in detail.
+6. explain hashing in detail."""
+        )
+    ]
+    assert marks == [1, 1, 1, 1, 8, 8]
+
+
+def test_a_question_that_goes_on_over_the_page_keeps_both_parts():
+    pages = PaperPages(heights=[800, 800])
+    for page, top, text in (
+        (1, 700, "1. Explain the pumping lemma for regular languages"),
+        (2, 60, "and use it to show that this language is not regular. [10]"),
+        (2, 200, "2. Define a regular grammar. [2]"),
+    ):
+        pages.lines.append(Line(text, page, (60, top, 500, top + 12), None))
+    [first, second], _ = split_paper(pages)
+    assert first["marks"] == 10 and [part["page"] for part in first["bbox"]["rest"]] == [2]
+    assert first["bbox"]["rest"][0]["y1"] < 200 and "rest" not in second["bbox"]
+
+
+def test_halves_of_a_letter_can_be_stored():
+    assert _whole("\ud835\udc65 = 1") == "\U0001d465 = 1"
+    _whole("\ud835 = 1").encode()
+
+
+def test_a_language_paper_is_read_in_its_own_letters():
+    pages = PaperPages()
+    pages.lines = [
+        Line(text, 1)
+        for text in (
+            "23Hindi 230-Set 1",
+            "Duration: 3 hours Maximum marks: 100",
+            "I. \u092a\u094d\u0930\u0936\u094d\u0928 [CO01 BTL 3]2x2=4",
+            "1. \u092d\u093e\u0937\u093e \u0915\u094d\u092f\u093e \u0939\u0948?",
+            "2. \u0915\u092b\u0928 \u0915\u094d\u092f\u093e \u0939\u0948?",
+        )
+    ]
+    questions, header = split_paper(pages)
+    assert [question["marks"] for question in questions] == [2, 2]
+    facts = read_header(header)
+    assert (facts["subject_code"], facts["subject_name"]) == ("23HIN230", "Hindi")
+
+
+def test_the_table_of_marks_is_no_figure_of_the_last_question():
+    pages = PaperPages(heights=[800], figures={1: [(60, 330, 500, 480)]})
+    for top, text in (
+        (100, "1. Define a stack. [5]"),
+        (200, "2. Define a queue. [5]"),
+        (300, "Course Outcome /Bloom's Taxonomy Level (BTL) Mark Distribution Table"),
+        (320, "CO Marks BTL Marks"),
+    ):
+        pages.lines.append(Line(text, 1, (60, top, 500, top + 12), None))
+    [_, last], _ = split_paper(pages)
+    assert last["has_diagram"] is False and last["bbox"]["y1"] < 230
+
+
+def test_symbols_of_an_own_font_are_doubtful():
+    assert is_doubtful("Minimize the function f ( x ) \uf03d 10 \uf02b x")
+    assert not is_doubtful("Realize a 16X1 multiplexer using only 4X1 multiplexers.")
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("unit 2 questions from dbms", {"unit": 2, "course": "dbms"}),
+        ("give me unit iv qns of digital electronics", {"unit": 4, "course": "digital electronics"}),
+        ("10 mark questions from machine learning", {"marks": 10, "course": "machine learning"}),
+        ("important topics for daa midsem", {"about": "important_topics", "course": "daa", "exam_type": "midterm"}),
+        ("i want qns from transaction in dbms", {"query": "transaction in dbms"}),
+        ("most repeated pyqs in dbms", {"about": "important_topics", "course": "dbms"}),
+        ("questions on deadlocks in operating systems", {"query": "deadlocks in operating systems"}),
+        ("questions on deadlocks", None),
+        ("10 mark questions from unit 2 dbms", {"marks": 10, "unit": 2, "course": "dbms"}),
+        ("10 mark questions from unit 2 of os", {"marks": 10, "unit": 2, "course": "os"}),
+        ("10 mark questions from unit 2", None),
+        ("give me practice questions on dbms", None),
+        ("important topics for tomorrow", None),
+        ("i want questions from that topic", None),
+        ("unit 2 questions from dbms with answers", None),
+        ("important questions for my exam", None),
+    ],
+)
+def test_past_questions_of_a_course_need_no_model(message, expected):
+    found = _from_a_course(message)
+    assert (found and found.model_dump(exclude_defaults=True, exclude={"tool"})) == expected

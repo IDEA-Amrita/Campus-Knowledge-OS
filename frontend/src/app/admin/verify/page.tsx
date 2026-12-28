@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { AppShell } from "@/components/layout/AppShell";
 import { Queue } from "@/components/notices/Queue";
 
-export const metadata: Metadata = { title: "Check notices" };
+export const metadata: Metadata = { title: "Manage notices" };
 
 export default function VerifyPage() {
   return (

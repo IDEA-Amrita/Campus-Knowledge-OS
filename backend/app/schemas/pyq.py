@@ -35,6 +35,15 @@ class Region(BaseModel):
     y1: float
 
 
+class PageRegion(Region):
+    page: int
+
+
+class QuestionRegion(Region):
+    # Where the question goes on when it is longer than its page.
+    rest: list[PageRegion] = Field(default_factory=list)
+
+
 class QuestionItem(BaseModel):
     id: UUID
     paper_id: UUID
@@ -46,10 +55,12 @@ class QuestionItem(BaseModel):
     has_diagram: bool
     # Read by OCR, so letters and symbols may be wrong.
     scanned: bool
+    # Formulas may be wrong or missing in the text.
+    check_original: bool = False
     topic: str | None
     unit_number: int | None
     page_number: int
-    bbox: Region | None
+    bbox: QuestionRegion | None
     subject_code: str | None
     subject_name: str
     branches: list[str]

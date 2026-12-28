@@ -40,6 +40,11 @@ class PaperPages:
 Word = tuple[Box, str, float | None]
 
 
+def _whole(text: str) -> str:
+    """Some fonts give a mathematical letter as two halves, which nothing can store."""
+    return text.replace("\x00", "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def rows(words: Iterable[Word], page: int) -> list[Line]:
     """Words at the same height form a line, so marks in the margin stay with their question."""
     grouped: list[list[Word]] = []
@@ -57,7 +62,7 @@ def rows(words: Iterable[Word], page: int) -> list[Line]:
         boxes, sure = [item[0] for item in group], [item[2] for item in group if item[2] is not None]
         lines.append(
             Line(
-                " ".join(item[1] for item in group).replace("\x00", ""),
+                _whole(" ".join(item[1] for item in group)),
                 page,
                 (
                     min(b[0] for b in boxes),
@@ -146,7 +151,9 @@ def _figures(page: pymupdf.Page) -> list[Box]:
     return [(r.x0, r.y0, r.x1, r.y1) for r in kept]
 
 
-def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
+def read_lines(path: Path, mime_type: str, ocr_max_pages: int, by_sight: bool = False) -> PaperPages:
+    """The lines of a paper. "By sight" recognises every page, for papers whose questions are pictures between typed
+    numbers."""
     result = PaperPages()
     if mime_type.startswith("text/"):
         content = path.read_text(encoding="utf-8", errors="replace")
@@ -165,9 +172,11 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
             raise ExtractionError(f"The PDF has {pdf.page_count} pages, which is too many for one question paper")
         for number, page in enumerate(pdf, 1):
             result.heights.append(page.rect.height)
-            words = _typed_words(page)
+            words = [] if by_sight else _typed_words(page)
             # The letters of some papers are drawn as shapes, which only a look at the picture can read.
-            if sum(len(word[1]) for word in words) < MIN_LETTERS and (page.get_images() or page.get_drawings()):
+            if by_sight or (
+                sum(len(word[1]) for word in words) < MIN_LETTERS and (page.get_images() or page.get_drawings())
+            ):
                 words = []
                 try:
                     if len(result.ocr_pages) < ocr_max_pages:

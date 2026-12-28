@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.documents import close_renderer
 from app.api.v1.router import router
 from app.core.config import get_settings
 from app.core.database import get_engine
@@ -13,6 +12,7 @@ from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.core.redis import get_redis
 from app.services.document_service import close_pool
+from app.services.pictures import close_renderer
 
 
 @asynccontextmanager

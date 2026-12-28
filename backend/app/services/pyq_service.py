@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Text, and_, cast, func, insert, or_, select, text, true
+from sqlalchemy import ColumnElement, Text, and_, case, cast, func, insert, literal, or_, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -23,7 +23,7 @@ from app.schemas.pyq import (
     PaperSearch,
     QuestionDetail,
     QuestionItem,
-    Region,
+    QuestionRegion,
     SubjectChoice,
     TopicCount,
 )
@@ -45,7 +45,8 @@ CANDIDATES = 60
 # Measured with the real model: relevant passages score 0.67 and up, unrelated ones 0.62 and down.
 CLOSE = 0.65
 SAME_COURSE = 0.85
-MOST_COURSES = 25  # In a reply. More of them are a table nobody reads.
+MOST_COURSES = 25
+OWN_BRANCH_YEARS = 2  # In a reply. More of them are a table nobody reads.
 IN_CHAT = 8
 EACH_UNIT = 3
 MIN_NAME_SIMILARITY = 0.6
@@ -58,7 +59,19 @@ CHECK_FORMULAS = (
 
 
 def has_formulas(text: str) -> bool:
-    return re.search(r"[\U0001d400-\U0001d7ff\u2211\u222b^]", text) is not None
+    # The last ranges are symbols of a font of their own, which nobody else can read.
+    return re.search(r"[\U0001d400-\U0001d7ff\u2211\u222b^\ue000-\uf8ff\ufffd]", text) is not None
+
+
+# "In the interval ." has lost its formula, which was a picture or drawn with shapes.
+_GAP = re.compile(
+    r"\b(?:interval|functions?|matri(?:x|ces)|equations?|integral|expression|signal|by|from|of|is) [.,;](?=\s|$)"
+)
+
+
+def is_doubtful(text: str) -> bool:
+    """Whether the reader should look at the printed question too."""
+    return has_formulas(text) or _GAP.search(text) is not None
 
 
 def name_of(paper: PyqPaper) -> str:
@@ -226,10 +239,11 @@ def _item(question: PyqQuestion, paper: PyqPaper) -> QuestionItem:
         is_or_alternative=question.is_or_alternative,
         has_diagram=question.has_diagram,
         scanned=question.ocr_confidence is not None,
+        check_original=is_doubtful(question.question_text),
         topic=question.topic_tag,
         unit_number=question.unit_number,
         page_number=question.page_number,
-        bbox=Region.model_validate(question.bbox) if question.bbox else None,
+        bbox=QuestionRegion.model_validate(question.bbox) if question.bbox else None,
         subject_code=paper.subject_code,
         subject_name=paper.subject_name,
         branches=_branches(paper),
@@ -239,6 +253,26 @@ def _item(question: PyqQuestion, paper: PyqPaper) -> QuestionItem:
 
 
 Row = tuple[PyqQuestion, PyqPaper, Document]
+
+
+def item(row: Row) -> QuestionItem:
+    return _item(row[0], row[1])
+
+
+async def of_paper(db: AsyncSession, user: CurrentUser, paper_id: UUID) -> list[Row]:
+    """All questions of one paper in printed order."""
+    rows = await db.execute(
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), PyqPaper.id == paper_id)
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqQuestion.position)
+    )
+    return [row._tuple() for row in rows]
+
+
+_CODE = re.compile(r"\b(?:\d{2})?[A-Z]{3}\d{3}\b")
 
 
 async def _find(
@@ -267,7 +301,10 @@ async def _find(
         total = (
             await db.scalar(select(func.count()).select_from(base.with_only_columns(PyqQuestion.id).subquery())) or 0
         )
-        order = (PyqPaper.academic_year.desc(), PyqPaper.subject_name, PyqPaper.id, PyqQuestion.position)
+        order: list[Any] = [PyqPaper.academic_year.desc(), PyqPaper.subject_name, PyqPaper.id, PyqQuestion.position]
+        # A course keeps its name under several codes. When one was named, its papers come first.
+        if named := _CODE.search((asked.subject or asked.query).upper()):
+            order.insert(0, PyqPaper.subject_code.is_distinct_from(named[0]))
         rows = [row._tuple() for row in await db.execute(base.order_by(*order).limit(asked.limit).offset(asked.offset))]
     return rows, total, course, await _topics(db, rules) if course else []
 
@@ -285,6 +322,10 @@ async def on_topic(db: AsyncSession, user: CurrentUser, course: str, names: Sequ
     named = [row for row in found.values() if any(_says(row[0].question_text, name) for name in names)]
     others = [row for row in found.values() if all(row is not other for other in named)]
     return (named + others)[:limit]
+
+
+async def of_unit(db: AsyncSession, user: CurrentUser, course: str, unit: int, limit: int) -> list[Row]:
+    return (await _find(db, user, PaperSearch(subject=course[:255], unit_number=unit, limit=limit)))[0]
 
 
 async def course_named(db: AsyncSession, user: CurrentUser, name: str) -> str | None:
@@ -324,22 +365,30 @@ async def about(db: AsyncSession, user: CurrentUser, names: Sequence[str], cours
 
 def _says(text: str, name: str) -> bool:
     plain = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
-    words = [word.removesuffix("s") for word in re.findall(r"[a-z0-9]+", name.lower()) if word not in ("of", "the")]
+    words = [
+        word.removesuffix("s") if len(word) > 3 else word
+        for word in re.findall(r"[a-z0-9]+", name.lower())
+        if word not in ("of", "the")
+    ]
     return bool(words) and all(re.search(rf"\b{word}" + (r"\b" if len(word) < 3 else ""), plain) for word in words)
 
 
 async def newest(db: AsyncSession, user: CurrentUser, course: str, lab: bool) -> tuple[PyqPaper, Document] | None:
-    """The latest paper of a course to practise with. A lab evaluation is only like another one."""
+    """The latest paper of a course to practise with, rather one of the reader's own branch when it is not much older.
+    A lab evaluation is only like another one."""
     name = _course(course, await _subjects(db, user))
     if name is None:
         return None
     kind = PyqPaper.exam_type == "lab_evaluation"
+    own = (
+        case((_of_branches([user.department_code]), OWN_BRANCH_YEARS), else_=0) if user.department_code else literal(0)
+    )
     row = (
         await db.execute(
             select(PyqPaper, Document)
             .join(Document, Document.id == PyqPaper.document_id)
             .where(reader_scope(user), func.lower(PyqPaper.subject_name) == name.lower(), kind if lab else ~kind)
-            .order_by(PyqPaper.academic_year.desc(), PyqPaper.exam_type != "end_semester", PyqPaper.id)
+            .order_by((PyqPaper.academic_year + own).desc(), PyqPaper.exam_type != "end_semester", PyqPaper.id)
             .limit(1)
         )
     ).first()
@@ -353,7 +402,10 @@ async def _ranked(db: AsyncSession, base: Any, query: str, course: str | None) -
     await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
     distance = PyqQuestion.embedding.cosine_distance(vector).label("distance")
     every_word = func.plainto_tsquery("english", query)
-    has_words = PyqQuestion.search.op("@@")(every_word)
+    has_words: ColumnElement[bool] = PyqQuestion.search.op("@@")(every_word)
+    if course:
+        # The topic of the syllabus that a question belongs to, which its own words may not name.
+        has_words = or_(has_words, func.to_tsvector("english", PyqQuestion.topic_tag).op("@@")(every_word))
     base = base.add_columns(distance, has_words.label("has_words"))
     by_meaning = base.order_by(distance).limit(CANDIDATES)
     by_words = (
@@ -505,6 +557,8 @@ _OF_THE_CAMPUS = re.compile(
 _TO_LEARN = re.compile(
     r"\b(?:teach|explain|quiz|practi[cs]e|solve|calculate|roadmap|projects?|prepare|study|learn|tips|plan)\b"
 )
+# "Explain k maps using previous year questions" wants a lesson, not a list.
+_LESSON = re.compile(r"(?:(?:please|pls|can you|could you|now) )*(?:teach|explain)\b")
 # The curricula print the credits of the plain degree only.
 _ON_TOP = re.compile(r"\b(?:honou?rs?|minors?|dual degree)\b")
 
@@ -520,12 +574,18 @@ def sharpen(wanted: Lookup, message: str) -> Lookup:
         if wanted.course and _GRADED.search(text):
             return Lookup(tool="courses", course=wanted.course, programme=wanted.programme, about="evaluation")
         return Lookup(tool="search", query=message, area="campus")
+    if wanted.tool == "papers" and wanted.topic and _LESSON.match(text):
+        return wanted.model_copy(update={"tool": "tutor", "about": None})
     if wanted.tool in ("papers", "tutor") and _LOST.search(text) and wanted.course:
         return wanted.model_copy(update={"tool": "tutor", "topic": None, "about": None})
     if wanted.tool in ("papers", "tutor") and (_BY_UNIT.search(text) or _IMPORTANT.search(text)):
         changed = {"tool": "papers", "about": "by_unit" if _BY_UNIT.search(text) else "important_topics"}
         if wanted.about is None and wanted.course is None and wanted.topic:
             changed |= {"course": wanted.topic}
+    elif wanted.tool == "papers" and wanted.about and wanted.course and wanted.topic:
+        # A topic that the message names is wanted itself, not a list of what is asked most.
+        if _says(text, wanted.topic) and course_score(wanted.topic, None, wanted.course) < SAME_COURSE:
+            changed = {"about": None}
     if (wanted.tool == "papers" or changed) and (marks := _MARKS.search(text)):
         changed["marks"] = _NUMBERS.get(marks[1]) or int(marks[1])
     return wanted.model_copy(update=changed)
@@ -710,13 +770,15 @@ async def held(db: AsyncSession, user: CurrentUser, message: str) -> Found | Non
 async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     """Questions in words, copied from the papers, so no language model is needed."""
     branch = match_programme(wanted.programme, ALIASES) if wanted.programme else None
+    # A model may write "22" for the year.
+    year = wanted.paper_year if wanted.paper_year and 1980 <= wanted.paper_year <= 2100 else None
     asked = PaperSearch(
         query=(wanted.topic or wanted.query or "")[:300],
         subject=wanted.course,
         exam_type={"midterm": "mid_semester", "end_semester": "end_semester"}.get(wanted.exam_type or ""),
         branches=[branch] if branch else [],
-        year_from=wanted.paper_year,
-        year_to=wanted.paper_year,
+        year_from=year,
+        year_to=year,
         unit_number=wanted.unit,
         marks_min=wanted.marks,
         marks_max=wanted.marks,

@@ -1,6 +1,6 @@
 # Evaluation
 
-Measured on 26 December 2026 on a laptop, with 499 documents loaded: 332 campus pages, 152 curricula and 15 notices that wait for approval.
+Measured on a laptop between 26 and 29 December 2026. The latest runs had 3,928 documents loaded: 334 campus pages, 152 curricula, 16 notices and 3,426 question papers of the campus archive.
 
 ## Questions with known answers
 
@@ -33,6 +33,20 @@ Most of the 8 misses were "busy" messages. In two, loosely related pages were qu
 
 The miss was a lesson that ran into its length limit. The limit was raised and the question answered correctly when asked again, but the set was not run again after that. Lessons are checked for a few words only, not for correctness: a wrong step was seen in one of them.
 
+**On 29 December**, with the whole archive loaded and past questions answered without a language model where the records are enough:
+
+| Question set | Passed |
+|---|---|
+| `campus_benchmark` | 14 of 14 |
+| `curriculum_benchmark` | 60 of 60 |
+| `m1_benchmark` | 43 of 43 |
+| `place_benchmark` (where things are) | 14 of 14 |
+| `pyq_benchmark` (past questions) | 20 of 20 |
+| `student_benchmark` | 14 of 14 |
+| `short_benchmark` | 24 of 25 |
+
+Five questions failed on the way, for four faults, which were corrected before these runs: a named course code didn't lead, a unit was ignored next to the marks, a lesson and a topic were taken for a list of what is asked most, and made-up examples were given for a year without papers. One expected answer was widened, because SQL is asked more often than transactions now that all papers are loaded. The miss in `short_benchmark` is "is computer networks hard": the reply says that the documents don't state it, but it is written as an answer and not as a refusal.
+
 ## Targets
 
 The table describes the first runs.
@@ -48,7 +62,8 @@ The table describes the first runs.
 | Documents shown to someone who may not see them | 0 | 0 in the access tests | Yes |
 | Notice ready to be checked after it is added | under 60 s | Median 18 s, longest 56 s, over 15 notices | Yes |
 | Changed notices recognised | 100% | 20 of 20 cases | Yes |
-| Question papers, DBMS and DSA | 3 years, 2 branches | No real papers loaded yet | **No** |
+| Question papers, DBMS and DSA | 3 years, 2 branches | 7 years, 5 branches | Yes |
+| Questions about real papers, checked by eye against the originals | | 20 of 20 | |
 
 **Courses.** The scheme tables of the handbook were read a second time by another method and compared with the stored records:
 
@@ -63,13 +78,16 @@ The course type (core, professional elective, open elective) wasn't part of this
 
 **Smoke test, 27 December.** Questions were made at random from the stored records (credits, hours, syllabus, semesters, timetables, labs, teachers, exam dates), and the answers of the exact lookups were compared with those records. The last two runs asked 847 questions. None got a wrong fact. In 5 the assistant asked which of two teachers with like names was meant, 3 asked for the degree, 4 found no syllabus, 1 phrase that is no person's name was read as a course, and 45 were left to the language model. About 240 more in students' own words checked which step takes each question and what the exact lookups reply. About 90 went through the whole app, follow-ups included, before the free AI allowance of the day was used up, so written answers were tested less than exact ones. The faults that were found and corrected are in the tests.
 
+**Smoke test, 29 December.** Two new sets of 830 questions made from the records, now also about past questions, places, walking, the shuttle, food, classes, events and notices, got no wrong fact. 32 were left to the language model, 3 were answered with "not found" and 4 asked which one was meant. One of the "not found" replies was a fault (a course name lost its last letter) and was corrected. In plain requests for past questions (by unit, marks, topic, year), the share that needs a language model fell from about two thirds to almost none.
+
 ## Automated tests
 
-739 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+803 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
 
 ## What these numbers don't show
 
-- 117 questions are a small sample, and the system was improved while using them. New kinds of questions will do worse.
+- 190 questions are a small sample, and the system was improved while using them. New kinds of questions will do worse.
 - The free AI services allow a limited number of answers a day. When that was used up on 25 December, 7 of the 43 general questions failed: most with a "busy" message, the rest with a labelled quotation in place of a written answer.
-- Question papers were tested with made-up papers only. The real ones can be reached only from the campus network.
+- In 3,031 of the 3,333 question papers that print a maximum (91%), the marks that were read add up to it. In the others a mark or a question is wrong or missing. Formulas that are pictures are lost from the text, so the printed question is one click away. 4 papers could not be read at all.
+- The 20 questions about papers were also used to find faults, and all of them are on DBMS or data structures.
 - The notice times are for one notice after another, on one laptop. No load test was done.

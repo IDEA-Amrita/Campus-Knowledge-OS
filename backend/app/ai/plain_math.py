@@ -21,6 +21,7 @@ _MATRIX = re.compile(r"\\begin\{[a-z]*matrix\}((?:(?!\\begin).)*?)\\end\{[a-z]*m
 _THINKING = re.compile(
     r"\bwait\b[,.:!]|\blet(?:'s| us| me) (?:re-?check|recalculate|re-?compute)|\bactually, ", re.IGNORECASE
 )
+_FENCED = re.compile(r"(```.*?```)", re.DOTALL)
 _CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
 
 
@@ -53,8 +54,33 @@ def _plain(text: str) -> str:
     return re.sub(r"\\([{}%_&#])", r"\1", text)
 
 
+_BREAK = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
+_STEPS = re.compile(r"^\|\s*(?:step|no\.?|#)\s*\|[^|\n]*\|[ \t]*\n\|[\s:|-]+\|[ \t]*\n((?:\|.*(?:\n|$))+)", re.I | re.M)
+_ROW = re.compile(r"\|\s*(?:step\s*)?\**(\d+)[.):]?\**\s*\|(.*)\|\s*", re.IGNORECASE)
+
+
+def _steps(found: re.Match[str]) -> str:
+    """A table of steps as a numbered list. Long sentences in narrow cells are hard to read."""
+    lines = []
+    for line in found[1].splitlines():
+        row = _ROW.fullmatch(line)
+        if row is None:
+            return found[0]
+        first, *more = [piece.lstrip("\u2022- ").strip() for piece in _BREAK.split(row[2]) if piece.strip()] or [""]
+        lines += [f"{row[1]}. {first}", *(f"   - {piece}" for piece in more)]
+    return "\n".join(lines) + "\n"
+
+
+def _without_html(text: str) -> str:
+    text = _STEPS.sub(_steps, text)
+    return "\n".join(
+        _BREAK.sub("; " if line.startswith("|") else "\n", line).replace("; \u2022 ", "; ") for line in text.split("\n")
+    )
+
+
 def readable(text: str) -> str:
     """Leaves code as it is."""
+    text = "".join(part if part.startswith("```") else _without_html(part) for part in _FENCED.split(text))
     if "\\" not in text and "$" not in text:
         return text
     return "".join(part if part.startswith("`") else _plain(part) for part in _CODE.split(text))
@@ -63,4 +89,6 @@ def readable(text: str) -> str:
 def is_messy(text: str) -> bool:
     """Formulas that could not be turned into text, or a draft that argues with itself."""
     words = _CODE.sub("", text)
+    if any(line.count("\\n") > 2 for line in _FENCED.sub("", text).splitlines()):
+        return True  # A drawing squeezed into one line.
     return bool(_COMMAND.search(words) or _THINKING.search(words))

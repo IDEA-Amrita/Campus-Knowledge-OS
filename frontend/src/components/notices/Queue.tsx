@@ -9,8 +9,8 @@ import { announceCounts } from "@/lib/useCounts";
 import type { NoticeStatus, Page, PendingNotice } from "@/types/api";
 
 const views: { status: NoticeStatus; name: string; empty: string }[] = [
-  { status: "pending_verification", name: "To check", empty: "Nothing is waiting. New notices appear here once they are read." },
   { status: "active", name: "Live", empty: "No notice is live yet." },
+  { status: "pending_verification", name: "Taken back", empty: "No notice was taken back." },
   { status: "superseded", name: "Replaced", empty: "No notice was replaced yet." },
   { status: "rejected", name: "Rejected", empty: "No notice was rejected." },
 ];
@@ -59,8 +59,8 @@ export function Queue() {
   }
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-      <h1 className="text-2xl font-semibold tracking-tight">Check notices</h1>
-      <p className="mt-1 text-[15px] text-soft">Students see a notice only after you compare it with the original and approve it.</p>
+      <h1 className="text-2xl font-semibold tracking-tight">Manage notices</h1>
+      <p className="mt-1 text-[15px] text-soft">New notices go live by themselves. If one is wrong, take it back, correct it and publish it again.</p>
       <div role="group" aria-label="Show" className="mt-6 flex w-fit max-w-full overflow-x-auto rounded-lg border border-line p-0.5">
         {views.map((item) => (
           <button

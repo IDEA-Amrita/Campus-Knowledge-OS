@@ -104,7 +104,7 @@ function Decided({ notice, onDecided }: { notice: NoticeReview; onDecided: () =>
             disabled={busy}
             className="press mt-6 rounded-lg border border-line px-4 py-2 text-sm hover:bg-hover disabled:opacity-60"
           >
-            {notice.status === "active" ? "Take back and check again" : "Check again"}
+            {notice.status === "active" ? "Take back and correct" : "Check again"}
           </button>
           {notice.status === "active" && (
             <p className="mt-2 text-sm text-soft">
@@ -441,7 +441,7 @@ function Editor({ notice, onDecided }: { notice: NoticeReview; onDecided: () => 
               className="press flex items-center gap-2 rounded-lg bg-accent px-4 py-2 font-medium text-on-accent hover:bg-accent-strong disabled:opacity-60"
             >
               {busy && <LoaderCircle size={15} className="animate-spin" />}
-              Approve
+              Publish
             </button>
             <button type="button" onClick={() => setRejecting(true)} className="press rounded-lg px-4 py-2 hover:bg-hover">
               Reject

@@ -19,7 +19,7 @@ const states = {
 } as const;
 
 const noticeStates = {
-  pending_verification: ["To check", "text-warn"],
+  pending_verification: ["Taken back", "text-warn"],
   active: ["Live", "text-good"],
   superseded: ["Replaced", "text-soft"],
   rejected: ["Rejected", "text-soft"],

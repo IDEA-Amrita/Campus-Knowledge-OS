@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from difflib import get_close_matches
+from functools import lru_cache
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -24,7 +25,7 @@ from app.core.config import get_settings
 from app.core.redis import get_redis
 from app.models import CampusChunk, Document
 from app.schemas.auth import CurrentUser
-from app.services import currency
+from app.services import currency, place_service
 from app.services.lookup_service import Found, evidence_from, listed
 from app.services.rbac import reader_scope
 from app.services.search_service import Evidence
@@ -479,6 +480,14 @@ def _named_day(text: str, today: date) -> tuple[date | None, str | None]:
     return (today, "today") if re.search(r"\btoday\w*|\btonight\b", text) else (None, None)
 
 
+@lru_cache
+def _hostel_words() -> set[str]:
+    """All hostels have the same menu, so the name of one is no dish."""
+    names = [name for place in place_service.campus().places.values() if place.kind == "hostel" for name in place.aka]
+    others = {"boys", "boy", "girls", "girl", "ladies", "mens", "gents"}
+    return set(words_of(" ".join(names).lower())) - _MESS_FILLER | others
+
+
 async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) -> Found | None:
     text = " ".join(message.lower().replace("\u2019", "").replace("'", "").split())
     meals = [meal for meal in MEALS if re.search(rf"\b{meal[:5].lower()}\w*\b", text)]
@@ -508,7 +517,11 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
                 menu[name] = ({head.strip(): _dishes(dishes) for head, _, dishes in cells}, page)
     if document is None or not menu:
         return None
-    wanted = [word for word in words_of(text) if word not in _MESS_FILLER]
+    hostels = _hostel_words()
+    if alike := re.search(r"\b(?:same|different|differs?|common)\b", text):
+        text = re.sub(r"\b(?:same|different|differs?|common|all|every|each|other)\b", " ", text)
+    here = bool(alike or hostels & set(words_of(text)))
+    wanted = [word for word in words_of(text) if word not in _MESS_FILLER | hostels]
     title = document.title or document.filename
     year = currency.year_of(title, document.source_url)
     note = f"This is the {year} mess menu, so check with the mess if it has changed." if year else ""
@@ -517,7 +530,8 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
         held = [f"{name}: {meal}: {menu[name][0][meal]}" for name in names if name in menu for meal in menu[name][0]]
         page = next(iter(menu.values()))[1]
         evidence = evidence_from(document, page, "Mess menu", "\n".join(held))
-        return Found([evidence], direct="\n".join([*lines, *(["", note] if note else [])]), settled=True)
+        below = " ".join([*(["The menu is the same in all hostels."] if here else []), *([note] if note else [])])
+        return Found([evidence], direct="\n".join([*lines, *(["", below] if below else [])]), settled=True)
 
     if wanted:
         served = [

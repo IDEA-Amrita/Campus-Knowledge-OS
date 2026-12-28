@@ -92,7 +92,11 @@ Database changes are applied before the new version starts.
 
 - `https://SITE/api/v1/health` shows the state of the database, the queue and the worker. `degraded` means that the worker isn't running, so new documents wait.
 - `docker compose logs -f backend worker` shows one line per request. Passwords, tokens and questions are not logged.
-- The **Audit log** page shows who signed in, added or approved something.
+- The **Audit log** page shows who signed in, added or changed something.
+
+## When the campus sites can't be reached from Docker
+
+The intranet and the question paper archive use addresses that start with `172.17`, which Docker also takes for its own network. Containers then can't reach them, although the computer can. Add `"bip": "192.168.200.1/24"` to Docker's `daemon.json` (any private range that your network doesn't use) and restart Docker.
 
 ## Limits to know about
 

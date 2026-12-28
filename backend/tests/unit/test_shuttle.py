@@ -8,8 +8,8 @@ MORNING = datetime(2026, 12, 28, 11, 0)
 EVENING = datetime(2026, 12, 28, 16, 0)
 
 
-def ask(message: str, now: datetime = MORNING, previous: dict | None = None, off: bool = False) -> str:
-    found = shuttle_service.asked_about(message, previous, now, off)
+def ask(message: str, now: datetime = MORNING, previous: dict | None = None) -> str:
+    found = shuttle_service.asked_about(message, previous, now)
     assert found and found.direct, message
     return found.direct
 
@@ -53,12 +53,13 @@ def test_the_whole_schedule_and_the_stops() -> None:
     assert "no stop named after Main Canteen" in ask("shuttle to main canteen")
 
 
-def test_days_that_are_not_printed_are_not_guessed() -> None:
+def test_it_runs_every_day() -> None:
     sunday = ask("does the shuttle run on sunday")
-    assert "doesn't say" in sunday
+    assert "runs every day" in sunday and "first at **9:35 AM**, last at **4:40 PM**" in sunday
     assert "|" not in sunday
-    assert "doesn't say" in ask("next shuttle", off=True)
-    assert "doesn't say" not in ask("next shuttle")
+    assert "runs every day" in ask("shuttle timings on sunday") and "|" in ask("shuttle timings on sunday")
+    assert "the last shuttle is at" in ask("last shuttle on sunday")
+    assert "every day" not in ask("next shuttle")
 
 
 def test_a_follow_up() -> None:

@@ -64,7 +64,7 @@ function Row({ item, classes, own, past, onChanged }: { item: ClassUpdate; class
       {item.details && <p className="mt-1.5 text-sm">{item.details}</p>}
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 text-sm text-soft">
         <span>
-          {own ? "" : `${className(item)}. `}Posted by {item.posted_name}
+          {item.private ? "Added by you. Only you see it." : `${own ? "" : `${className(item)}. `}Posted by ${item.posted_name}`}
         </span>
         {item.can_edit && !past && (
           <>
@@ -72,7 +72,7 @@ function Row({ item, classes, own, past, onChanged }: { item: ClassUpdate; class
               Change
             </button>
             <button onClick={() => void takeBack()} className={`press rounded px-1 py-0.5 hover:underline ${asking ? "font-medium text-bad" : ""}`}>
-              {asking ? "Take it back for everyone?" : "Take back"}
+              {item.private ? (asking ? "Remove it?" : "Remove") : asking ? "Take it back for everyone?" : "Take back"}
             </button>
           </>
         )}
@@ -138,8 +138,8 @@ export function ClassUpdates() {
           ))}
         </div>
         {student && !past && data && data.items.length > 0 && (
-          <Link href={`/assistant?${new URLSearchParams({ q: "Make a study plan for my upcoming evaluations" })}`} className="press flex items-center gap-2 rounded-lg px-2 py-1 text-sm text-accent hover:bg-tint">
-            <Sparkles size={15} aria-hidden /> Make a study plan
+          <Link href="/study" className="press flex items-center gap-2 rounded-lg px-2 py-1 text-sm text-accent hover:bg-tint">
+            <Sparkles size={15} aria-hidden /> Plan and study
           </Link>
         )}
       </div>

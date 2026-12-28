@@ -118,7 +118,7 @@ _PERMISSION = re.compile(
 _PAPERS = re.compile(
     r"\b(?:pyqs?|p\.y\.q|(?:previous|prev|past|last|old)[\s-]*(?:years?'?s?)?[\s-]*(?:exam )?"
     r"(?:questions?(?: ?papers?)?|papers?|qps?)|question ?papers?|qps?|(?<=sem )papers?|(?<=semester )papers?"
-    r"|(?<=term )papers?|(?<=exam )papers?|(?<=\b20\d\d )(?:questions?|papers?)|(?<=\bsem )questions?"
+    r"|(?<=term )papers?|(?<=exam )papers?|(?<=\b20\d\d )(?:questions?|papers?)|(?<=sem )questions?"
     r"|(?<=semester )questions?|(?<=term )questions?)\b"
 )
 # Asking about the papers, and not for questions from them.
@@ -131,8 +131,8 @@ _MORE_THAN_A_LIST = re.compile(
     r"|if|should|must|best|good|enough|only|not|no|don'?t|without|between|vs|versus|and then|summar\w*|notes?)\b"
 )
 _PAPER_WORDS = re.compile(
-    r"\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is|are|was"
-    r"|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from|regarding"
+    r"(?<!- )\b(?:show|give|get|find|see|list|want|need|have|share|send|tell|search|me|us|i|you|can|could|do|does|is|are"
+    r"|was|were|there|any|all|some|the|a|an|please|pls|plz|what|which|came|come|asked|ask|exams?|on|about|from|regarding"
     r"|related to|with|subject|course|topics?|questions?)\b"
 )
 _FINAL_PROJECT = re.compile(r"\b(?:final[\s-]+year|major|main|capstone) projects?\b")
@@ -143,23 +143,85 @@ _WRITTEN_OUT = re.compile(r"\b(mechanical|chemical|aerospace|computer science)(?
 _SHORT = {"mechanical": "mech", "chemical": "chem", "aerospace": "aero", "computer science": "cse"}
 
 
+_LEARNING = re.compile(r"\b(?:machine|deep|reinforcement|statistical|federated)[\s-]+learning\b")
+
+_QUESTIONS = r"(?:questions?|qns?|qs|pyqs?)"
+_ASKED_FOR = (
+    r"(?:(?:please |pls |can you |could you )?(?:give|show|get|list|find|tell|send|i want|i need|want|need|what are)"
+    r"(?: me| us)? )?(?:the |all |some |any |few |a few )*"
+)
+_IMPORTANT_IN = re.compile(
+    rf"{_ASKED_FOR}(?:most )?(?:important|imp|repeated|frequently asked|frequent|asked|expected)"
+    rf" (?:topics?|{_QUESTIONS}|chapters?|units?) (?:of|for|in|from) (?P<course>.+)"
+)
+_UNIT_QUESTIONS = re.compile(
+    rf"{_ASKED_FOR}(?:unit|module)[\s-]*(?P<unit>[1-9]|viii|vii|vi|iv|v|iii|ii|i) {_QUESTIONS}"
+    r" (?:of|for|in|from|on) (?P<course>.+)"
+)
+_MARK_QUESTIONS = re.compile(
+    rf"{_ASKED_FOR}(?P<marks>\d{{1,2}}|two|five|ten)[\s-]*marks? {_QUESTIONS} (?:of|for|in|from|on) (?P<course>.+)"
+)
+_ON_A_TOPIC = re.compile(
+    rf"(?:i want|i need|give me|show me|find me|get me|want|need) (?:the |all |some |any |few |a few )*{_QUESTIONS}"
+    r" (?:from|on|about|regarding|of) (?P<topic>.+)"
+    rf"|{_QUESTIONS} (?:from|on|about) (?P<within>.+ (?:in|of|from) .+)"
+)
+# The course is not named, or more than a list of past questions is wanted.
+_NOT_A_COURSE = re.compile(
+    r"\b(?:it|this|that|them|these|those|same|my|our|each|every|exams?|tests?|tomorrow|today|evals?|quiz\w*|with"
+    r"|and then|answers?|solutions?|solve\w*|teach|explain|practi[cs]e|mcqs?|similar|marks?|unit|module|sem|semester"
+    r"|topics?|subjects?|courses?|now|please|pls|if|because|so|not|without)\b|[,;?!]"
+)
+_COUNTED = {"two": 2, "five": 5, "ten": 10}
+
+
+def _from_a_course(text: str) -> Lookup | None:
+    """ "Unit 2 questions from dbms", "10 mark questions of os" and "important topics for daa"."""
+    exam: dict[str, Any] = {}
+    for kind, pattern in _EXAMS[1:]:
+        if pattern.search(text):
+            exam, text = {"exam_type": kind}, " ".join(pattern.sub(" ", text).split())
+    found: dict[str, Any]
+    if match := _IMPORTANT_IN.fullmatch(text):
+        found = {"about": "important_topics", "course": match["course"]}
+    elif match := _UNIT_QUESTIONS.fullmatch(text):
+        found = {"unit": _ROMAN.get(match["unit"]) or int(match["unit"]), "course": match["course"]}
+    elif match := _MARK_QUESTIONS.fullmatch(text):
+        found = {"marks": _COUNTED.get(match["marks"]) or int(match["marks"]), "course": match["course"]}
+        if unit := _UNIT.match(match["course"]):
+            found["unit"] = _ROMAN.get(unit[1]) or int(unit[1])
+            found["course"] = re.sub(r"^\s*(?:of|in|from|for)\b", "", match["course"][unit.end() :]).strip()
+    elif match := _ON_A_TOPIC.fullmatch(text):
+        found = {
+            "query": match["topic"] or match["within"]
+        }  # The papers know where the topic ends and the course begins.
+    else:
+        return None
+    name = str(found.get("course") or found.get("query") or "")
+    if not name or _NOT_A_COURSE.search(name) or len(name.split()) > 14:
+        return None
+    return Lookup(tool="papers", **found, **exam)
+
+
 def _papers(text: str) -> Lookup | None:
     """ "dbms 2022 question paper" and "previous year questions on deadlocks in os"."""
-    if not _PAPERS.search(text) or _ABOUT_PAPERS.search(text) or _MORE_THAN_A_LIST.search(text):
+    said = _LEARNING.sub(" ", text)
+    if not _PAPERS.search(text) or _ABOUT_PAPERS.search(text) or _MORE_THAN_A_LIST.search(said):
         return None
     text = _PAPERS.sub(" ", text)
     found: dict[str, Any] = {}
     for exam, pattern in _EXAMS[1:]:
         if pattern.search(text):
             found["exam_type"], text = exam, pattern.sub(" ", text)
-    if year := re.search(r"\b(20[0-4]\d)\b", text):
+    if year := re.search(r"\b(19[89]\d|20[0-4]\d)\b", text):
         found["paper_year"], text = int(year[1]), text.replace(year[0], " ")
     if unit := _UNIT.search(text):
         found["unit"], text = _ROMAN.get(unit[1]) or int(unit[1]), text.replace(unit[0], " ")
     rest = " ".join(re.findall(r"[a-z0-9&+#/'-]+", _PAPER_WORDS.sub(" ", text)))
     for word in rest.split():
         code = SHORT_CODES.get(word.upper(), word.upper())
-        if code in ALIASES and word != "ai":  # AI is more often the course than the branch.
+        # "AI" and "cyber security" are more often the course than the branch.
+        if code in ALIASES and word not in ("ai", "cyber"):
             found["programme"], rest = code, " ".join(re.sub(rf"\b{word}\b", " ", rest).split())
             break
     rest = re.sub(r"^(?:(?:in|of|for)\s+)+|(?:\s+(?:in|of|for))+$", "", rest)
@@ -175,6 +237,8 @@ def _whole_question(text: str) -> Lookup | None:
     plain = text.strip(" ?.!")
     if papers := _papers(plain):
         return papers
+    if asked := _from_a_course(plain):
+        return asked
     if _LIST_NOTICES.fullmatch(plain):
         return Lookup(tool="notices")
     if match := _TAUGHT.fullmatch(plain) or _TEACHES.fullmatch(plain):

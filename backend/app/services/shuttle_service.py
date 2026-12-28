@@ -41,7 +41,7 @@ class Schedule:
         lines = [f"Stops: {', '.join(stop['name'] for stop in self.stops)}"]
         for start, times in zip((self.stops[0], self.stops[-1]), self.ways, strict=True):
             lines.append(f"From {start['name']}: {', '.join(map(_say, times))}")
-        lines.append("Times at the stops in between, and the days on which it runs, are not printed.")
+        lines.append("Times at the stops in between are not printed. It runs every day, also on Sundays and holidays.")
         name, address = self.source
         return Evidence(uuid5(NAMESPACE_URL, address), name, 1, None, "\n".join(lines), address, live=True)
 
@@ -96,10 +96,9 @@ def asked_about(
     message: str,
     previous: dict[str, Any] | None,
     now: datetime,
-    off: bool = False,
     here: place_service.Here | None = None,
 ) -> Found | None:
-    """None when it is about another bus or is not understood. "off": the day asked about is a holiday.
+    """None when it is about another bus or is not understood.
 
     Without "here", an answer that depends on the reader's position is marked "locate".
     """
@@ -130,7 +129,7 @@ def asked_about(
         start, ends = ends[0], ends[1:]
     end = ends[0] if ends else None
     days = bool(_SUNDAY.search(text))
-    return _answer(text, start, end, limit, now, off or days, here)
+    return _answer(text, start, end, limit, now, days, here)
 
 
 def _anywhere(places: list[tuple[place_service.Place, int]], stops: list[tuple[int | None, int]]) -> Found:
@@ -148,7 +147,7 @@ def _answer(
     end: int | None,
     limit: tuple[str, time] | None,
     now: datetime,
-    unsure_day: bool,
+    named_day: bool,
     here: place_service.Here | None,
 ) -> Found:
     held = schedule()
@@ -156,7 +155,7 @@ def _answer(
     edge = re.search(r"\b(first|last|latest)\b", text)
     whole = re.search(r"\b(?:schedule|timings?|timetable|all|times|time table)\b", text)
     moment = bool(re.search(r"\b(?:next|now|upcoming|when|today|still)\b", text)) or stops_named(start, end)
-    if re.search(r"\btomorrow\b", text):
+    if named_day or re.search(r"\btomorrow\b", text):
         moment = False
     timed = bool(limit or edge or (moment and not whole))
     near_me = bool(re.search(r"\b(?:near(?:est|by)?|clos(?:est|e))\b", text)) and not stops_named(start, end)
@@ -194,8 +193,8 @@ def _answer(
         ways = [0, 1]
     route = " \u2194 ".join(stop["name"] for stop in held.stops)
     lines: list[str] = stand
-    if unsure_day:
-        lines += ["The schedule doesn't say whether the shuttle runs on Sundays, Saturdays off and holidays. [1]", ""]
+    if named_day:
+        lines += ["The shuttle runs every day, also on Sundays and holidays, at the same times.", ""]
     if re.search(r"\b(?:where|stops?|route|which places|points?)\b", text) and not (
         limit or edge or stops_named(start, end)
     ):
@@ -211,8 +210,10 @@ def _answer(
                 lines.append(f"- From {begin} towards {goal}, {times}")
         if missed:
             lines += ["", missed]
-    elif unsure_day and _SUNDAY.search(text) and not whole:
-        lines.pop()
+    elif named_day and not whole:
+        for way in ways:
+            times = f"**{_say(held.ways[way][0])}**, last at **{_say(held.ways[way][-1])}**"
+            lines.append(f"- From {held.stops[-way]['short']}: first at {times}. [1]")
     else:
         lines += [f"The campus shuttle runs both ways: {route}. [1]", ""]
         shown = [f"From {held.stops[-way]['short']}" for way in ways]

@@ -150,6 +150,9 @@ async def test_the_mess_menu(client, sign_in, db):
     dinner = await answer("what is for dinner on monday")
     assert "Veg Pulao / Variety dosa" in dinner and "Appam" not in dinner and "2025 mess menu" in dinner
     assert "Appam, Egg Roast, Bread" in await answer("monday mess menu")
+    in_one = await answer("what is for dinner on monday in gargi bhavanam mess")
+    assert "same in all hostels" in await answer("is the monday mess menu same for all hostels")
+    assert "Veg Pulao" in in_one and "same in all hostels" in in_one and "same in all" not in dinner
     assert "Wednesday dinner" in await answer("which day is parotta in mess")
     assert "doesn't list pizza" in await answer("is there pizza in the mess")
     assert "| Wednesday | Puttu | Rice |" in await answer("full mess menu")
