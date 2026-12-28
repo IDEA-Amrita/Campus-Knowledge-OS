@@ -12,10 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_engine, get_sessionmaker
+from app.core.security import PUBLISHED_PASSWORD as PASSWORD
 from app.core.security import hash_password
 from app.models import User
 
-PASSWORD = "CampusOS@123"  # noqa: S105 - published development password
 ACCOUNTS: list[tuple[str | int | bool | None, ...]] = [
     ("student.cse@amrita.edu", "CSE Student", "student", "CSE", "2023", 2024),
     ("student.ece@amrita.edu", "ECE Student", "student", "ECE", "2023", 2024),

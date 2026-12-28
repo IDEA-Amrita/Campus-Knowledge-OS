@@ -1,0 +1,38 @@
+# Gives the copy on this computer an https address on the internet, next to http://localhost:3000. See docs/DEPLOYMENT.md.
+#
+#     docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
+
+services:
+  public-frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ""  # The same address as the page.
+        NEXT_PUBLIC_SHOW_DEV_ACCOUNTS: "false"
+    depends_on:
+      backend: { condition: service_healthy }
+    restart: unless-stopped
+
+  public-web:
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:8080:80"]  # To look at it before the tunnel is open.
+    volumes: ["./deploy/Caddyfile.public:/etc/caddy/Caddyfile:ro"]
+    depends_on: [public-frontend]
+    restart: unless-stopped
+
+  tunnel:
+    image: tailscale/tailscale:stable
+    network_mode: service:public-web
+    environment:
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_EXTRA_ARGS: --hostname=${PUBLIC_NAME:-campus-knowledge}
+    volumes:
+      - tunnel:/var/lib/tailscale
+      - ./deploy/tunnel:/config:ro
+    depends_on: [public-web]
+    restart: unless-stopped
+
+volumes:
+  tunnel:

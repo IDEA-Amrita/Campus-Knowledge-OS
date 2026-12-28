@@ -22,6 +22,12 @@ async def test_every_seeded_account_signs_in(client, sign_in, account):
     assert "hashed_password" not in profile
 
 
+async def test_the_published_password_opens_nothing_on_the_public_address(client, db):
+    body = {"email": "admin@amrita.edu", "password": PASSWORD}
+    assert (await client.post("/auth/login", json=body, headers={"X-Public-Site": "1"})).status_code == 403
+    assert (await client.post("/auth/login", json=body)).status_code == 200
+
+
 async def test_wrong_password_and_unknown_account_look_the_same(client):
     answers = [
         await client.post("/auth/login", json={"email": email, "password": "wrong"})

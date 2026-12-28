@@ -15,6 +15,8 @@ _hasher = PasswordHash.recommended()
 # Checked when an account does not exist, so both cases take the same time.
 _UNKNOWN_ACCOUNT_HASH = _hasher.hash(uuid4().hex)
 
+PUBLISHED_PASSWORD = "CampusOS@123"  # noqa: S105 - of the development accounts, printed in the repository
+
 
 def hash_password(password: str) -> str:
     return _hasher.hash(password)

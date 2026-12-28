@@ -94,6 +94,30 @@ Database changes are applied before the new version starts.
 - `docker compose logs -f backend worker` shows one line per request. Passwords, tokens and questions are not logged.
 - The **Audit log** page shows who signed in, added or changed something.
 
+## Without a server: a public address for this computer
+
+A free Tailscale account gives the copy on this computer a fixed `https://NAME.ts.net` address that phones can open. It works only while the computer is on and online.
+
+1. Create an account at https://tailscale.com. In its admin console, turn on **HTTPS Certificates** (under DNS) and allow the `funnel` attribute in the access rules.
+2. Create an account in the app for everyone who should sign in (see **Accounts**). The published password of the development accounts is refused at the public address, so they can't be used there.
+3. Look at the public version first, still only on this computer, at http://localhost:8080:
+
+   ```
+   docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build backend public-frontend public-web
+   ```
+
+4. Open it to the internet, and sign in through the link that the log shows once:
+
+   ```
+   docker compose -f docker-compose.yml -f docker-compose.public.yml up -d tunnel
+   docker compose -f docker-compose.yml -f docker-compose.public.yml logs tunnel
+   docker compose -f docker-compose.yml -f docker-compose.public.yml exec tunnel tailscale funnel status
+   ```
+
+   The last command prints the address. `PUBLIC_NAME` in `.env` changes its first part.
+
+To close it again, run the first command of step 4 with `stop tunnel` in place of `up -d tunnel`.
+
 ## When the campus sites can't be reached from Docker
 
 The intranet and the question paper archive use addresses that start with `172.17`, which Docker also takes for its own network. Containers then can't reach them, although the computer can. Add `"bip": "192.168.200.1/24"` to Docker's `daemon.json` (any private range that your network doesn't use) and restart Docker.
