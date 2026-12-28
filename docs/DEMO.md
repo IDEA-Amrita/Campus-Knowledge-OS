@@ -41,7 +41,7 @@ Approve only circulars made for the demo. Approving a real one makes it visible 
 
 ## 6. Question papers
 
-Open **Question papers** and search `deadlock in dbms`. Each result opens the question as it was printed, with its marks. This needs papers, which are loaded from the campus network.
+Open **Question papers** and search `deadlock in dbms`. Each result opens the question as it was printed, with its marks. Then ask the chat `which topics are asked most in dbms?`. Papers have to be loaded first, from the campus network.
 
 ## 7. Who may see what
 

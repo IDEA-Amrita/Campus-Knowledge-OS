@@ -13,6 +13,7 @@ from sqlalchemy.orm import defer
 from app.ai.embeddings import get_embeddings
 from app.core.exceptions import AppError
 from app.models import CurriculumChunk, CurriculumCourse, Document, PyqPaper, PyqQuestion
+from app.processing.pyq.header import readable
 from app.processing.pyq.topic_tagger import Unit, tag
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
@@ -44,6 +45,7 @@ CANDIDATES = 60
 # Measured with the real model: relevant passages score 0.67 and up, unrelated ones 0.62 and down.
 CLOSE = 0.65
 SAME_COURSE = 0.85
+MOST_COURSES = 25  # In a reply. More of them are a table nobody reads.
 IN_CHAT = 8
 EACH_UNIT = 3
 MIN_NAME_SIMILARITY = 0.6
@@ -69,6 +71,12 @@ def number_of(question: PyqQuestion) -> str:
 
 
 # --- Storing ---
+
+
+def _plain(name: str) -> list[str]:
+    """ "Database Management System" and "DATABASE MANAGEMENT SYSTEMS" are one course."""
+    words = re.findall(r"[a-z0-9]+", name.lower().replace("&", " and "))
+    return [word.removesuffix("s") for word in words]
 
 
 async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], str | None, str]:
@@ -110,7 +118,8 @@ async def _units(db: AsyncSession, paper: dict[str, Any]) -> tuple[list[Unit], s
         text = "\n".join([heading.partition(": ")[2], *body])
         units.append(Unit(int(row.metadata_json["unit_number"]), text, [float(x) for x in row.embedding]))
     # All papers of a course are found under one name, however each of them prints it.
-    name = found.course_name if found.course_code == paper["subject_code"] else paper["subject_name"]
+    same = found.course_code == paper["subject_code"] or _plain(found.course_name) == _plain(paper["subject_name"])
+    name = readable(found.course_name if same else paper["subject_name"])
     return units, f"{found.course_code} {found.course_name}, {found.regulation_year} regulation", name
 
 
@@ -633,8 +642,13 @@ async def _whole_course(
 def _nothing(said: str, subjects: list[tuple[str | None, str, int]], about: str) -> Found:
     """Nothing in the papers is no dead end: what there is, and what else helps."""
     have = list(dict.fromkeys(name for _, name, _ in subjects))
+    held = f"papers of {', '.join(have)}"
+    if len(have) > 8:
+        near = {name: course_score(about, code, name) for code, name, _ in subjects}
+        close = sorted((name for name, score in near.items() if score), key=lambda name: -near[name])[:3]
+        held = f"papers of {len(have)} courses" + (f", such as {', '.join(close)}" if close else "")
     return Found(
-        missing=f"{said}. I have papers of {', '.join(have[:12])}",
+        missing=f"{said}. I have {held}",
         final=True,
         choices=[f"Teach me {about}", f"Give me practice questions on {about}"],
     )
@@ -666,19 +680,27 @@ async def held(db: AsyncSession, user: CurrentUser, message: str) -> Found | Non
         subjects.setdefault(paper.subject_name or document.title or document.filename, []).append((paper, document))
     if not subjects:
         return Found(missing="No question papers have been added yet", final=True)
+    count, courses = sum(map(len, subjects.values())), len(subjects)
+    rest = ""
+    if courses > MOST_COURSES:
+        # The archive holds hundreds of courses, so the reader's own branch comes first and newest papers lead.
+        mine = {n: p for n, p in subjects.items() if any(user.department_code in _branches(paper) for paper, _ in p)}
+        newest = sorted((mine or subjects).items(), key=lambda item: -max(p.academic_year or 0 for p, _ in item[1]))
+        subjects = dict(sorted(newest[:MOST_COURSES]))
+        whose = f" of {user.department_code}" if mine else ""
+        rest = f"\n\nThese are {len(subjects)} courses{whose}. The Question papers page has them all."
     evidence, lines = [], []
     for name, papers in subjects.items():
         said = [f"{EXAM_NAMES.get(paper.exam_type, 'Exam')} {paper.academic_year or ''}".strip() for paper, _ in papers]
         document = papers[0][1]
         evidence.append(evidence_from(document, 1, "Question papers", f"{name}: {', '.join(said)}"))
         lines.append(f"| {name} | {', '.join(dict.fromkeys(said))} [{len(evidence)}] |")
-    count = sum(map(len, subjects.values()))
-    opening = f"I have **{count} question papers** of {len(subjects)} courses:"
+    opening = f"I have **{count} question papers** of {courses} courses:"
     table = ["| Course | Papers |", "|---|---|", *lines]
     first = next(iter(subjects))
     return Found(
         evidence,
-        direct="\n".join([opening, "", *table]),
+        direct="\n".join([opening, "", *table]) + rest,
         settled=True,
         computed=True,
         choices=[f"Important topics in {first}", f"Previous year questions of {first}"],

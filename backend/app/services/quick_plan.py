@@ -118,7 +118,8 @@ _PERMISSION = re.compile(
 _PAPERS = re.compile(
     r"\b(?:pyqs?|p\.y\.q|(?:previous|prev|past|last|old)[\s-]*(?:years?'?s?)?[\s-]*(?:exam )?"
     r"(?:questions?(?: ?papers?)?|papers?|qps?)|question ?papers?|qps?|(?<=sem )papers?|(?<=semester )papers?"
-    r"|(?<=term )papers?|(?<=exam )papers?)\b"
+    r"|(?<=term )papers?|(?<=exam )papers?|(?<=\b20\d\d )(?:questions?|papers?)|(?<=\bsem )questions?"
+    r"|(?<=semester )questions?|(?<=term )questions?)\b"
 )
 # Asking about the papers, and not for questions from them.
 _ABOUT_PAPERS = re.compile(r"\b(?:who|how|when|why|pattern|leak\w*|model|format|difficult|easy|valuation|scheme)\b")

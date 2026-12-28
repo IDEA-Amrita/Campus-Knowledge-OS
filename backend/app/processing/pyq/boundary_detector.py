@@ -1,6 +1,7 @@
 """Splits a question paper into its questions, with marks, OR choices and the region of the page each one fills."""
 
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -9,11 +10,15 @@ from app.processing.pyq.lines import Box, Line, PaperPages
 
 # Punched holes and dust in front of a number are read as dots.
 _NUMBER = re.compile(
-    r"^[\s\u2022\u00b7*~]*(?:Q(?:uestion)?\s*\.?\s*(?:No\s*\.?\s*)?)?(\d{1,2})\s*[.):]\s*,?\s*(.*)$", re.IGNORECASE
+    r"^[\s\u2022\u00b7*~]*(?:Q(?:uestion)?\s*\.?\s*(?:No\s*\.?\s*)?)?(?:\((?=\d{1,2}\)\s))?(\d{1,2})\s*(?:[):]|\.(?!\d))\s*,?\s*(.*)$",
+    re.IGNORECASE,
 )
 _MISREAD_ONE = re.compile(r"^\s*[Il]\s*\.\s+(?=[A-Z])")
-_BARE_NUMBER = re.compile(r"^\s*(?:Q(?:uestion)?\s*\.?\s*)?(\d{1,2})\s+((?:\(?[a-h]\s*[).]\s*)?[A-Z(\"\u201c].*)$")
-_LETTER = re.compile(r"^\s*(?:\(\s*([a-h])\s*\)|([a-h])\s*(?:[).](?=\s)|\)(?=[A-Z])))\s*(.*)$")
+_BARE_NUMBER = re.compile(r"^\s*(?:Q(?:uestion)?\s*\.?\s*)?(\d{1,2})\s+((?:\(?[a-hi]\s*[).]+\s*)?[A-Z(\"\u201c].*)$")
+# The number stands alone in its column, or with nothing but the marks beside it.
+_ALONE = re.compile(r"^\s*(?:Q(?:uestion)?\s*\.?\s*)?(\d{1,2})\s*((?:[\[(].{1,20}[\])]\s*)*)$", re.IGNORECASE)
+_LETTER = re.compile(r"^\s*(?:\(\s*([a-hA-H])\s*\)|([a-hA-H])\s*(?:[).](?=\s|$)|\)(?=[A-Z])))\s*(.*)$")
+_START = re.compile(r"^\W*(?:part\W+\w\W+)?answer\s+(?:all|any)\b.{0,60}$", re.IGNORECASE)
 _ROMAN = re.compile(r"^\s*(?:\(\s*(i{1,3}|iv|vi{0,3}|ix|x)\s*\)|(i{1,3}|iv|vi{0,3}|ix|x)\s*[).](?=\s))\s*(.*)$")
 _ROMANS = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
 _OR = re.compile(r"^\W*OR\W*$")
@@ -32,16 +37,25 @@ _CLOSING = re.compile(
     r"|(?:evaluation\s+scheme|rubrics?)\W*)$",
     re.IGNORECASE,
 )
-_TIMES = re.compile(r"\b(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2})\s*=\s*(\d{1,3})\b")
-_EACH = re.compile(r"\beach\s+(?:question\s+)?carr(?:y|ies)\s+(\d{1,2})\s*marks?", re.IGNORECASE)
+_TIMES = re.compile(r"\b(\d{1,2})\s*[xX\u00d7*]\s*(\d{1,2})\s*=\s*(\d{1,3})(?!\d)")
+_EACH = re.compile(r"\beach\s+(?:question\s+)?carr(?:y|ies)\s+(\d{1,2}|two|three|four|five|ten)\s*marks?", re.I)
+_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
 # Course outcome and Bloom level labels, such as [CO1] [BTL3], stand beside the marks.
-_KIND = r"(?:CO|BTL|BLT|BT|BL|PO|K|L)"
-_LABEL = rf"[\[(]?\s*\b{_KIND}\s*[-:]?\s*\d{{1,2}}(?:\s*[,/&]\s*{_KIND}?\s*\d{{1,2}})*\s*[\])]?"
-_LABELLED = re.compile(rf"(?:^|\s|(?<=[\])]))(?:{_LABEL}[\s,;|]*)+$")
-_LABELLED_MARKS = re.compile(rf"(?:^|\s)(?:{_LABEL}[\s,;|]*)+\s(\d{{1,2}})$")
-_MARKS = re.compile(
-    r"(?:^|\s)(?:[\[(]\s*(\d{1,2}(?:\s*\+\s*\d{1,2})*)\s*(?i:m|marks?)?\.?\s*[\])]|(\d{1,2})\s*(?:M|[Mm]arks?))\s*$"
+_KIND = r"(?:C[O0]|BTL|BLT|BT|BL|PO|K|L)"
+_LEVEL = r"(?:0 \d|L?\d{1,3}|O\d)"  # "COO2" and "C002" are slips that many papers have.
+_LABEL = (
+    rf"[\[({{]?\s*(?<![A-Za-z]){_KIND}\s*(?i:level)?\s*[-:]?\s*(?:{_LEVEL}|(?=,?\s*\]))"
+    rf"(?:\s*[,/&+]\s*(?:{_KIND}?\s*{_LEVEL}|(?=\])))*\s*[\])}}]?"
 )
+_LABELLED = re.compile(rf"(?:^|\s|(?<=[\])])|(?<=\d)(?=\[|CO))(?:{_LABEL}[\s,;|.]*)+$")
+_LABELLED_MARKS = re.compile(rf"(?:^|\s)(?:{_LABEL}[\s,;|.]*)+\s(\d{{1,2}})$")
+# "[7+4+3+6 = 20]" and "[5 x 2 = 10]" say the sum themselves.
+_NUMBERS = r"\d{1,2}(?:\.[05])?(?:\s*(?:[Mm]arks?)?\s*\+\s*\d{1,2}(?:\.[05])?)*"
+_MARKS = re.compile(
+    r"(?:^|\s|(?<=[.?:;)\]]))(?:[\[(](?:[\d\s+*x\u00d7.()]*=)?"
+    rf"\s*({_NUMBERS})\s*-?\s*(?i:m|marks?)?\.?\s*[\])]|(\d{{1,2}})\s*(?:M|[Mm]arks?))[\s.]*$"
+)
+_GLUED = re.compile(r"[\[(]\s*(\d{1,2})\s*marks?\s*[\])][\s.]*$", re.IGNORECASE)  # "Show it in a sketch(2marks)"
 _RULE = re.compile(
     r"\b(?:answer|candidates?|permitted|calculators?|assume|write (?:your|the)|allowed|instructions?)\b", re.I
 )
@@ -52,6 +66,10 @@ _FIGURE_WORDS = re.compile(
 )
 
 
+INDENT, LIST_INDENT = 28, 14
+MARGIN = 90  # Points from the left edge in which the column of the question numbers begins.
+
+
 @dataclass
 class _Node:
     """A question, a lettered part, or a part numbered i, ii, iii."""
@@ -60,8 +78,11 @@ class _Node:
     choice: bool = False
     # Marks printed for every question of its part of the paper.
     usual_marks: int | None = None
+    part: int = 0
     lines: list[Line] = field(default_factory=list)
     marks: int | None = None
+    printed: list[tuple[int, bool]] = field(default_factory=list)  # Each number, and if a course outcome is beside it.
+    listed: bool = False  # Whether it holds a numbered list of its own.
     parts: list["_Node"] = field(default_factory=list)
 
     def walk(self) -> Iterator["_Node"]:
@@ -76,17 +97,33 @@ class _Node:
         return self.parts[-1].deepest() if self.parts else self
 
 
-def _marked(text: str) -> tuple[str, int | None]:
-    """The text without the marks and labels at its end, and the marks."""
-    if found := _LABELLED_MARKS.search(text):
+def _sum(numbers: str) -> int:
+    return round(sum(map(float, re.findall(r"\d+(?:\.\d)?", numbers))))
+
+
+def _total(printed: list[tuple[int, bool]], way: str) -> int:
+    """A question can carry marks after each of its steps, and their total besides. The total is the largest number,
+    or the one beside the course outcome, or there is none."""
+    if way == "sum":
+        return sum(marks for marks, _ in printed)
+    labelled = [] if way == "largest" else [marks for marks, beside_outcome in printed if beside_outcome]
+    numbers = labelled or [marks for marks, _ in printed]
+    return max(numbers) if len(numbers) > 2 and 2 * max(numbers) == sum(numbers) else sum(numbers)
+
+
+def _marked(text: str, bare: bool = True) -> tuple[str, int | None]:
+    """The text without the marks and labels at its end, and the marks. "Bare" marks stand there without brackets."""
+    if bare and (found := _LABELLED_MARKS.search(text)):
         return text[: found.start()].rstrip(), int(found[1])
     labelled, marks = False, None
     for _ in range(3):
         if found := _LABELLED.search(text):
             text, labelled = text[: found.start()].rstrip(), True
         if marks is None and (found := _MARKS.search(text)):
-            text, marks = text[: found.start()].rstrip(), sum(map(int, re.findall(r"\d+", found[1] or found[2])))
-        elif marks is None and labelled and (found := re.search(r"\s(\d{1,2})$", text)):
+            text, marks = text[: found.start()].rstrip(), _sum(found[1] or found[2])
+        elif marks is None and (found := _GLUED.search(text)):
+            text, marks = text[: found.start()].rstrip(), int(found[1])
+        elif bare and marks is None and labelled and (found := re.search(r"(?<![=+\-\u2212*/<>,])\s([1-9]\d?)$", text)):
             text, marks = text[: found.start()].rstrip(), int(found[1])
     return text, marks
 
@@ -95,16 +132,19 @@ def _pattern(text: str) -> str:
     return re.sub(r"\d+", "#", text)
 
 
+def _is_worth(text: str) -> bool:
+    """Marks that stand at the edge of a page repeat as well, but belong to the questions."""
+    return re.search(r"\(\d+ marks?\)", text, re.IGNORECASE) is not None or bool(
+        _LABELLED.search(text) and _marked(text)[1] is not None
+    )
+
+
 def _running_heads(pages: PaperPages) -> set[str]:
     """Text repeated at the edge of several pages, such as the course code in a footer."""
     seen: dict[str, set[int]] = {}
     for line in pages.lines:
         height = pages.heights[line.page - 1] if pages.heights else 0
-        if (
-            height
-            and not re.search(r"\(\d+ marks?\)", line.text, re.IGNORECASE)
-            and (line.box[3] < 0.09 * height or line.box[1] > 0.91 * height)
-        ):
+        if height and not _is_worth(line.text) and (line.box[3] < 0.09 * height or line.box[1] > 0.91 * height):
             seen.setdefault(_pattern(line.text), set()).add(line.page)
     return {text for text, where in seen.items() if len(where) > 1}
 
@@ -117,13 +157,18 @@ class _Reader:
     """Goes through the lines once. A label counts only when it continues the sequence, so a numbered list inside a
     question does not split it."""
 
-    def __init__(self) -> None:
+    def __init__(self, way: str) -> None:
+        self.way = way
         self.questions: list[_Node] = []
         self.header: list[str] = []
         self.usual_marks: int | None = None
+        self.part = 0
+        self.left = 0.0  # Where the first question begins.
+        self.sums: dict[int, tuple[int, int]] = {}  # "5 x 12 = 60" above a part, as it is printed.
         self.new_part = False
         self.after_or = False
         self.closed = False
+        self.alone = False  # Whether the numbers stand alone in their column.
         self.lettered_q = False  # Whether the questions are written "Q1", so a bare number is something else.
 
     def read(self, line: Line) -> None:
@@ -136,38 +181,87 @@ class _Reader:
             if not self.questions:
                 self.header.append(text)
             return
-        times = _TIMES.search(text)
+        # Bold digits in formulas are characters of their own.
+        times = _TIMES.search(unicodedata.normalize("NFKC", text))
         if _PART.match(text) or (times and len(text) < 60 and not _NUMBER.match(text)):
             right = times is not None and int(times[1]) * int(times[2]) == int(times[3])
             self.usual_marks, self.new_part = int(times[2]) if times and right else None, True
+            self.part += 1
+            if times and right:
+                self.sums[self.part] = (int(times[1]), int(times[2]))
             self.closed = False
             return
         if self.closed:
             return
         if each := _EACH.search(text):
-            self.usual_marks = int(each[1])
+            self.usual_marks = _WORDS.get(each[1].lower()) or int(each[1])
         if _OR.match(text):
             self.after_or = bool(self.questions)
             return
-        if _NOISE.match(text):
+        if (
+            _START.match(text)
+            and len(self.questions) <= 8
+            and not any(node.marks is not None for question in self.questions for node in question.walk())
+        ):
+            self.header += [line.text for question in self.questions for line in question.every_line()]
+            self.questions.clear()  # What was numbered so far were the rules of the exam.
             return
-        text = self._question(text)
+        if (found := _ALONE.match(text)) and self._starts_alone(int(found[1]), found[2], line):
+            if not self.questions:
+                self.left = line.box[0]
+            self._add(self.questions, found[1])
+            self.alone, self.new_part, text = True, False, found[2]
+            if not text:
+                return
+        elif _NOISE.match(text):
+            return
+        else:
+            text = self._question(text, line.box[0])
         if not self.questions:
             self.header.append(text)
             return
         text = self._letter(text)
         text = self._roman(text)
-        node = self.questions[-1].deepest()
-        text, marks = _marked(text)
-        if marks is not None:  # A question can carry marks after each of its steps.
-            node.marks = marks + (node.marks or 0)
+        question = self.questions[-1]
+        node = question.deepest()
+        # Where the marks are printed above the part, a loose number belongs to a formula.
+        text, marks = _marked(text, bare=node.usual_marks is None)
+        if marks is not None:
+            # "b. Name the states. (3) [6]" ends with the marks of the part and then those of the question.
+            shorter, own = _marked(text)
+            before = [given for inner in question.walk() for given, _ in inner.printed]
+            if own is not None and own + sum(before) == marks:
+                text, marks = shorter, own
+            elif len(before) > 1 and node.marks is not None and sum(before) == marks:
+                marks = 0
+            node.printed.append((marks, _LABELLED.search(line.text.rstrip()) is not None))
+            node.marks = _total(node.printed, self.way)
         node.lines.append(Line(text, line.page, line.box, line.confidence))
 
     def _add(self, siblings: list[_Node], label: str) -> None:
-        siblings.append(_Node(label, self.after_or, self.usual_marks))
+        siblings.append(_Node(label, self.after_or, self.usual_marks, self.part))
         self.after_or = False
 
-    def _question(self, text: str) -> str:
+    def _starts_alone(self, value: int, rest: str, line: Line) -> bool:
+        if self.questions and not self.alone:
+            return False
+        number = int(self.questions[-1].label) if self.questions else 0
+        if value != number + 1 and not (self.after_or and value == number):
+            return False
+        # Numbers in a table stand further in. "2 [6][CO1]" can only be a question.
+        labelled = bool(rest) and _marked(f" {rest}")[1] is not None
+        return labelled or (0 < line.box[2] and line.box[0] < MARGIN)
+
+    def finish(self) -> None:
+        """Which number of "5 x 12" is the marks shows only when the questions of the part are counted."""
+        for part, (first, second) in self.sums.items():
+            mine = [question for question in self.questions if question.part == part]
+            if first != second and len(mine) == second:
+                for question in mine:
+                    if question.usual_marks == second:
+                        question.usual_marks = first
+
+    def _question(self, text: str, left: float = 0) -> str:
         if not self.questions:
             text = _MISREAD_ONE.sub("1. ", text)
         found = _NUMBER.match(text) or _BARE_NUMBER.match(text)
@@ -177,6 +271,8 @@ class _Reader:
         if self.lettered_q and not with_q:
             return text
         value, rest = int(found[1]), found[2]
+        if self.questions and re.match(r"[a-z]{2}", rest):
+            return text  # "... from (0,\n3) to (2, 3)" goes on with a sentence.
         current = self.questions[-1] if self.questions else None
         number = int(current.label) if current else 0
         if self.after_or and value == number and current and current.parts and _LETTER.match(rest):
@@ -186,10 +282,17 @@ class _Reader:
         skips = self.new_part and number < value <= number + 10
         # One number can be lost in a scan.
         missed = current is not None and value == number + 2 and _NUMBER.match(text) is not None
+        if current and value == 1 and not restarts:
+            current.listed = True
         if not (value == number + 1 or missed or (self.after_or and value == number) or restarts or skips):
             return text
         if restarts and only_rules:
             self.questions.clear()
+        # A numbered list or a table inside a question stands further in than the questions do.
+        if current and left > self.left + (LIST_INDENT if current.listed else INDENT):
+            return text
+        if not self.questions:
+            self.left = left
         self.new_part = False
         self.lettered_q = with_q and (self.lettered_q or not self.questions or restarts)
         self._add(self.questions, str(value))
@@ -199,7 +302,7 @@ class _Reader:
         parts, found = self.questions[-1].parts, _LETTER.match(text)
         if not found or (parts and parts[-1].label.startswith("(")):
             return text
-        label = found[1] or found[2]
+        label = (found[1] or found[2]).lower()
         if label != _next_letter(parts):
             return text
         self._add(parts, label)
@@ -266,13 +369,34 @@ class _Piece:
         return _text([*self.before, *_joined(self.node)])
 
 
-def _pieces(question: _Node) -> list[_Piece]:
+def _complete(node: _Node) -> None:
+    """When the total is printed and the marks of one part are missing, they are what is left."""
+    for part in node.parts:
+        _complete(part)
+    open_parts = [part for part in node.parts if all(inner.marks is None for inner in part.walk())]
+    if node.marks is None or len(open_parts) != 1 or any(part.choice for part in node.parts):
+        return
+    rest = node.marks - sum(_worth(part) for part in node.parts)
+    if rest > 0:
+        open_parts[0].marks = rest
+
+
+def _worth(node: _Node) -> int:
+    return max(node.marks or 0, sum(_worth(part) for part in node.parts))
+
+
+def _pieces(question: _Node, way: str) -> list[_Piece]:
     def marks_of(node: _Node) -> int | None:
         return next((inner.marks for inner in reversed(list(node.walk())) if inner.marks is not None), None)
 
-    if not _separate(question.parts):
-        given = [node.marks for node in question.walk() if node.marks is not None]
-        marks = sum(given) if given else None
+    # Marks on numbered steps above the parts would be lost if only the parts were kept.
+    marked_steps = len(question.printed) > 1 and all(beside_outcome for _, beside_outcome in question.printed)
+    if marked_steps or not _separate(question.parts):
+        if question.usual_marks is not None:
+            # "Part A (10 x 6 = 60)" holds for all of them, whatever looks like marks in a formula.
+            return [_Piece(question.label, question, None, [], question.choice, question.usual_marks)]
+        given = [printed for node in question.walk() for printed in node.printed]
+        marks = _total(given, way) if given else question.marks
         return [
             _Piece(
                 question.label,
@@ -283,6 +407,7 @@ def _pieces(question: _Node) -> list[_Piece]:
                 marks if marks is not None else question.usual_marks,
             )
         ]
+    _complete(question)
     # Each side of an OR is worth the full marks.
     either = any(part.choice for part in question.parts)
     full = (question.marks if question.marks is not None else question.usual_marks) if either else None
@@ -350,16 +475,48 @@ def _sets(lines: list[Line]) -> tuple[list[_Piece], list[str]] | None:
     return pieces, header
 
 
-def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
-    """The questions in printed order, and the lines above the first one."""
-    reader, heads = _Reader(), _running_heads(pages)
-    lines = [line for line in pages.lines if line.text.strip() and _pattern(line.text) not in heads]
-    if exercises := _sets(lines):
-        pieces, reader.header = exercises
-    else:
+_MAXIMUM = re.compile(r"\bmax(?:imum|\.)?\s*(?:marks)?\W{0,4}(\d{2,3})\b", re.IGNORECASE)
+
+
+def printed_maximum(lines: list[Line]) -> int | None:
+    return next((int(found[1]) for line in lines[:40] if (found := _MAXIMUM.search(line.text))), None)
+
+
+def _read(lines: list[Line]) -> tuple[list[_Piece], list[str]]:
+    """Papers print marks in several ways, and the right reading is the one that adds up to the maximum of the paper."""
+    maximum = printed_maximum(lines)
+    readings = []
+    for way in ("largest", "outcome", "sum"):
+        reader = _Reader(way)
         for line in lines:
             reader.read(line)
-        pieces = [piece for question in reader.questions for piece in _pieces(question) if piece.node.every_line()]
+        reader.finish()
+        pieces = [piece for question in reader.questions for piece in _pieces(question, way) if piece.node.every_line()]
+        readings.append((pieces, reader.header))
+        if maximum is None or sum(piece.marks or 0 for piece in pieces) == maximum:
+            return readings[-1]
+    return min(readings, key=lambda reading: abs(sum(piece.marks or 0 for piece in reading[0]) - (maximum or 0)))
+
+
+def _rejoined(lines: list[Line]) -> list[Line]:
+    """Marks that were broken over two lines, "[8" and "Marks]", come together again."""
+    found: list[Line] = []
+    for line in lines:
+        if found and re.match(r"\s*-?\s*marks?\s*[\])]", line.text, re.IGNORECASE):
+            before = found[-1]
+            if cut := re.search(r"\s*[\[(]\s*[\d\s+.]{1,12}-?\s*$", before.text):
+                found[-1] = Line(before.text[: cut.start()], before.page, before.box, before.confidence)
+                line = Line(f"{cut[0].strip()} {line.text.strip()}", line.page, line.box, line.confidence)
+        found.append(line)
+    return found
+
+
+def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
+    """The questions in printed order, and the lines above the first one."""
+    heads = _running_heads(pages)
+    lines = [line for line in pages.lines if line.text.strip() and _pattern(line.text) not in heads]
+    lines = _rejoined(lines)
+    pieces, header = _sets(lines) or _read(lines)
     pieces = [piece for piece in pieces if re.search(r"[A-Za-z]{2}", piece.text)]
     found: list[dict[str, Any]] = []
     for position, piece in enumerate(pieces):
@@ -390,4 +547,4 @@ def split_paper(pages: PaperPages) -> tuple[list[dict[str, Any]], list[str]]:
                 "ocr_confidence": round(sum(sure) / len(sure), 1) if sure else None,
             }
         )
-    return found, reader.header
+    return found, header

@@ -166,7 +166,8 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int) -> PaperPages:
         for number, page in enumerate(pdf, 1):
             result.heights.append(page.rect.height)
             words = _typed_words(page)
-            if sum(len(word[1]) for word in words) < MIN_LETTERS and page.get_images():
+            # The letters of some papers are drawn as shapes, which only a look at the picture can read.
+            if sum(len(word[1]) for word in words) < MIN_LETTERS and (page.get_images() or page.get_drawings()):
                 words = []
                 try:
                     if len(result.ocr_pages) < ocr_max_pages:

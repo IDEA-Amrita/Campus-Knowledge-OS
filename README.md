@@ -12,7 +12,7 @@ Developed under IDEA (Innovative Design, Engineering and Applications).
 | M1 | Document upload, curriculum and campus answers, chat with memory | Done |
 | M2 | Curriculum accuracy and a 60-question evaluation | Done |
 | M3 | Notices with administrator review | Done |
-| M4 | Question papers, timetable pages, teacher hours and the academic calendar | Done. Real papers are still to be loaded |
+| M4 | Question papers, timetable pages, teacher hours and the academic calendar | Done |
 | M5 | End-to-end tests, evaluation report, production setup and account management | In review |
 
 ## Run it
@@ -83,10 +83,14 @@ Add a paper on the Documents page or drop it into `data/inbox/pyq/`. Each questi
 
 ```
 cd backend
-uv run python scripts/fetch_papers.py --match "Database Management Systems" --list
+uv run python scripts/fetch_papers.py --list                       # the exams it holds, newest first
+uv run python scripts/fetch_papers.py --match "CSE202|CSE212" --limit 100
+uv run python scripts/ingest_cli.py --manifest ../data/import/papers/manifest.jsonl
 ```
 
-Without `--list` it downloads them and writes `data/import/papers/manifest.jsonl` for `ingest_cli.py`.
+An exam is one page with a file for each course, named after its course code, so match codes rather than names.
+
+The reader adds up the marks it found and compares them with the maximum the paper prints. Both numbers are kept with the document (`marks_found`, `marks_printed`). When they differ, some marks were misread or the paper itself doesn't add up. The original is always shown beside the text.
 
 ## Keeping up with the intranet
 

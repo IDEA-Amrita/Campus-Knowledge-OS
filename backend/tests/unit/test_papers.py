@@ -6,7 +6,9 @@ import pytest
 from app.processing.pyq.boundary_detector import split_paper
 from app.processing.pyq.header import papers_in, read_header
 from app.processing.pyq.lines import _HOLDS, _POWER, Line, PaperPages, read_lines
+from app.processing.pyq.pipeline import _drop_impossible
 from app.processing.pyq.topic_tagger import Unit, tag
+from app.services.pyq_service import _nothing, _plain
 from app.services.quick_plan import _papers
 
 
@@ -293,6 +295,8 @@ def test_topics_come_from_the_syllabus():
         ("show me pyqs", {}),
         ("cse end sem question papers for data structures", {"query": "data structures", "programme": "CSE", "exam_type": "end_semester"}),
         ("pyq from unit 3 of dbms", {"query": "dbms", "unit": 3}),
+        ("23cse211 end semester 2026 questions", {"query": "23cse211", "paper_year": 2026, "exam_type": "end_semester"}),
+        ("dbms mid sem questions", {"query": "dbms", "exam_type": "midterm"}),
         ("who sets the question paper", None),
         ("when is the question paper valuation", None),
     ],
@@ -302,3 +306,166 @@ def test_asking_for_papers(message, expected):
     assert (found.model_dump(exclude_defaults=True, exclude_none=True) if found else None) == (
         None if expected is None else {"tool": "papers", **expected}
     )
+
+
+# --- Layouts of the papers in the archive ---
+
+
+def test_marks_and_labels_in_the_spellings_of_the_archive():
+    assert read(
+        """Answer all questions
+1. Define a relation. [5.0] [C04] [BTL4]
+2. Explain joins. [5+5=10] [CO-1].[BTL-2]
+3. Explain views. {BTL 4] [COO2] [6]
+4. Show it in a sketch(2marks)
+5. Explain keys. 5[CO1][BTL1]
+6. Compare the two forms. [2.5+2.5] [CO1] [BTL L3]
+7. State the rule. [5 x 2=10]"""
+    ) == [
+        ("1", "Define a relation.", 5, False),
+        ("2", "Explain joins.", 10, False),
+        ("3", "Explain views.", 6, False),
+        ("4", "Show it in a sketch", 2, False),
+        ("5", "Explain keys.", 5, False),
+        ("6", "Compare the two forms.", 5, False),
+        ("7", "State the rule.", 10, False),
+    ]
+
+
+def test_a_decimal_at_the_start_of_a_line_is_not_a_question():
+    assert read(
+        """1. A machine makes parts with a mean length of
+15.2 units. Find the chance of a longer part. [4]
+2. Define variance. [2]"""
+    ) == [
+        ("1", "A machine makes parts with a mean length of 15.2 units. Find the chance of a longer part.", 4, False),
+        ("2", "Define variance.", 2, False),
+    ]
+
+
+def test_numbered_rules_before_the_questions_are_left_out():
+    assert read(
+        """1. Write your roll number on every page.
+2. Scientific calculators are permitted.
+Answer all questions
+1. Define a graph. [2]
+2. Define a tree. [3]"""
+    ) == [("1", "Define a graph.", 2, False), ("2", "Define a tree.", 3, False)]
+
+
+@pytest.mark.parametrize(
+    ("maximum", "expected"),
+    [(18, [("1", 8), ("2", 10)]), (14, [("1", 4), ("2", 10)])],
+)
+def test_the_printed_maximum_decides_how_marks_are_added_up(maximum, expected):
+    # Marks after the steps are the shares of the total in one paper, and come on top of it in another.
+    found = read(
+        f"""23CSE202 Database Management Systems
+Duration: Two hours Maximum: {maximum} Marks
+Answer all questions
+1. Explain hashing with a table of your own. (4 marks)
+Draw the table after each step. [4][CO01][BTL3]
+2. Explain sorting. [10][CO02][BTL2]"""
+    )
+    assert [(number, marks) for number, _, marks, _ in found] == expected
+
+
+def test_marks_at_the_edge_of_every_page_are_kept():
+    page = "{n}. Explain the idea number {word}.\n[5] [CO01] [BTL2]"
+    pages = [page.format(n=n, word=word) for n, word in enumerate(("one", "two", "three", "four"), 1)]
+    assert [marks for _, _, marks, _ in read(*pages)] == [5, 5, 5, 5]
+
+
+def test_marks_of_numbered_steps_inside_a_question_are_not_lost():
+    assert (
+        read(
+            """1. Define a key. [5][CO1][BTL2]
+2. Define a view. [5][CO1][BTL2]
+3. Define a join. [5][CO1][BTL2]
+4. Read the story of a shop and answer.
+1. Draw the schema. [5][CO3][BTL3]
+2. Create the tables. [15][CO3][BTL3]
+3. Write queries for these:
+a) All customers. [2][CO3][BTL3]
+b) All bookings. [3][CO3][BTL3]"""
+        )[-1][2]
+        == 25
+    )
+
+
+@pytest.mark.parametrize(
+    ("printed", "branch"),
+    [
+        ("Computer Science and Engineering (Cyber Security)", "CYS"),
+        ("Computer Science Engineering", "CSE"),
+        ("Electrical and Electronic Engineering/Electrical & Computer Engineering", "EEE,ELC"),
+        ("Automation And Robotics", "ARE"),
+    ],
+)
+def test_branches_as_the_papers_spell_them(printed, branch):
+    header = [
+        "B.Tech End Semester Examinations May 2026",
+        "Second Semester",
+        printed,
+        "23MAT999 LINEAR ALGEBRA AND MORE",
+    ]
+    found = read_header(header)
+    assert (found["branch"], found["subject_name"]) == (branch, "Linear Algebra and More")
+
+
+def test_older_spellings_of_marks():
+    assert [
+        marks
+        for _, _, marks, _ in read(
+            """Answer all questions
+1. Solve the first equation. [4] [CO01][BTL Level 1]
+2. Prove the second claim. [CO-2][BL-2](2-Marks)
+3. Find the third residue of a very long number. [CO-1][BL-3](4-
+Marks)
+4. Answer both halves. [8 Marks + 2 Marks ] [ CO3 , BTL3]
+5. Minimize the fifth function. 8CO3][BTL2]
+6. Tell the sixth story. [6
+Marks] [CO02][BTL 3]"""
+        )
+    ] == [4, 2, 4, 10, 8, 6]
+
+
+def test_marks_that_hold_for_every_question():
+    every = "1. Define a set.\n2. Define a map."
+    assert [marks for _, _, marks, _ in read(f"Answer all questions 2*10 = 20Marks\n{every}")] == [10, 10]
+    assert [marks for _, _, marks, _ in read(f"Answer all questions (Each question carry three marks)\n{every}")] == [
+        3,
+        3,
+    ]
+
+
+def test_a_code_with_a_space_in_it():
+    found = read_header(
+        ["B.Tech Mid-Term Examination- May 2022", "Second Semester", "20MAT 112 Number Theory and Algebra"]
+    )
+    assert (found["subject_code"], found["subject_name"]) == ("20MAT112", "Number Theory and Algebra")
+
+
+def test_one_course_under_several_names():
+    assert _plain("Database Management System") == _plain("DATABASE MANAGEMENT SYSTEMS")
+    assert _plain("Database Systems and Programming") != _plain("Database Management Systems")
+
+
+def test_a_reply_without_questions_names_only_close_courses():
+    many = [(f"23CSE{n}", f"Course Number {n}", 1) for n in range(300, 330)]
+    said = _nothing("Nothing", [*many, ("23CCE201", "Data Structures", 2)], "data structures").missing
+    assert said == "Nothing. I have papers of 31 courses, such as Data Structures"
+    assert (
+        _nothing("Nothing", many[:2], "x").missing == "Nothing. I have papers of Course Number 300, Course Number 301"
+    )
+
+
+def test_impossible_marks_are_dropped():
+    def after(maximum, *marks):
+        questions = [{"marks": value, "is_or_alternative": False} for value in marks]
+        _drop_impossible(questions, maximum)
+        return [question["marks"] for question in questions]
+
+    assert after(100, 123, 10) == [None, 10]
+    assert after(50, 40, 10) == [40, 10]  # A lab paper can have one large question.
+    assert after(None, 123) == [123]
