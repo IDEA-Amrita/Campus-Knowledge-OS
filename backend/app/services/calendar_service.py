@@ -21,6 +21,22 @@ _MONTHS = "january february march april may june july august september october n
 _MONTH = r"(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*"
 _NUMBER = r"(\d{1,2})(?:st|nd|rd|th)?"
 _DATED = re.compile(rf"\b{_NUMBER} (?:of )?{_MONTH}\b(?! \d{{1,2}}\b)|\b{_MONTH} {_NUMBER}\b")
+# The same with its year, and dates in numbers.
+_WHOLE_DATE = re.compile(
+    rf"(?:{_DATED.pattern})(?:,? 20\d\d\b)?|\b\d{{1,2}}[/.-]\d{{1,2}}[/.-]20\d\d\b|\b20\d\d-\d\d-\d\d\b"
+)
+# "Which day's timetable", "what day order" and "which timetable do we follow" ask about a date, not about one class.
+_FOLLOWED = re.compile(
+    r"\b(?:which|what|whose) (?:week ?)?days?(?:'?s)?\b|\bday order\b|\bfollow(?:s|ed|ing)?\b"
+    r"|\b(?:which|whose) (?:time ?table|schedule|tt)\b|\b(?:is|are|will|any) (?:there )?(?:be )?(?:any )?class(?:es)?\b"
+)
+_ABOUT_A_DATE = re.compile(
+    r"\b(?:which|what|whose|week|weekday|days?|day's|time|table|timetable|timtable|tt|schedule|order|is|are|it|will|be|the|on"
+    r"|for|of|in|do|does|we|i|follow|follows|followed|following|to|used|use|date|normal|regular|working|college|campus"
+    r"|university|holiday|leave|open|a|an|or|not|there|any|class|classes|have|has|calendar|academic|as|per|that|this|next"
+    r"|coming|going|run|happen|happens|tell|me|please|pls|plz|bro|and|so|then|sun|mon|tue|wed|thu|fri|sat|sunday|monday"
+    r"|tuesday|wednesday|thursday|friday|saturday|today|now|after|tomorrow|tomorow|tmrw|tmr|tmw|s)\b"
+)
 _TOMORROW = r"(?:tomorrow|tomorow|tmrw|tmr|tmw)"
 _WEEKDAY = re.compile(r"\b(this |next |coming )?(sun|mon|tues?|wed(?:nes)?|thurs?|fri|satu?r?)(?:day)?\b")
 _OFF = re.compile(
@@ -102,6 +118,9 @@ def day_named(message: str, today: date) -> date | None:
             day = today + timedelta(ahead)
             if day.weekday() == 5 and (day.day - 1) // 7 + 1 == int(saturday[1]):
                 return day
+    whole: list[date] = find_dates(text)
+    if whole:
+        return whole[0]  # A year that was typed counts.
     if found := _DATED.search(text):
         number, month = int(found[1] or found[4]), _month(found[2] or found[3])
         for year in (today.year, today.year + 1):
@@ -119,8 +138,8 @@ def with_weekday(message: str, today: date) -> str:
     """ "Classes on 28 december" asks for the classes of that weekday."""
     if re.search(r"\bexams?\b", message.lower()) or not _LESSONS.search(message.lower()):
         return message
-    day = day_named(message, today) if _DATED.search(message.lower()) else None
-    return re.sub(_DATED, f"{day:%A}".lower(), message.lower(), count=1) if day else message
+    day = day_named(message, today) if _WHOLE_DATE.search(message.lower()) else None
+    return _WHOLE_DATE.sub(f"{day:%A}".lower(), message.lower(), count=1) if day else message
 
 
 def _month(name: str) -> int:
@@ -132,13 +151,24 @@ def _why(day: dict[str, Any]) -> str:
     return re.sub(r"\s*-?\s*holiday\s*-?\s*", "", day["status"], flags=re.IGNORECASE).strip(" -")
 
 
-def _say(day: date, known: dict[str, Any]) -> str:
+_FOLLOWS_NOTE = re.compile(r"\b(?:Mon|Tues|Wednes|Thurs|Fri)day['\u2019]s\b(?:\s*Time\s?table)?", re.IGNORECASE)
+
+
+def _say(day: date, known: dict[str, Any], timetable: bool = False) -> str:
     name = say_date(day)
     if known["holiday"]:
         return f"{name} is a holiday{f' ({why})' if (why := _why(known)) else ''}."
+    if re.search(r"\bbreak\b", known["notes"], re.IGNORECASE):
+        return f"{name} is in the {known['notes'].lower()}."
     said = f"{name} is a working day"
     if known["follows"]:
-        return f"{said}. It follows {known['follows']}'s timetable."
+        more = _FOLLOWS_NOTE.sub(" ", known["notes"]).strip(" /-,.")
+        return f"{said}. It follows {known['follows']}'s timetable.{f' The calendar notes: {more}.' if more else ''}"
+    if timetable:
+        notes = f" The calendar notes: {known['notes']}." if known["notes"] else ""
+        if day.weekday() < 5:
+            return f"{said}. It follows the regular {day:%A} timetable.{notes}"
+        return f"{said}, but the calendar doesn't say which day's timetable it follows.{notes}"
     return f"{said}. The calendar notes: {known['notes']}." if known["notes"] else f"{said}."
 
 
@@ -249,6 +279,48 @@ def _shifted(text: str, by: int) -> str:
     return re.sub(r"\[(\d+)\]", lambda mark: f"[{int(mark[1]) + by}]", text)
 
 
+def _asks_what_follows(text: str) -> bool:
+    """Whether a message asks what kind of day a date is, and nothing else, such as the classes of one section."""
+    rest = _WHOLE_DATE.sub(" ", text.replace("\u2019", "'"))
+    if rest == text and not re.search(rf"\b(?:{_TOMORROW}|today)\b", text) and not _WEEKDAY.search(text):
+        return False
+    return bool(_FOLLOWED.search(rest)) and not re.search(r"[a-z0-9]", _ABOUT_A_DATE.sub(" ", rest))
+
+
+async def current(db: AsyncSession, user: CurrentUser) -> Calendar | None:
+    return await _calendar(db, user)
+
+
+_LONG_DATE = re.compile(
+    rf"(?:\b(sun|mon|tues|wednes|thurs|fri|satur)day,?\s+)?"
+    rf"(?:the )?(?:{_NUMBER} (?:of )?{_MONTH}|{_MONTH} {_NUMBER}),? (20\d\d)\b"
+    r"(?:\s*\((sun|mon|tues|wednes|thurs|fri|satur)day\))?",
+    re.IGNORECASE,
+)
+
+
+def contradicted(text: str, calendar: Calendar | None) -> str | None:
+    """What a written answer gets wrong about a date: its weekday, or whether it is a holiday."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+|;\s+", re.sub(r"\*|\[\d[\d, ]*\]", "", text)):
+        found = list(_LONG_DATE.finditer(sentence))
+        for match in found:
+            days = find_dates(re.sub(r"\bthe\b", " ", match[0], flags=re.IGNORECASE))
+            if not days:
+                continue
+            day, written = days[0], match[1] or match[7]
+            if written and not f"{day:%A}".lower().startswith(written.lower()):
+                return f"{say_date(day)} was given another weekday"
+            known = calendar.days.get(day) if calendar else None
+            if known is None or len(found) > 1:
+                continue
+            said = sentence.lower()
+            off = re.search(r"\bholiday\b", said) and not re.search(r"\b(?:not|no|isn't|nor|whether|if)\b", said)
+            works = re.search(r"\b(?:is|as) (?:a |an )?(?:regular |normal |instructional )?working day\b", said)
+            if (off and not known["holiday"]) or (works and known["holiday"]):
+                return f"the academic calendar says: {_say(day, known)}"
+    return None
+
+
 async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: date) -> Found | None:
     """Whether a day is off, or which days are. None when the message asks something else."""
     text = message.lower()
@@ -275,7 +347,8 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: 
     if printed := _event(text):
         calendar = await _calendar(db, user)
         return _dates(calendar, *printed, text, today) if calendar else None
-    if not _OFF.search(text):
+    follows = _asks_what_follows(text)
+    if not follows and not _OFF.search(text):
         return None
     calendar = await _calendar(db, user)
     if calendar is None:
@@ -287,8 +360,12 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: 
         day = today + timedelta((number - (today.weekday() + 1)) % 7 or 7)
     if day is not None:
         if day not in calendar.days:
-            return None
-        return Found(calendar.evidence([day]), direct=f"{_say(day, calendar.days[day])} [1]", settled=True)
+            first, last = min(calendar.days), max(calendar.days)
+            if first <= day <= last:
+                return None
+            covers = f"The academic calendar I have runs from {say_date(first)} to {say_date(last)}"
+            return Found(missing=f"{covers}, so it doesn't include {say_date(day)}", final=True)
+        return Found(calendar.evidence([day]), direct=f"{_say(day, calendar.days[day], follows)} [1]", settled=True)
     if not _MANY.search(text):
         return None
     month = re.search(rf"\b(?:in|of|for|during) {_MONTH}\b", text)
@@ -331,15 +408,15 @@ async def for_class(db: AsyncSession, user: CurrentUser, message: str, today: da
     return (day, calendar) if known["holiday"] or known["notes"] else None
 
 
-def add_to(found: Found, day: date, calendar: Calendar) -> Found:
-    """What the calendar says about the day goes in front of its classes."""
+def add_to(found: Found, day: date, calendar: Calendar, classes: bool = True) -> Found:
+    """What the calendar says about the day goes in front of its classes or events."""
     said = _say(day, calendar.days[day])
     if found.ask:
         return found
     found.evidence = [*found.evidence, *calendar.evidence([day])]
     if found.missing and not found.direct:
         found.missing, found.final, found.direct = None, False, f"{found.missing}."
-    regular = " The regular timetable for that weekday is:" if calendar.days[day]["holiday"] else ""
+    regular = " The regular timetable for that weekday is:" if classes and calendar.days[day]["holiday"] else ""
     if found.direct:
         found.direct = f"{said} [{len(found.evidence)}]{regular}\n\n{found.direct}"
     return found

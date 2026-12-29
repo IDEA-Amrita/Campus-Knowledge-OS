@@ -65,6 +65,27 @@ async def test_holidays(client, sign_in, llm, calendar):  # noqa: F811
     assert "follows Monday's timetable" in classes and "Graphs" in classes and "Systems" not in classes
 
 
+async def test_which_timetable_a_date_follows(client, sign_in, llm, calendar):  # noqa: F811
+    llm.plan = None
+    student = await sign_in(CSE)
+
+    async def say(ahead, words="{} which day's timetable"):
+        when = calendar + timedelta(ahead)
+        return when, await ask(client, student, words.format(f"{when:%b} {when.day} {when.year}".lower()))
+
+    _, today = await say(0)
+    assert "follows Monday's timetable" in today["answer"]
+    when, plain = await say(2)
+    regular = (
+        f"It follows the regular {when:%A} timetable" if when.weekday() < 5 else "doesn't say which day's timetable"
+    )
+    assert f"{when:%A} {when.day} {when:%B %Y} is a working day" in plain["answer"] and regular in plain["answer"]
+    assert "is a holiday (Christmas)" in (await say(1))[1]["answer"]
+    assert "is in the winter break" in (await say(4, "is there class on {}"))[1]["answer"]
+    _, outside = await say(400)
+    assert outside["abstained"] and "runs from" in outside["abstention_reason"]
+
+
 async def test_a_holiday_by_its_name(client, sign_in, llm, calendar):  # noqa: F811
     llm.plan = None
     student = await sign_in(CSE)
