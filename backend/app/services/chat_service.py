@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -270,6 +271,9 @@ async def _answer(
         off = await class_service.asked_about(db, user, message, previous, today)
     if off is None and only is None:
         off = await event_service.asked_about(db, message, previous, today)
+        # The calendar prints celebrations and holidays that no mail announces.
+        if off and off.direct and (special := await calendar_service.for_class(db, user, message, today)):
+            off = calendar_service.add_to(off, *special, classes=False)
     if off is None and only is None:
         off = await food_service.asked_about(db, user, whole, previous, datetime.now(INDIA))
     if off is None and only is None:
@@ -439,6 +443,10 @@ async def _answer(
     if only is None and intent == "search":
         # A longer question about a place. The documents seldom say where anything is.
         evidence = [*shuttle_service.mentioned(message), *place_service.mentioned(message), *evidence]
+    calendar = await calendar_service.current(db, user) if only is None else None
+    named_day = calendar_service.day_named(message, today) if calendar else None
+    if calendar and evidence and intent == "search" and named_day in calendar.days:
+        evidence = [*calendar.evidence([named_day]), *evidence]  # What the calendar prints for the day in question.
 
     def abstain(reason: str) -> Answer:
         return Answer(answer=None, abstained=True, abstention_reason=reason, intent=intent, lookups=remembered)
@@ -484,7 +492,8 @@ async def _answer(
     if grounded.NOT_FOUND in text:
         reason = text.split(grounded.NOT_FOUND, 1)[1].strip()
         reason = grounded.plainly(re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", reason))
-        if not reason or grounded.unsupported_numbers(reason, evidence, f"{question} {message}"):
+        unsure = grounded.unsupported_numbers(reason, evidence, f"{question} {message}")
+        if not reason or unsure or calendar_service.contradicted(reason, calendar):
             reason = "The campus documents don't answer this."
         # A page with a like title still helps: how to change the CMS password, when AUMS was asked about.
         titled = {item.document_id for item in _named(message, evidence)}
@@ -493,12 +502,18 @@ async def _answer(
         refusal = abstain(reason).model_copy(update={"citations": _related(question, close, 0)})
         yield "answer", (refusal, evidence)
         return
-    checked = grounded.check(_without_marker(text), f"{question} {message}", evidence)
+
+    def check(written: str) -> grounded.Checked:
+        result = grounded.check(_without_marker(written), f"{question} {message}", evidence)
+        wrong_day = calendar_service.contradicted(result.text, calendar)
+        return replace(result, problem=result.problem or wrong_day)
+
+    checked = check(text)
     if checked.problem and from_records is None:
         log.warning("answer_rejected", reason=checked.problem)
         yield "status", {"text": "Checking the answer again"}
         text = await _written_again(question, evidence, context, checked.problem)
-        checked = grounded.check(_without_marker(text), f"{question} {message}", evidence)
+        checked = check(text)
     if checked.problem or grounded.NOT_FOUND in text:
         close = _close(evidence)
         words = _passages(NOT_WORDED, question, close, intent, remembered) if close else abstain(UNVERIFIED)

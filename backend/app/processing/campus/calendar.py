@@ -57,13 +57,11 @@ def describe_day(day: dict[str, Any]) -> str:
 
 
 def describe_calendar(days: list[dict[str, Any]], pages: int) -> list[str]:
-    """The text of each page, with only the days that say more than that classes run."""
+    """The text of each page, with every day, so that nobody has to guess about the ones left out."""
     texts = []
     for page in range(1, pages + 1):
         shown = [day for day in days if day["page"] == page]
-        special = [describe_day(day) for day in shown if day["status"] or day["notes"]]
-        heading = (
-            f"{date.fromisoformat(shown[0]['date']):%B %Y}. Every day not listed is a working day." if shown else ""
-        )
-        texts.append("\n".join([heading, *special]).strip())
+        listed = [describe_day(day) for day in shown]
+        heading = f"{date.fromisoformat(shown[0]['date']):%B %Y}" if shown else ""
+        texts.append("\n".join([heading, *listed]).strip())
     return texts
