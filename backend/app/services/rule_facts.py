@@ -25,6 +25,7 @@ _BOOKS = {
     "mtech": ("PG Programs%M.Tech Policies%", "the M.Tech policies and procedures"),
 }
 _CERTIFICATE = "%CGPA conversion certificate%"
+_GRADES_EXPLAINED = "%Grade explanation certificate%"
 
 
 class Book:
@@ -98,13 +99,19 @@ async def book_for(db: AsyncSession, user: CurrentUser, text: str = "") -> Book 
     return await _open(db, user, *_BOOKS[kind]) if kind else None
 
 
+async def grade_book(db: AsyncSession, user: CurrentUser) -> Book | None:
+    """What prints the grade points: the regulations of the reader's batch, or the certificate for all programmes."""
+    book = await book_for(db, user)
+    return book or await _open(db, user, _GRADES_EXPLAINED, "the grade explanation certificate of the exam cell")
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Grades and their points
 
 
 _GRADE_ROWS = re.compile(
     r"(?:Letter Grade: )?(?<![A-Za-z+])(O|0|A\+|A|B\+|B|C|P|F)(?: FA)?(?: \| Grade Points:)?"
-    r" (\d{1,2}(?:\.\d+)?)(?: 0)?(?: \| Ratings:)?"
+    r" (\d{1,2}(?:\.\d+)?)(?: 0)?(?: \| (?:Ratings|Grade Description):)?"
     r" (Outstanding|Excellent|Very Good|Good|Above Average|Average|Pass|Fail)\b"
 )
 _SCALE_ROWS = re.compile(

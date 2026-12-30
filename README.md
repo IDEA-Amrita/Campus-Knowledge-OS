@@ -132,6 +132,14 @@ Seating arrangements list students by roll number and are never stored. The site
 
 The words that students use are in `backend/app/campus/asked.txt`. Add a word there when it is taken for a typing mistake. Names of people don't belong in it.
 
+## GPA calculator
+
+The page **GPA calculator** and the chat ("os A, daa B+, coa 88, my cgpa is 7.8", "what sgpa do i need for 8.5 cgpa", then "what if os is A+") work out the expected SGPA, the new CGPA and what a wanted CGPA takes. Both use `backend/app/services/gpa_service.py`.
+
+- Credits come from the stored curriculum, grade points and the formula from the regulations of the student's batch. Each has a link to its page.
+- From letter grades the result is exact. From marks it is an estimate and says so: regular courses are graded relative to the class, and the regulations print marks for each grade only for online courses.
+- Grades are not stored on the server by the page. They stay in the browser tab until it is closed. In the chat they are part of the conversation, like any other message.
+
 ## Timetables, teachers and holidays
 
 These answers come from stored records and need no language model. A teacher's week is put together from the class timetables, so it shows classes only, not meetings. A document with the category `academic_calendar` is read day by day: holidays, working Saturdays that follow another weekday, and the start of semesters and exams.

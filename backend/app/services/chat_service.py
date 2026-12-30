@@ -42,6 +42,7 @@ from app.services import (
     event_service,
     follow_up,
     food_service,
+    gpa_reader,
     guide_service,
     hours_service,
     library_service,
@@ -426,6 +427,7 @@ async def _known(
             known.ready = ready_made
             return known
     off = await compare_service.asked_about(db, user, known.whole, previous, known.read.now, known.read.here)
+    off = off or await gpa_reader.asked_about(db, user, known.whole, previous, today)
     off = off or await degree_facts.asked_about(db, user, known.whole, today)
     off = off or await _read_campus(db, user, known.read)
     known.compared = off is not None and off.compared
@@ -456,7 +458,7 @@ async def _known(
                 return known
         else:
             quick = by_course
-    others = ("canteen", "class_updates", "solution", "place", "shuttle", "event", "comparison")
+    others = ("canteen", "class_updates", "solution", "place", "shuttle", "event", "comparison", "gpa")
     if previous and previous.get("tool") in others:
         previous = None
     if previous and previous.get("teacher"):

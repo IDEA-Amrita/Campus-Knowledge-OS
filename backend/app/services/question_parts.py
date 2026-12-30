@@ -471,12 +471,18 @@ _ITS_DATE = re.compile(
 )
 
 
+# "A in all subjects" names every course, so none keeps the grade that it had before.
+_SAME_GRADE = re.compile(
+    r"^(?:(?:what )?if i get |with )?(?:all |straight )?[oabcpf]\+? (?:in|for) (?:all|every|each)\b"
+)
+
+
 def leaning(text: str, short: Iterable[str] = ()) -> str | None:
     """A message of a conversation that goes on with the question before it, such as "and on friday" or "his cabin".
     None when it stands on its own."""
     lower = " ".join(text.lower().split()).strip(" ?.!,")
     bare = _OPENS.sub("", lower)
-    if not bare or _DUMMY.search(bare) or len(bare.split()) > 14:
+    if not bare or _DUMMY.search(bare) or _SAME_GRADE.match(bare) or len(bare.split()) > 14:
         return None
     about = _WHAT_ABOUT.match(lower)
     for one in (bare, about["new"] if about else bare):

@@ -108,7 +108,8 @@ class Printed:
     def semesters(self) -> dict[int, int]:
         about = semesters_of(self.document)
         found = {int(number): one.get("total") or one.get("printed") for number, one in about.items()}
-        return {number: int(credits) for number, credits in sorted(found.items()) if credits}
+        # "20/22" leaves open which of the two it is.
+        return {number: int(str(credits)) for number, credits in sorted(found.items()) if str(credits or "").isdigit()}
 
     @property
     def total(self) -> int | None:
