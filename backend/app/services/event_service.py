@@ -102,7 +102,8 @@ _KINDS: tuple[tuple[str, str, str], ...] = (
 )
 _ASKS = re.compile(
     r"\b(?:any|upcoming|coming|next|this|today|tomorrow|week|weekend|month|list|show|what|which|when|are there|is there"
-    r"|have|all|happening|going on|new|latest|current|now|give|tell|find|suggest|about|for|on)\b"
+    r"|have|all|happening|going on|new|latest|current|now|give|tell|find|suggest|about|for|on|last date|deadlines?"
+    r"|regist\w*|apply|link|venue|where)\b"
 )
 # What the rules say about events, and what one does alone, is in no mail.
 _ELSEWHERE = re.compile(
@@ -116,7 +117,7 @@ _STUDY = re.compile(
 )
 _PART = re.compile(
     r"\b(?:regist\w*|apply|last date|deadlines?|when|where|venue|details?|about|link|eligib\w*|who can|timings?"
-    r"|time|date|more|join|participate)\b"
+    r"|time|date|more|join|participate|what is|tell me)\b"
 )
 _GENERIC = set(
     """hackathon hackathons workshop workshops talk talks seminar webinar competition contest event events fest course
@@ -174,6 +175,27 @@ async def asked_about(db: AsyncSession, message: str, previous: dict[str, Any] |
     if not events and not mail_service.configured():
         return None  # Nothing can be said about events here, so the documents are searched.
     return _list(kind, _window(text, today), [pair for pair in events if pair[0].current_until >= today])
+
+
+async def on_day(db: AsyncSession, day: date) -> tuple[list[str], list[Evidence]]:
+    """The events of one day, as the lines of a list."""
+    rows = await db.execute(
+        select(Event, EventMail)
+        .join(EventMail, EventMail.id == Event.mail_id)
+        .where(~Event.hidden, or_(Event.starts_on <= day, Event.register_by == day), Event.current_until >= day)
+        .order_by(_next_day(), Event.title)
+        .limit(MOST_IN_CHAT)
+    )
+    lines, evidence = [], []
+    for event, mail in rows:
+        if _in(event, day, day):
+            evidence.append(_evidence(event, mail))
+            closes = event.register_by == day and not (event.starts_on and event.starts_on <= day)
+            what = "last day to register" if closes else "event"
+            place = f". Venue: {event.venue}" if event.venue and not closes else ""
+            clock = f", {event.starts_at:%H:%M}" if event.starts_at and event.starts_on == day else ""
+            lines.append(f"- **{event.title}**, {what}{clock}{place} [{len(evidence)}]")
+    return lines, evidence
 
 
 def _in(event: Event, starts: date, ends: date) -> bool:

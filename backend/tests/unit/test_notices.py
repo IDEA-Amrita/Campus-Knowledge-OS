@@ -22,7 +22,7 @@ CIRCULAR
 Sub: Tuition Fee Payment and Course Registration\u2014 Even Semester AY 2026\u20142027-
 Coimbatore Campus \u2014 Reg.
 S.No: 2 | Name of the Programme and Semester: 2025 admissions (Fourth Semester) M Tech and MSW | Last Date for Fee Payment: 27.10.2026
-Dr. Sasangan Ramanathan
+Dr. Arun Kumar
 Dean Academics"""
 CHANGE = """16th November 2026
 Circular \u2013 Elective Change (Sem 6)\u2013 Even Semester AY 2026 -2027

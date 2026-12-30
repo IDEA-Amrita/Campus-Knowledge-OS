@@ -4,7 +4,7 @@ import json
 import re
 import time
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -22,29 +22,39 @@ from app.core.database import get_sessionmaker
 from app.core.exceptions import AppError
 from app.core.redis import get_redis
 from app.models import ChatMessage, Conversation
+from app.processing.campus.calendar import say_date
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Answer, ChatResponse, Citation, Lookup, Plan, Position
 from app.services import (
     answer_cache,
     audit,
+    bus_service,
     calendar_service,
+    class_reader,
     class_service,
+    course_reader,
     currency,
-    directory_service,
+    day_service,
     event_service,
     follow_up,
     food_service,
+    library_service,
     lookup_service,
+    notice_facts,
     notice_service,
+    people_service,
     place_service,
+    plain_words,
     pyq_service,
     quick_plan,
+    room_service,
     shuttle_service,
     solution_service,
     teacher_service,
     timetable_service,
     tutor_service,
 )
+from app.services.calendar_days import group_of
 from app.services.lookup_service import Found
 from app.services.search_service import Area, Evidence, search
 
@@ -164,16 +174,20 @@ async def _look_up(
         named = calendar_service.day_named(message, today)
         if named and not lookup.weekdays:
             lookup = lookup.model_copy(update={"weekdays": [f"{named:%A}".lower()]})
-        special = await calendar_service.for_class(db, user, message, today) if lookup.about != "contact" else None
+        special = None
+        if lookup.about not in ("contact", "faculty"):
+            special = await calendar_service.for_class(db, user, message, today, lookup.weekdays)
         if today.weekday() == 6 and timetable_service.asks_now(message):
             special = None  # The next class is on another day.
         if special and (follows := special[1].days[special[0]]["follows"]):
             lookup = lookup.model_copy(update={"weekdays": [follows.lower()]})
         if lookup.teacher and lookup.about != "contact":
             found = await teacher_service.hours(db, user, lookup)
+        elif lookup.about == "faculty" and lookup.free:
+            found = await teacher_service.free_teachers(db, user, lookup, today)
         else:
             found = await timetable_service.timetable(db, user, lookup, today, message)
-        return calendar_service.add_to(found, *special) if special else found
+        return calendar_service.add_to(found, *special, group=group_of(user.batch_year, today)) if special else found
     if lookup.tool == "exams":
         found = await lookup_service.exams(db, user, lookup, today)
         if lookup.course:
@@ -183,7 +197,7 @@ async def _look_up(
             return await calendar_service.not_out_yet(db, user, found, lookup.exam_type, today)
         return await calendar_service.after_exams(db, user, found, lookup.exam_type, message, today)
     if lookup.tool == "courses":
-        return await lookup_service.courses(db, user, lookup)
+        return await lookup_service.courses(db, user, lookup, today)
     if lookup.tool == "papers":
         return await pyq_service.listing(db, user, lookup)
     if lookup.tool == "notices":
@@ -234,6 +248,105 @@ async def _on_campus(
     return found
 
 
+@dataclass
+class _Reading:
+    """One message as the readers of the records get it."""
+
+    said: str  # Without shorthand and slips.
+    whole: str  # Completed with what the conversation was about.
+    previous: dict[str, Any] | None  # The lookup of the answer before.
+    place: dict[str, Any] | None  # The place that was talked about.
+    here: place_service.Here | None  # Where the reader stands.
+    now: datetime
+
+
+async def _read_campus(db: AsyncSession, user: CurrentUser, read: _Reading) -> Found | None:
+    """Life on the campus, from the records alone. Each reader answers only when it understands every word."""
+    today = read.now.date()
+    if found := await _on_campus(db, user, read.said, read.previous, read.place, read.here):
+        return found
+    if found := await class_service.asked_about(db, user, read.said, read.previous, today):
+        return found
+    if found := await event_service.asked_about(db, read.said, read.previous, today):
+        # The calendar prints celebrations and holidays that no mail announces.
+        special = await calendar_service.for_class(db, user, read.said, today, []) if found.direct else None
+        return calendar_service.add_to(found, *special, classes=False) if special else found
+    if found := await food_service.asked_about(db, user, read.whole, read.previous, read.now):
+        return found
+    if found := await bus_service.asked_about(db, user, read.said):
+        return found
+    if found := await library_service.asked_about(db, user, read.said, read.previous, read.now):
+        return found
+    if found := await notice_facts.asked_about(db, user, read.said, today):
+        return found
+    if found := await calendar_service.asked_about(db, user, read.whole, read.now):
+        return await _with_the_classes(db, user, found, read.whole, today)
+    if (day := day_service.asks(read.whole, today)) and (found := await _one_day(db, user, day, today)):
+        return found
+    if found := await room_service.asked_about(db, user, read.whole, read.now):
+        return found
+    return await people_service.asked_about(db, user, read.said) or await pyq_service.held(db, user, read.said)
+
+
+async def _with_the_classes(db: AsyncSession, user: CurrentUser, found: Found, asked: str, today: date) -> Found:
+    """ "Is there class on friday": the calendar says yes, and then the classes are worth knowing."""
+    if not (found.day and found.direct and user.department_code and user.batch_year and user.section):
+        return found
+    that_day = Lookup(tool="timetable", weekdays=[f"{found.day:%A}".lower()])
+    classes = await _look_up(db, user, that_day, asked, today, asked)
+    if not classes.direct or classes.missing:
+        return found
+    if say_date(found.day) not in classes.direct:
+        classes.direct = f"{found.direct}\n\n{lookup_service.shifted(classes.direct, len(found.evidence))}"
+        classes.evidence = [*found.evidence, *classes.evidence]
+    classes.noted = that_day.model_dump(exclude_defaults=True)
+    return classes
+
+
+async def _one_day(db: AsyncSession, user: CurrentUser, day: date, today: date) -> Found | None:
+    """ "What is there tomorrow": the classes, with everything else of that day."""
+    that_day = Lookup(tool="timetable", weekdays=[f"{day:%A}".lower()])
+    # With the date in it, a holiday is said first and not as a note on the regular week.
+    dated = f"classes on {day.day} {day:%B %Y}"
+    found = await _look_up(db, user, that_day, dated, today, dated)
+    if not found.direct:
+        return found if found.ask else None
+    found = await day_service.with_the_rest(db, user, day, found)
+    found.noted = that_day.model_dump(exclude_defaults=True)
+    return found
+
+
+def _finished(found: Found, intent: str) -> tuple[Answer, list[Evidence]] | None:
+    """An answer of the records, ready to be shown. None when it does not pass the check."""
+    noted = [found.noted] if found.noted else []
+    if found.ask or found.missing:
+        reason = f"{found.missing}." if found.missing else None
+        told = Answer(answer=found.ask, abstained=found.ask is None, abstention_reason=reason, intent=intent)
+        return told.model_copy(update={"suggestions": found.choices, "lookups": noted}), []
+    if ready := _from_records(found.direct, found.evidence, intent, noted, found.computed):
+        return ready.model_copy(update={"suggestions": found.choices, "questions": found.questions}), found.evidence
+    return None
+
+
+async def _second_reading(
+    db: AsyncSession, user: CurrentUser, question: str, read: _Reading | None, today: date
+) -> tuple[Answer, list[Evidence]] | Lookup | None:
+    """The planner wrote an unusual message in plain words, so the records may know the answer after all."""
+    again = plain_words.plain(question)
+    if read is None or again.lower().strip(" ?.") in (read.said.lower().strip(" ?."), read.whole.lower().strip(" ?.")):
+        return None
+    off = await _read_campus(db, user, _Reading(again, again, None, None, read.here, read.now))
+    if off and not off.locate and (done := _finished(off, "campus")):
+        return done
+    by_course = await course_reader.read(db, user, again, today, first=True)
+    if isinstance(by_course, Found):
+        return _finished(by_course, "courses")
+    if by_course:
+        return by_course
+    by_name = await class_reader.read(db, user, calendar_service.with_weekday(again, today), today, None)
+    return _finished(by_name, "timetable") if isinstance(by_name, Found) else by_name
+
+
 async def _answer(
     db: AsyncSession,
     user: CurrentUser,
@@ -249,53 +362,41 @@ async def _answer(
     """
     today = datetime.now(INDIA).date()
     about = _about(user, today)
+    read: _Reading | None = None
     previous = ((history[-1].evidence or {}).get("lookups") or [None])[0] if history else None
     if only is None and (solving := await solution_service.wanted(db, user, message, history)):
         yield "status", {"text": "Working out the solution"}
         async for kind, data in solution_service.solve(db, user, *solving):
             yield kind, (data, []) if kind == "answer" else data
         return
-    whole = follow_up.complete(message, history) if only is None else message
-    place = follow_up.place_before(message, history) or previous
-    off = None
+    said = plain_words.plain(message) if only is None else message
+    whole = follow_up.complete(said, history) if only is None else message
     if only is None:
         here = place_service.stand(position) if position else None
-        off = await _on_campus(db, user, message, previous, place, None if isinstance(here, str) else here)
+        place = follow_up.place_before(said, history) or previous
+        read = _Reading(said, whole, previous, place, None if isinstance(here, str) else here, datetime.now(INDIA))
+        off = await _read_campus(db, user, read)
         if off and off.locate and position is None and can_locate:
             yield "locate", {}
             return
         if off and off.locate and isinstance(here, str):
             off.direct = f"{here}\n\n{off.direct}" if off.direct else None
             off.ask = f"{here} {off.ask}" if off.ask else None
-    if off is None and only is None:
-        off = await class_service.asked_about(db, user, message, previous, today)
-    if off is None and only is None:
-        off = await event_service.asked_about(db, message, previous, today)
-        # The calendar prints celebrations and holidays that no mail announces.
-        if off and off.direct and (special := await calendar_service.for_class(db, user, message, today)):
-            off = calendar_service.add_to(off, *special, classes=False)
-    if off is None and only is None:
-        off = await food_service.asked_about(db, user, whole, previous, datetime.now(INDIA))
-    if off is None and only is None:
-        off = await calendar_service.asked_about(db, user, whole, today)
-    if off is None and only is None:
-        off = await directory_service.asked_about(db, user, message)
-    if off is None and only is None:
-        off = await pyq_service.held(db, user, message)
-    noted_off = [off.noted] if off and off.noted else []
-    if off and (off.ask or off.missing):
-        reason = f"{off.missing}." if off.missing else None
-        plain_reply = Answer(answer=off.ask, abstained=off.ask is None, abstention_reason=reason, intent="campus")
-        yield "answer", (plain_reply.model_copy(update={"suggestions": off.choices, "lookups": noted_off}), [])
-        return
-    if off and (ready := _from_records(off.direct, off.evidence, "campus", noted_off, off.computed)):
-        ready = ready.model_copy(update={"suggestions": off.choices, "questions": off.questions})
-        yield "answer", (ready, off.evidence)
-        return
+        if off and (ready_made := _finished(off, "campus")):
+            yield "answer", ready_made
+            return
     plain = calendar_service.with_weekday(whole, today)
     if user.batch_year and not (previous and previous.get("semester")):
         plain = quick_plan.with_semester(plain, lookup_service.current_semester(user.batch_year, today))
     quick = await teacher_service.asked_about(db, user, plain, previous, today) if only is None else None
+    if quick is None and only is None:
+        by_course = await course_reader.read(db, user, whole, today, first=not history)
+        if isinstance(by_course, Found):
+            if ready_made := _finished(by_course, "courses"):
+                yield "answer", ready_made
+                return
+        else:
+            quick = by_course
     if previous and previous.get("tool") in ("canteen", "class_updates", "solution", "place", "shuttle", "event"):
         previous = None
     if previous and previous.get("teacher"):
@@ -304,6 +405,15 @@ async def _answer(
         quick = timetable_service.settle(quick, plain, today, previous)
         if quick_plan.assumes_own_class(quick) and not (user.department_code and user.batch_year and user.section):
             quick = None  # Without a class of one's own, the conversation may still name one.
+    if only is None and (quick is None or (quick.tool == "timetable" and quick.course and not quick.teacher)):
+        # These rules don't know the names of the courses, so the week of the class has a word in it.
+        by_name = await class_reader.read(db, user, plain, today, previous)
+        if isinstance(by_name, Found):
+            if ready := _from_records(by_name.direct, by_name.evidence, "timetable", [], by_name.computed):
+                yield "answer", (ready, by_name.evidence)
+                return
+        else:
+            quick = by_name or quick
     only_search: Plan | None = None
     unknown: str | None = None
     misread = False
@@ -332,7 +442,9 @@ async def _answer(
             )
             yield "answer", (missing_answer, [])
             return
-        if not found.unsure and (ready := _from_records(found.direct, found.evidence, quick.tool, noted)):
+        if not found.unsure and (
+            ready := _from_records(found.direct, found.evidence, quick.tool, noted, found.computed)
+        ):
             ready = ready.model_copy(update={"suggestions": found.choices, "questions": found.questions})
             yield "answer", (ready, found.evidence)
             return
@@ -399,6 +511,13 @@ async def _answer(
         async for kind, data in tutor_service.lesson(db, user, lesson, question, message, history, about, today):
             yield kind, data
         return
+    if searches and only is None and not judged and not only_search:
+        second = await _second_reading(db, user, question, read, today)
+        if isinstance(second, Lookup):
+            plan.lookups = [second]
+        elif second:
+            yield "answer", second
+            return
     lookups = plan.lookups[:3] or [Lookup(tool="search", query=question)]
     if only is None and [lookup.tool for lookup in lookups] == ["search"]:
         # The model often words a question plainly and still sends it to the search instead of the exact records.

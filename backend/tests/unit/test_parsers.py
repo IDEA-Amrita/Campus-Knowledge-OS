@@ -250,7 +250,7 @@ class TimetableTests(unittest.TestCase):
                 ["Monday", "23CSE211 Discussion Hour PG Lab", "23CSE211 - Lab", "23CSE211", "23CSE211 A203"]]
         legend = [["Course Code", "Course Name", "Venue"], ["23CSE211", "Algorithms", "A103"]]
         self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
-                         [("Algorithms – Discussion Hour PG Lab", None), ("Algorithms (Lab)", None), ("Algorithms", "A103"), ("Algorithms", "A203")])
+                         [("Algorithms – Discussion Hour", "PG Lab"), ("Algorithms (Lab)", None), ("Algorithms", "A103"), ("Algorithms", "A203")])
 
     def test_a_lab_has_its_own_room_and_staff(self):
         rows = [["", "Slot 1", "Slot 2", "Slot 3", "4"], ["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
@@ -283,6 +283,41 @@ class TimetableTests(unittest.TestCase):
         legend = [["Course Code", "Course Name"], ["23MEE215", "Data Science"]]
         self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
                          [("Data Science (Lab)", "CP Lab II"), ("Data Science", None)])
+
+    def test_teacher_and_room_inside_a_cell(self):
+        """Some departments print everything in the cell instead of a list below the grid."""
+        cells = {
+            "23AEE214 Dr. Asha V Rao W402, AB 1": ("Avionics", "AB1 - W402", "Dr. Asha V Rao"),
+            "23AEE214 AV AB2 C205": ("Avionics", "AB2 - C205", None),
+            "23AEE214 Lab Dr. Asha Rao M. Tech Room, Aerospace Lab": ("Avionics (Lab)", "M. Tech Room / Aerospace Lab", "Dr. Asha Rao"),
+            "23AEE214 T) (E306) & (C305)": ("Avionics – Tutorial", "E306 / C305", None),
+            "23AEE214 (S4 - 3 Credits)": ("Avionics", None, None),
+            "23CHE111 - Process Calculations (C 402)": ("Process Calculations", "C402", None),
+            "24AT614 (II Sem M.Tech ATE)": ("24AT614 (II Sem M.Tech ATE)", None, None),
+            "Mentoring IV SEM B Tech CSE B Dr M Rao Ms K Iyer Respective Cabin": ("Mentoring", "Teacher's cabin", "Dr M Rao; Ms K Iyer"),
+            "23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301": ("23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301", None, None),
+        }
+        legend = [["Course Code", "Course Name"], ["23AEE214", "Avionics"]]
+        for cell, expected in cells.items():
+            with self.subTest(cell):
+                rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"], ["Monday", cell, "23AEE214", "", ""]]
+                entry = parse_timetable([rows, legend])[0]
+                self.assertEqual((entry["title"], entry["room"], entry["faculty"]), expected)
+
+    def test_short_names_mean_the_courses_listed_below_the_grid(self):
+        legend = [["Course Code", "Course Title", "Faculty"], ["23MAT125", "Complex Analysis and Transforms", "Dr. A"],
+                  ["23CSE115", "Algorithmic Thinking and Computer Programming", "Dr. B"], ["23PHY105", "Engineering Physics-A", "Dr. C"],
+                  ["23PHY185", "Engineering Physics lab", "Dr. D"], ["23EEE111", "Electric Circuits", "Dr. E"],
+                  ["23EEE112", "Electronic Circuits", "Dr. F"], ["23EEE181", "Electric & Electronic Circuits lab", "Dr. G"]]
+        cells = {"CA & T A301": ("23MAT125", "A301"), "ATCP Lab AB2 - CP Lab D301": ("23CSE115", "AB2 - CP Lab / D301"),
+                 "Engg. Phy A301": ("23PHY105", "A301"), "Engg. Physics Lab AB4": ("23PHY185", "AB4"),
+                 "Electric Ckts A302": ("23EEE111", "A302"), "Elctrn Ckt A302": ("23EEE112", "A302"),
+                 "23EEE112/23EEE181 Electronic Ckts Lab AB2 - EE Lab": ("23EEE181", "AB2 - EE Lab"), "CIR A203": (None, "A203")}
+        for cell, expected in cells.items():
+            with self.subTest(cell):
+                rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"], ["Monday", cell, "23EEE111", "", ""]]
+                entry = parse_timetable([rows, legend])[0]
+                self.assertEqual((entry["course_code"], entry["room"]), expected)
 
     def test_class_advisors(self):
         heading = [["Dept", "Class Advisors:\nDr. M Rao\nMr.S Iyer - 9999999999", "m rao@cb.amrita.edu"]]

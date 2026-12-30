@@ -1,6 +1,7 @@
 """Class timetable grids: a weekday per row and a clock interval per column."""
 from dataclasses import dataclass, field
 from datetime import time
+from difflib import SequenceMatcher
 import re
 
 from app.processing.common.tables import Row
@@ -155,6 +156,157 @@ def _numbers(tables: list[list[Row]], slots: list[tuple[time, time] | None]) -> 
     return {}
 
 
+# Teachers printed inside a cell: "Avionics Dr. Asha V K W402, AB 1".
+_NOT_A_NAME = r"AB|Res?pective|Repective|Cabin|Room|Lab|LAB|CP|Computer|STUDIO|M\. ?Tech|B\. ?Tech|Int|MSc|MATH|Dr|Mr|Mrs|Ms|Prof"
+_PEOPLE = re.compile(
+    rf"\(?\b(?:Dr|Mr|Mrs|Ms|Prof)\b[.,]?\s*(?:(?!(?:{_NOT_A_NAME})\b)[A-Z][A-Za-z]*\b\.?(?! ?-? ?\d)[ .]*){{1,5}}\)?"
+)
+_BLOCK = re.compile(r"\bAB ?-? ?(III|II|I|[1-4])\b")
+_ROOM_CODE = r"[A-Z] ?-? ?\d{3}A?"
+# Rooms with a name. "Lab" alone says what kind of class it is.
+_PLACES = re.compile(
+    rf"\b(?:M\.? ?Tech\.? (?:Room|class)|(?:II|IV) Sem [A-Z]{{3}} Class|(?:[A-Z][a-z]+ )?(?:Hall|Studio)\b(?: [AB]\b)?|STUDIO"
+    rf"|(?:B\.? ?Tech|Aerospace|Computer|Microwave|CAD|PG|HW|EE|EDC|PED|EBS|IoT|Mechatronics|Robotics|English|Digital|FSN|C ?P) ?-?Lab\b(?: ?-?(?:I{{1,3}}|[1-3])\b)?"
+    rf"|Meditation Hall|E\. ?W/s|\b(?:GF|FF|SF|TF)\b|{_ROOM_CODE}(?![0-9])|R ?\d{{1,2}}(?!\d))",
+    re.I,
+)
+_MENTORING = re.compile(r"mentoring\b", re.I)
+_CLASS_NAME = re.compile(r"\b(?:[IV]+ sem )?(?:b\.? ?tech )?(?:cse|mech|[a-z]{3})? ?(?:[IV]+ sem )?[A-H]\b(?=\s|$)"
+                         r"|\b[IV]+ sem (?:b\.? ?tech )?[a-z]{3}\b", re.I)
+
+
+_CREDITS = re.compile(r"\(?\s*\bS\d+\s*-\s*\d+\s*Cr(?:edits?)?\b\)?", re.I)
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z]", "", text.lower())
+
+
+def _is_short_for(short: str, name: str) -> bool:
+    """ "CS" for "Control Systems", "I to ML" and "MCA" for "Microcontrollers and Applications"."""
+    short = re.sub(r"\b(?:to|and|of)\b|[&\s]", "", short)
+    if not re.fullmatch(r"[A-Z]{2,6}I*", short):
+        return False
+    rest = iter(_letters(name))
+    return all(letter in rest for letter in short.lower())
+
+
+_SMALL = {"and", "of", "for", "the", "in", "to", "on", "with"}
+
+
+def _fits(short: str, name: str) -> float:
+    """How well a short name in the grid, such as "CA & T" or "Engg. Phy", fits a name in the list below it."""
+    if not _letters(short):
+        return 0
+    if _letters(short) == _letters(name):
+        return 1
+    words = [word.lower() for word in re.findall(r"[A-Za-z]+", name) if word.lower() not in _SMALL]
+    initials = "".join(word[0] for word in words)
+    plain = re.sub(r"[&\s]", "", short)
+    if re.fullmatch(r"[A-Z]{2,6}", plain) and len(words) > 1:
+        return 0.95 if plain.lower() == initials else 0.8 if len(plain) > 2 and initials.startswith(plain.lower()) else 0
+    said = [word.lower() for word in re.findall(r"[A-Za-z]+", short) if word.lower() not in _SMALL]
+    if len([word for word in words if len(word) > 1]) != len([word for word in said if len(word) > 1]):
+        return 0
+    for part, word in zip(said, words):
+        rest = iter(word)
+        if part[0] != word[0] or not all(letter in rest for letter in part):
+            return 0
+    return 0.7 + 0.2 * SequenceMatcher(None, _letters(short), _letters(name)).ratio()
+
+
+def _best(short: str, listed: dict[str, Taught]) -> str:
+    ranked = sorted(((_fits(short, taught.name), code) for code, taught in listed.items()), reverse=True)
+    if not ranked or not ranked[0][0] or (len(ranked) > 1 and ranked[0][0] == ranked[1][0]):
+        return ""
+    return ranked[0][1]
+
+
+def _with_code(content: str, classes: dict[str, Taught], labs: dict[str, Taught]) -> str:
+    """The cell with the code of its course, when it prints only a short name or a code for each half of the class."""
+    every = {**labs, **classes}
+    codes = ["".join(match) for match in _CODE.findall(content)]
+    if len(codes) > 1:
+        # "23EEE112/23EEE181 Electronic Ckts Lab": theory and lab share a cell, and "Lab" says which one meets.
+        pair = re.match(rf"{_CODE.pattern}\s*/\s*{_CODE.pattern}(?=\s+\S)", content)
+        lab = [code for code in codes if code in labs or re.search(r"\blab", every.get(code, Taught()).name, re.I)]
+        if pair and len(codes) == 2 and len(lab) == 1 and re.search(r"\blab", content[pair.end():], re.I):
+            return f"{lab[0]} {content[pair.end():].strip()}"
+        if len(set(codes)) > 1 and not _letters(_CODE.sub("", content)) and all(every.get(code, Taught()).name for code in codes):
+            return " / ".join(f"{every[code].name} ({code})" for code in codes)
+        return content
+    if codes:
+        return content
+    short = re.split(r"\s*\bAB ?-? ?(?:I{1,3}|[1-4])\b|\s+[A-Z] ?-?\d{3}\b|\s*\(", content)[0].strip(" -–")
+    lab = re.search(r"[\s-]*\blab(?:oratory)?$", short, re.I)
+    name = re.sub(r"\bckt", "Circuit", short[: lab.start()].strip(" -") if lab else short, flags=re.I)
+    rest = content[len(short):] if content.startswith(short) else content.split(short, 1)[-1]
+    with_lab = {code: taught for code, taught in every.items() if re.search(r"\blab", taught.name, re.I)}
+    if lab and (code := _best(f"{name} Lab", with_lab)):
+        return f"{code}{rest}"
+    code = _best(name, {code: taught for code, taught in every.items() if code not in with_lab})
+    return f"{code}{' Lab' if lab else ''}{rest}" if code else content
+
+
+def _tidied(entry: dict, named: bool = False) -> dict:
+    """Gives a teacher, a block and a room that are printed inside the cell their own fields.
+
+    A title from the list below the grid is `named`: only the remark behind its dash comes from the cell."""
+    title = entry["title"]
+    if _MENTORING.match(title):
+        rest = re.sub(r"\(|\)|\bres?pective cabin\b|\brepective cabin\b", " ", title[len("mentoring"):], flags=re.I)
+        rest = _CLASS_NAME.sub(" ", rest, count=1) if re.search(r"\bsem\b", rest, re.I) else rest
+        rest = re.sub(r"\s+(?:and|&)\s+", " ", " ".join(rest.split()))
+        people = [name.strip(" .,") for name in re.split(r"(?=\b(?:Dr|Mr|Mrs|Ms|Prof)\b)", rest) if len(_letters(name)) > 4]
+        room = "Teacher's cabin" if re.search(r"cabin", title, re.I) else entry["room"]
+        return {**entry, "title": "Mentoring", "room": room, "faculty": "; ".join(people)[:255] or entry["faculty"]}
+    if len(_CODE.findall(title)) > 1:
+        return entry  # Two courses at once, each with a room and a teacher of its own.
+    marked = title.endswith(" (Lab)")
+    head, dash, note = _CREDITS.sub(" ", title.removesuffix(" (Lab)")).partition(" – ")
+    head = " ".join(head.split())
+    if dash and re.match(r"[a-z]{1,3}\b", note):
+        # The name was cut inside a word: "Algorithms L" and "ab AB1".
+        head, note = "", f"{head}{note}"
+    elif named and not dash:
+        return {**entry, "title": f"{head}{' (Lab)' if marked else ''}"}
+    elif not dash:
+        # No list names this course, so the whole cell is its title: "23CHE111 - Process Calculations (C 402)".
+        head, note = "", _CODE.sub(" ", head).strip(" -–—:")
+        if not _letters(note) or note.startswith("("):
+            return entry
+    people = [re.sub(r"^(\w+),", r"\1.", " ".join(name.strip(" ().,-").split())) for name in _PEOPLE.findall(note)]
+    left = _PEOPLE.sub(" ", note)
+    block = _BLOCK.search(left)
+    left = _BLOCK.sub(" ", left)
+    places = _PLACES.findall(left) or (re.findall(r"\b\d{3}\b", left) if block else [])
+    left = re.sub(r"\b\d{3}\b", " ", _PLACES.sub(" ", left)) if block else _PLACES.sub(" ", left)
+    left = re.sub(r"[()\"]+", " ", left) if head else re.sub(r"\(\s*[-,&/]*\s*(?:\)|$)|\"", " ", left)
+    # What stood between the parts that were taken out.
+    left = re.sub(r"(?:\s*(?<![A-Za-z0-9])[-–,&/_.:]+(?![A-Za-z0-9])\s*){2,}", " ", left)
+    left = " ".join(left.split()).strip(" -–—,&/:_")
+    kind = " (Lab)" if marked else ""
+    if head:
+        lab = re.search(r"(?:^|\s|-)lab(?:oratory)?\W*$", left, re.I)
+        if lab and (not left[: lab.start()].strip(" -") or _is_short_for(left[: lab.start()].strip(" -"), head)):
+            left, kind = "", "" if re.search(r"\blab", head, re.I) else " (Lab)"
+        again, name = (_letters(re.sub(r"\band\b", " ", part, flags=re.I)) for part in (left, head))
+        if re.fullmatch(r"T(?: and)?", left):
+            left = "Tutorial"
+        elif (len(again) > 1 and again in name) or not again or name in again or SequenceMatcher(None, again, name).ratio() > 0.9 or _is_short_for(left, head):
+            left = ""  # The name once more, or its short form: "Control Systems – CS".
+    if not head and (not left or _LAB_NOTE.fullmatch(left)):
+        return entry
+    rooms = [re.sub(r"^([A-Z]) ?-? ?(?=\d{3})", r"\1", " ".join(place.split())) for place in places]
+    rooms += [entry["room"]] if entry["room"] and entry["room"] not in rooms else []
+    room = " / ".join(dict.fromkeys(rooms)) or None
+    if block and not re.search(r"\bAB", room or ""):
+        room = f"AB{block[1]} - {room}" if room else f"AB{block[1]}"
+    named = f"{head}{f' – {left}' if left else ''}{kind}" if head else left
+    return {**entry, "title": named[:255], "room": room[:100] if room else None,
+            "faculty": entry["faculty"] or "; ".join(people)[:255] or None}
+
+
 def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
     """Weekly classes. Empty when no table has weekday rows under clock intervals."""
     if (grid := _hours(tables)) is None:
@@ -189,6 +341,7 @@ def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
             content = _ROOM_AFTER_CODE.sub(r"\1 \2", " ".join(_OCCUPIED.sub(" ", _text(row[index])).split()))
             # "23ECE215 R3" uses the room list printed beside the grid.
             content = re.sub(r"\bR ?\d{1,2}$", lambda key: rooms.get(key[0].replace(" ", ""), key[0]), content)
+            content = _with_code(content, classes, labs)
             covered = [slot for at, slot in enumerate(slots[index:last + 1], index) if slot and at not in breaks]
             if index not in breaks and covered and re.search(r"[A-Za-z]{2}", content) and not _PAUSE.fullmatch(content):
                 codes = list(dict.fromkeys("".join(match) for match in _CODE.findall(content)))
@@ -224,10 +377,10 @@ def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
                 room = _ROOM.search(content) if code and content != code else None
                 if room and title == content:
                     title = code
-                entries.append({"weekday": day, "starts_at": covered[0][0], "ends_at": covered[-1][1], "title": title[:255],
+                entries.append(_tidied({"weekday": day, "starts_at": covered[0][0], "ends_at": covered[-1][1], "title": title[:255],
                                 "course_code": code or None, "room": (room[1] if room else inside[1].strip() if inside else "Achala" if hall else usual)[:100] or None,
                                 "faculty": source.faculty[:255] or None, "helpers": source.helpers[:255] or None,
-                                "details_page": source.page})
+                                "details_page": source.page}, bool(known.name)))
             index = last + 1
     return Week(entries, periods)
 

@@ -184,7 +184,7 @@ async def add_week(db, section: str = "B", departments: list[str] | None = None)
     db.add_all([
         TimetableEntry(**shared, weekday=1, starts_at=time(11, 35), ends_at=time(13, 15), is_lab=True,
                        title="Design and Analysis of Algorithms (Lab)", course_code="23CSE211", room="PG LAB",
-                       faculty="Dr. Ramraj", helpers="Ms. Sathiya", details_page=2),
+                       faculty="Dr. Velraj", helpers="Ms. Sathiya", details_page=2),
         TimetableEntry(**shared, weekday=2, starts_at=time(8, 50), ends_at=time(9, 40),
                        title="Operating Systems", course_code="23CSE214"),
         TimetableEntry(**shared, weekday=4, starts_at=time(14, 5), ends_at=time(15, 45), is_lab=True,
@@ -320,8 +320,8 @@ async def test_free_time_staff_and_sections(client, sign_in, db, llm):
     assert "10:45 to 11:35 (slot 4)" in free["answer"] and "14:05 to 15:45 (slots 8 and 9)" in free["answer"]
     assert "Breaks: 10:30 to 10:45 and 13:15 to 14:05" in free["answer"]
 
-    contact = await said("how can i contact our daa faculty", **cse_b, about="contact")
-    assert "taught by **Dr. Ramraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
+    contact = await said("how can i contact the daa faculty of cse b sem 4", **cse_b, about="contact")
+    assert "taught by **Dr. Velraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
     assert "doesn't give their phone number" in contact["answer"]
     assert [source["page"] for source in contact["citations"]] == [1, 2]
 
@@ -393,7 +393,9 @@ async def test_a_course_code_wins_over_a_wrongly_guessed_programme(client, sign_
     absent = await ask(client, admin, "When is the end semester exam for 23CSE999?")
     assert absent["abstained"] and "23CSE999" in absent["abstention_reason"]
     reply = await ask(client, admin, "23cse211 credits")
-    assert "**4 credits** (L-T-P 3-0-2, so 2 practical hours a week) and is in semester 4" in reply["answer"]
+    assert (
+        "**4 credits** (L-T-P 3-0-2, so 2 practical hours a week) and is a core course in semester 4" in reply["answer"]
+    )
     assert reply["citations"][0]["page"] == 1
 
 
@@ -405,7 +407,8 @@ async def test_a_batch_year_chooses_its_regulation(client, sign_in, llm):
     for batch, code in ((2019, "19CSE211"), (2022, "19CSE211"), (2024, "23CSE211")):
         asked = {"tool": "courses", "programme": "CSE", "semester": 4, "batch_year": batch}
         llm.plan = {"question": "q", "lookups": [asked], "needs_reasoning": False}
-        assert code in (await ask(client, admin, "semester 4 courses"))["answer"], batch
+        reply = await ask(client, admin, f"semester 4 courses of the {batch} batch")
+        assert code in reply["answer"] and "None" not in reply["answer"], reply["answer"]
 
 
 async def test_prerequisites_cite_the_page_that_states_them(client, sign_in, llm):

@@ -64,6 +64,7 @@ _SUBJECTS = ("department", "office", "service")
 _LISTS = re.compile(
     r"\bhow many\b|\blist\b|\bnames?\b|\bwhich\b|\bwhat (?:are|all)\b|\bany\b|\bis there\b|\bare there\b|\bdo we have\b"
 )
+_ON_CAMPUS = re.compile(r"\b(?:in|on|inside) (?:the |our |this )?(?:campus|college)\??$")  # "Medical shop in campus"
 _NEAR = re.compile(r"\bnear(?:est|by|er)?\b|\bclos(?:est|e to|er|e)\b|\bnext to\b|\bbeside\b|\baround\b")
 _FROM = re.compile(
     r"(?:\bfrom|\bbetween|\b(?:i am|im|we are|were|i m|iam|standing|currently|now|sitting) (?:now )?"
@@ -595,7 +596,7 @@ def asked_about(message: str, previous: dict[str, Any] | None = None, here: Here
         return Found(sources.items, direct=f"{shown}all buildings on one page {board}.", computed=True)
     if said.left:
         return None
-    asks = bool(_ASKS.search(said.text))
+    asks = bool(_ASKS.search(said.text)) or bool(said.places and _ON_CAMPUS.search(said.text))
     places = [place for place, _ in said.places]
     about_last = previous and re.match(r"(?:and|what about|how about|ok|then|from|in)\b", said.text)
     if previous and previous.get("room") and len(places) == 1 and places[0].id in BLOCKS and said.room is None:
@@ -644,6 +645,8 @@ def asked_about(message: str, previous: dict[str, Any] | None = None, here: Here
         )
     if not (asks or about_last or start or (end.kind not in _SUBJECTS and _INSIDE.search(said.text))):
         return None
+    if end.kind == "mess" and not asks and not start:
+        return None  # "What is there in the mess now" is about the food.
     if start:
         return _way(start, end)
     if (

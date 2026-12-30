@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -14,14 +14,25 @@ from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
 from app.services.lookup_service import DAYS, Found, evidence_from, listed
 from app.services.rbac import reader_scope
-from app.services.timetable_service import Week, days_of, during, free_periods, settle, span, table, window_of
+from app.services.timetable_service import (
+    INDIA,
+    Week,
+    class_of,
+    days_of,
+    during,
+    free_periods,
+    settle,
+    span,
+    table,
+    window_of,
+)
 
 _TITLE = r"\b(?:dr|mr|mrs|ms|prof)\b"
 _NOT_A_NAME = {"faculty", "cir", "phd", "scholar", "department", "staff", "new", "tba"}
 # Words that ask about somebody's hours. Without one, a name can be part of anything.
 _HOURS = re.compile(
     r"\b(?:free|available|availability|busy|class(?:es)?|hours?|hrs?|periods?|slots?|time\s?tables?|schedule|labs?"
-    r"|teach(?:es|ing)?|tak(?:e|es|ing)|handl(?:e|es|ing)|working|where)\b"
+    r"|teach(?:es|ing)?|tak(?:e|es|ing)|handl(?:e|es|ing)|working|where|meet|catch|find|now)\b"
 )
 _PRONOUN = re.compile(r"\b(?:he|she|him|her|his|they|them|their|sir|mam|ma'am|madam)\b")
 _CLASS_NAMED = re.compile(
@@ -31,7 +42,8 @@ _CLASS_NAMED = re.compile(
 _SHORT_WORDS = set(
     "a i am an as at be by do dr go he hi if in is it me mr ms my no of ok on or pm so to up us we".split()
 )
-_FREE = re.compile(r"\b(?:free|available|availability)\b")
+_FREE = re.compile(r"\b(?:free|available|availability|meet|catch|find)\b")
+_NOW = re.compile(r"\b(?:right now|now|currently|at the moment)\b")
 SIMILAR = 0.87
 Held = tuple[TimetableEntry, Document, bool]
 NOTE = "This comes from the class timetables, so meetings and other duties are not in it."
@@ -46,7 +58,7 @@ class Person:
 
 
 def people_in(value: str | None) -> list[tuple[str, frozenset[str], frozenset[str]]]:
-    """ "Dr.Ramraj T" and "Dr. T. Ramraj" are one person: the same long words and the same initials."""
+    """ "Dr.Velraj T" and "Dr. T. Velraj" are one person: the same long words and the same initials."""
     text = re.sub(r"\([^)]*\)?|[*+]", " ", value or "")
     text = re.sub(rf"(?i)[;&,/]|(?={_TITLE})", "|", text)
     found = []
@@ -60,6 +72,17 @@ def people_in(value: str | None) -> list[tuple[str, frozenset[str], frozenset[st
     return found
 
 
+_IN_TITLE = re.compile(
+    r"\b(?:Dr|Mr|Mrs|Ms|Prof)\b\.?\s*(?:(?!(?:AB|Res?pective|Cabin|Room|Lab|Computer|STUDIO|M\. ?Tech|B\. ?Tech"
+    r"|Int|MSc|Dr|Mr|Mrs|Ms|Prof)\b)[A-Z][A-Za-z]*\b\.?(?!\d)[ .]*){1,5}"
+)
+
+
+def printed_in(title: str) -> str | None:
+    """ "Turbulent Flows Dr. Anand Raj W401": some timetables print the teacher behind the course."""
+    return ", ".join(" ".join(name.split()) for name in _IN_TITLE.findall(title)) or None
+
+
 async def everyone(db: AsyncSession, user: CurrentUser) -> list[Person]:
     entry = TimetableEntry
     rows = await db.execute(
@@ -70,7 +93,7 @@ async def everyone(db: AsyncSession, user: CurrentUser) -> list[Person]:
     )
     people: dict[tuple[frozenset[str], frozenset[str]], Person] = {}
     for item, document in rows:
-        for names, assists in ((item.faculty, False), (item.helpers, True)):
+        for names, assists in ((item.faculty or printed_in(item.title), False), (item.helpers, True)):
             for name, words, initials in people_in(names):
                 person = people.setdefault((words, initials), Person(name, words, initials))
                 person.name = max(person.name, name, key=len)
@@ -103,13 +126,16 @@ def matching(text: str, people: list[Person]) -> list[Person]:
 async def asked_about(
     db: AsyncSession, user: CurrentUser, message: str, previous: dict[str, Any] | None, today: date
 ) -> Lookup | None:
-    """The lookup for "is ramraj free on friday slot 4", and for "and on monday?" or "does he have class?" after it."""
+    """The lookup for "is velraj free on friday slot 4", and for "and on monday?" or "does he have class?" after it."""
     text = " ".join(message.lower().replace("\u2019", "'").split())
     before = previous if previous and previous.get("teacher") else None
     if not _HOURS.search(text) and before is None:
         return None
     wanted = settle(Lookup(tool="timetable"), message, today)
     wanted = wanted.model_copy(update={"free": bool(_FREE.search(text)), "all_sections": False})
+    now = datetime.now(INDIA)
+    if _NOW.search(text) and not wanted.weekdays:
+        wanted = wanted.model_copy(update={"weekdays": [f"{now:%A}".lower()], "at": wanted.at or f"{now:%H:%M}"})
     # Words of the question itself are no names.
     if _HOURS.search(text) and (found := matching(re.sub(_HOURS, " ", text), await everyone(db, user))):
         said = " ".join(re.findall(r"[a-z]+", text))
@@ -207,3 +233,63 @@ def _hours(person: Person, wanted: Lookup) -> Found:
     text = "\n".join(lines)
     text = re.sub(r" \[(\d+)\]", lambda mark: mark[0] if int(mark[1]) <= 8 else "", text)
     return Found(evidence, direct=text, settled=True)
+
+
+async def free_teachers(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date) -> Found:
+    """ "Which faculty is free now": the teachers of one class, with and without a class at that time."""
+    weeks, problem = await class_of(db, user, wanted.model_copy(update={"all_sections": False}), today)
+    if problem:
+        return problem
+    week, now = weeks[0], datetime.now(INDIA)
+    if not (wanted.slot or wanted.at or wanted.after or wanted.before):
+        wanted = wanted.model_copy(update={"at": f"{now:%H:%M}"})
+    if not wanted.weekdays:
+        wanted = wanted.model_copy(update={"weekdays": [f"{now:%A}".lower()]})
+    window, when = window_of(wanted, week.slots)
+    days = days_of(wanted)
+    on = f" on {listed([DAYS[day] for day in days])}"
+    if window is None:
+        text = (
+            f"The class timetables have no slot{on} at {wanted.at}, so no teacher of {week.who} has a class then. [1]"
+        )
+        return Found(week.sources([], [text]), direct=f"{text}\n\n{NOTE}", settled=True, computed=True)
+    taught: dict[tuple[frozenset[str], frozenset[str]], list[str]] = {}
+    for item in week.classes:
+        for _, words, initials in people_in(item.faculty or printed_in(item.title)):
+            title = re.split(r" \(Lab\)| \u2013 ", item.title)[0]
+            if title not in taught.setdefault((words, initials), []):
+                taught[(words, initials)].append(title)
+    documents = {week.document.id: week.document}
+    free, busy, said = [], [], []
+    for person in await everyone(db, user):
+        if (person.words, person.initials) not in taught:
+            continue
+        courses = listed(taught[(person.words, person.initials)])
+        held = [one for one in person.classes if one[0].weekday in days]
+        held = [one for one in held if during(one[0].starts_at, one[0].ends_at, window)]
+        if not held:
+            free.append(f"- **{person.name}** ({courses})")
+            continue
+        item, document, _ = held[0]
+        documents.setdefault(document.id, document)
+        place = list(documents).index(document.id) + 1
+        where = f", {item.room}" if item.room else ""
+        with_whom = f"{item.department_code} {item.section} semester {item.semester}"
+        said.append(
+            (document.id, f"{DAYS[item.weekday]} {span(item)}: {item.title}, {with_whom}{where}, {person.name}")
+        )
+        title = re.split(r" \(Lab\)| \u2013 ", item.title)[0]
+        busy.append(f"- **{person.name}** ({courses}): {title} with {with_whom}, {span(item)}{where} [{place}]")
+    if not free and not busy:
+        return Found(missing=f"The timetable of {week.who} doesn't name its teachers", final=True)
+    lines = [f"These teachers of {week.who} have no class{on}{when}: [1]", "", *free] if free else []
+    lines += ["", "These have one:", "", *busy] if busy and free else busy
+    if not free:
+        lines = [f"Every teacher of {week.who} has a class{on}{when}: [1]", "", *busy]
+    evidence = []
+    for document_id, document in documents.items():
+        own = [line for one, line in said if one == document_id]
+        named = [f"{', '.join(titles)}: {' '.join(words)}" for (words, _), titles in taught.items()]
+        content = "\n".join([f"{on}{when}", *own, *(named if document_id == week.document.id else [])])
+        evidence.append(evidence_from(document, 1, "Class timetable", content))
+    return Found(evidence, direct="\n".join([*lines, "", NOTE]).strip(), settled=True, computed=True)

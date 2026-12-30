@@ -14,7 +14,10 @@ from app.services import place_service
 from app.services.lookup_service import Found
 from app.services.search_service import Evidence
 
-_SHUTTLE = re.compile(r"\b(?:campus |college )?(?:shuttles?|shuttel|shutle|shuttal)(?: (?:bus(?:es)?|service))?\b")
+_SHUTTLE = re.compile(
+    r"\b(?:campus |college )?(?:shuttles?|shuttel|shutle|shuttal|bugg(?:y|ies))(?: (?:bus(?:es)?|service))?\b"
+)
+_FARE = re.compile(r"\b(?:free|fares?|fees?|cost|price|charges?|pay|paid|tickets?|how much|money)\b")
 _BUS = re.compile(r"\b(?:bus(?:es)?)(?: service)?\b")
 _INSIDE = re.compile(
     r"\b(?:inside|within|local|internal|in|around) (?:the |our )?(?:campus|college)\b|\b(?:local|internal) bus"
@@ -51,6 +54,10 @@ def schedule() -> Schedule:
     stored = json.loads((place_service.FOLDER / "shuttle.json").read_text(encoding="utf-8"))
     first, last = ([time.fromisoformat(at) for at in stored[way]] for way in ("from_first", "from_last"))
     return Schedule((stored["source"][0], stored["source"][1]), stored["stops"], (first, last))
+
+
+def is_named(text: str) -> bool:
+    return bool(_SHUTTLE.search(text) or _INSIDE.search(text))
 
 
 def _say(at: time) -> str:
@@ -109,6 +116,11 @@ def asked_about(
     named = bool(_SHUTTLE.search(text))
     if not named and not follows and not _BUS.search(text):
         return None
+    if named and _FARE.search(text):
+        held = schedule()
+        fare = "The shuttle schedule names no fare and doesn't say whether the ride is free. [1]"
+        choices = ["When is the next shuttle?", "Campus shuttle timings"]
+        return Found([held.evidence()], direct=fare, choices=choices, computed=True, noted={"tool": "shuttle"})
     limit = _time_in(text)
     plain = re.sub(rf"\b(?:after|before|at|around|by) {_CLOCK}", " ", text) if limit else text
     inside = bool(_INSIDE.search(plain))
@@ -198,7 +210,8 @@ def _answer(
     if re.search(r"\b(?:where|stops?|route|which places|points?)\b", text) and not (
         limit or edge or stops_named(start, end)
     ):
-        lines.append(f"The campus shuttle runs both ways between these stops: {route}. [1]")
+        many = f" {len(held.stops)}" if "how many" in text else ""
+        lines.append(f"The campus shuttle runs both ways between these{many} stops: {route}. [1]")
     elif timed or (here and near_me):
         said = [_one_way(way, edge[1] if edge else None, limit, clock.time()) for way in ways]
         if len(said) == 2 and said[0] == said[1]:

@@ -22,19 +22,24 @@ _SECTION = re.compile(r"\bsec(?:tion)?\s*-?\s*([a-h])\b|\b([a-h])\s*sec(?:tion)?
 _SEMESTER = re.compile(
     r"\bsem(?:ester)?\s*-?\s*([1-8]|viii|vii|vi|iv|v|iii|ii|i)\b|\b([1-8])\s*(?:st|nd|rd|th)?\s*sem(?:ester)?\b|\bs([1-8])\b"
 )
-PROGRAMME, SECTION, NAMES = _PROGRAMME, _SECTION, _NAMES
+PROGRAMME, SECTION, SEMESTER, NAMES = _PROGRAMME, _SECTION, _SEMESTER, _NAMES
+
+
+def number_of(value: str) -> int:
+    """4 for "4" and "iv"."""
+    return _ROMAN.get(value) or int(value)
 
 
 def semester_in(text: str) -> int | None:
     found = _SEMESTER.search(text)
     value = next(filter(None, found.groups())) if found else None
-    return (_ROMAN.get(value) or int(value)) if value else None
+    return number_of(value) if value else None
 
 
 _DAY = re.compile(
     r"\b(?:sun|mon|tue|wed|thu|fri|sat)(?:day|s|sday|nesday|r|rs|rsday|urday)?s?\b|\b(?:today|tomorrow|tomorow|tmrw|tmr|tmw)\b"
 )
-_CLOCK = r"(\d{1,2}(?:[:.]\d{2})?)\s*(?:[ap]\.?m\b\.?)?"
+CLOCK = _CLOCK = r"(\d{1,2}(?:[:.]\d{2})?)\s*(?:[ap]\.?m\b\.?)?"
 _TIMES = (("after", re.compile(rf"\bafter\s+{_CLOCK}")), ("before", re.compile(rf"\bbefore\s+{_CLOCK}")))
 # What settle() reads by itself: slot numbers, "at 3", "2nd year" and "which sections".
 _SETTLED = re.compile(
@@ -42,6 +47,7 @@ _SETTLED = re.compile(
     r"|\b(?:which|what|any|all)(?: \w+)? (?:sec|secs|sections?|sessions?)\b"
 )
 _YEAR = re.compile(r"\b(?:[1-5]\s?(?:st|nd|rd|th)|first|second|third|fourth|final|fifth)[\s-]+years?\b")
+YEAR = _YEAR
 _EXAMS = (
     ("missed_midterm", re.compile(r"\bmissed\s+mid[\s-]*(?:term|sem(?:ester)?)?s?\b")),
     ("midterm", re.compile(r"\bmid[\s-]*(?:terms?|sems?|semesters?)\b|\bmids?\b")),
@@ -288,7 +294,7 @@ _DEGREE_CREDITS = re.compile(
     r"(?:(?:minimum|min|total|overall|required|number of) )*credits? "
     r"(?:(?:is|are|do|does|i|we|you|have|to|need|needed|required|in total|for|in|of|the|my|a|earn) )*"
     r"(?:graduate|graduation|pass(?: out)?|(?:4|four|all) years"
-    r"|(?:complete |finish |get )?(?:the |my |a )?(?:degree|b\.?\s?tech"
+    r"|(?:complete |finish |get )?(?:the |my |a )?(?:degree|b\.?\s?tech(?: degree)?"
     r"|course|programme|program))"
     rf"(?: (?:in |for |of )?(?P<programme>{_CODES}))?(?: (?P<year>20[12]\d)(?: (?:batch|regulation))?)?"
 )

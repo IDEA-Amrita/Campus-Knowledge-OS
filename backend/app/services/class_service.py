@@ -27,7 +27,7 @@ from app.schemas.class_update import (
     UpdateList,
 )
 from app.services import audit, calendar_service, quick_plan, study_service
-from app.services.lookup_service import Found, current_semester, evidence_from
+from app.services.lookup_service import Found, current_semester, evidence_from, shifted
 from app.services.programmes import course_named_in, course_score, initials
 from app.services.rbac import reader_scope
 from app.services.search_service import Evidence
@@ -276,6 +276,10 @@ def _date_in(text: str, today: date) -> date | None:
     return None
 
 
+def day_in(text: str, today: date) -> date | None:
+    return _date_in(text, today)
+
+
 def _on(year: int, month: int, day: int) -> date | None:
     try:
         return date(year, month, day)
@@ -458,23 +462,51 @@ _WORK = (
     r"(?:evaluations?|evals?|assignments?|submissions?|quiz(?:zes)?|(?:class |lab |unit )?tests?|viva|lab exams?"
     r"|class updates?)"
 )
-_ASKS = re.compile(rf"\b{_WORK}\b")
+_ASKS = re.compile(
+    rf"\b{_WORK}\b|\b(?:what|anything|something|assignments?)(?: all)?(?:'?s| is| are)? due\b"
+    r"|\bdue (?:today|tomorrow|this week|next week)\b"
+)
+# A quiz, a viva and an assignment are asked for by name. A "test" can be any of them.
+_KIND_ASKED = (
+    ("quiz", r"quiz(?:zes)?", r"\bquiz"),
+    ("viva", r"vivas?", r"\bviva"),
+    ("lab evaluation", r"lab (?:evaluations?|evals?|tests?|exams?)", r"\blab\b"),
+    ("assignment", r"assignments?|submissions?|homeworks?", r"assignment|submi|record|report|homework"),
+)
+# "I finished my hostel form" is no progress in a study plan.
+_NO_TOPIC = re.compile(
+    r"\b(?:forms?|fees?|hostel|registration|applications?|lunch|breakfast|dinner|food|class(?:es)?|exams?|tests?|quiz"
+    r"|assignments?|records?|projects?|semester|sem|degree|course|courses|college|work|years?|payment|internship)\b"
+)
+_JUST_NEXT = re.compile(r"\bnext\b(?! (?:week|month|\w+ days?\b))")
+_DAYS_LEFT = re.compile(r"\b(?:how many|no\.? of|number of) days?\b|\bdays (?:left|remaining|to go)\b|\bhow long\b")
+_PAST_DAYS = 21
+_SAID_WITH_IT = set(
+    """a about all an and any anything are asked assignment assignments at be can class classes coming date day days
+    deadline deadlines did do does due eval evals evaluation evaluations exam exams for from give go had has have held
+    homework how i in is it its lab left list long many me month my next now of on or our over pending please portion
+    portions posted quiz quizzes remaining scheduled section show study submission submissions syllabus tell test tests
+    that the there this time till to today tomorrow topic topics unit until upcoming update updates venue viva was we
+    week weekend what whats when where which will with you 1 2 3 one two three first second third after before been
+    monday tuesday wednesday thursday friday saturday sunday sem semester internal happening conducted""".split()
+)
 _WHEN = re.compile(
-    r"\b(?:this|next|coming|upcoming|today|tomorrow|week|month|when|due|any|pending|scheduled|have|there|deadlines?"
+    r"\b(?:this|next|coming|upcoming|today|tomorrow|week|month|when|due|any|pending|scheduled|have|there|deadlines?|days"
     r"|list|show|my|our|mon|tue|wed|thu|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|date|topics?|portions?)\b"
 )
 # How a course is graded is in the curriculum, and a certificate or project submission is in a document.
 _NOT_MINE = re.compile(
     r"\b(?:patterns?|schemes?|weightage|components?|marks?|policy|rules?|grad(?:e|ing)|revaluation|outcomes?|procedure"
     r"|(?:write|do|solve|finish|complete|make) (?:my|the|this|an?|me an?) (?:\w+ )?(?:assignment|homework|record)s?"
-    r"|syllabus|format|certificates?|credits?|percentage|how (?:is|are|do|does|to|many|much)|registration|fees?|abet)\b"
+    r"|syllabus|format|certificates?|credits?|percentage|how (?:is|are|do|does|to|many(?! days)|much)|registration"
+    r"|fees?|abet)\b"
 )
 _OWN = re.compile(r"\b(?:my|our|evals?|evaluations?|quiz(?:zes)?|class (?:tests?|updates?))\b")
 _PLAN = re.compile(
     r"\bstudy (?:plan|schedule|planner|timetable)\b|\bplan (?:for )?(?:my|the|this|next|our|a|it)\b.*\b(?:week|study"
     r"|studies|evals?|evaluations?|tests?|days?|preparation)\b|\bplan (?:my )?(?:week|studies|preparation)\b"
     r"|\b(?:my|the|study) (?:study )?plan\b|\bre-?plan\b"
-    r"|\bwhat (?:all )?(?:should|shall|do|can|must) i (?:study|revise|prepare|learn|cover)\b"
+    r"|\bwhat (?:all )?(?:(?:should|shall|do|can|must) i|to) (?:study|revise|prepare|learn|cover)\b"
     r"|\bhow (?:should|do|can) i (?:prepare|plan|study)\b.*\b(?:week|evals?|evaluations?|tests?|quiz\w*|viva)\b"
 )
 # "What should I study today" names the day of studying, not the day of a test.
@@ -544,6 +576,9 @@ async def asked_about(
             return heard
     progress = student and bool(_PROGRESS.search(text))
     plans = bool(_PLAN.search(text)) or (after and bool(re.search(r"\b(?:plan|prepare|schedule)\b", text)))
+    if plans and not student:
+        nothing = "Study plans are for students, from what is posted for their own class"
+        return Found(missing=nothing, choices=["Which tests are there this week?"], final=True)
     papers = after and bool(_PAST_QUESTIONS.search(text))
     asks = bool(_ASKS.search(text)) and bool(_WHEN.search(text)) and not _NOT_MINE.search(text)
     follows = after and len(text.split()) <= 8 and bool(_FOLLOWS.search(text)) and not _NOT_MINE.search(text)
@@ -568,6 +603,11 @@ async def asked_about(
         rows = [row for row in rows if row.course_name in wanted]
         course = next(iter(named)) if len(named) == 1 else course
     exams = await _official_exams(db, user, max(starts, today), ends) if not named and user.role == "student" else []
+    if asks and not (named or course or plans or progress or papers):
+        # "When is my DE quiz", which was yesterday.
+        other = await _own_course(db, user, text)
+        if other and all(row.course_name != other for row in rows):
+            return await _of_course(db, user, other, rows, exams, said, today)
     noted = {"tool": "class_updates", "starts": str(starts), "ends": str(ends), "said": said, "course": course}
     noted = {key: value for key, value in noted.items() if value}
     if not rows and not exams:
@@ -601,11 +641,89 @@ async def asked_about(
             only = (today + timedelta(1) if later else today) if study_day else None
             found = await study_service.plan(db, user, tasks, today, only)
     else:
-        found = _list(rows, exams, said, user)
+        found = _narrowed(text, rows, exams, said, user, today)
     found.noted = noted
     if user.role == "student" and not user.section:
         found.direct = f"{found.direct}\n\n{NO_SECTION}"
     return found
+
+
+def _narrowed(
+    text: str, rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUser, today: date
+) -> Found:
+    """Only the quizzes when a quiz is asked for, and only the first one for "my next test"."""
+    left = today if _DAYS_LEFT.search(text) else None
+    kind = next(((name, title) for name, words, title in _KIND_ASKED if re.search(rf"\b(?:{words})\b", text)), None)
+    if kind:
+        fitting = [row for row in rows if re.search(kind[1], row.title.lower())]
+        if not fitting:
+            article = "an" if kind[0][0] in "aeiou" else "a"
+            found = _list(rows, exams, said, user, left)
+            when = "" if said == "coming up" else f" {said}"
+            found.direct = f"Nobody posted {article} {kind[0]} for your class{when}. {found.direct}"
+            return found
+        rows, exams = fitting, []
+    if _JUST_NEXT.search(text):
+        first = min([row.due_date for row in rows] + [item.exam_date for item, _ in exams])
+        rows = [row for row in rows if row.due_date == first]
+        exams = [pair for pair in exams if pair[0].exam_date == first]
+    return _list(rows, exams, said, user, left)
+
+
+async def _own_course(db: AsyncSession, user: CurrentUser, text: str) -> str | None:
+    """The course of the reader's programme that the message names, when it names one."""
+    words = [word for word in re.findall(r"[a-z0-9]+", text) if word not in _SAID_WITH_IT]
+    if not words or not user.department_code:
+        return None
+    course = await _course(db, user, user.department_code, user.batch_year, " ".join(words))
+    return course.course_name if course else None
+
+
+async def _of_course(
+    db: AsyncSession,
+    user: CurrentUser,
+    course: str,
+    rows: list[ClassUpdate],
+    exams: list[Exam],
+    said: str,
+    today: date,
+) -> Found:
+    """Nothing is ahead for the course: when its last one was, and what else is coming."""
+    earlier = await db.scalars(
+        select(ClassUpdate)
+        .where(
+            visible_to(user),
+            ClassUpdate.course_name == course,
+            ClassUpdate.due_date.between(today - timedelta(_PAST_DAYS), today - timedelta(1)),
+        )
+        .order_by(ClassUpdate.due_date.desc())
+        .limit(1)
+    )
+    last = earlier.first()
+    later = _list(rows, exams, said, user) if rows or exams else None
+    noted = {"tool": "class_updates"}
+    if last is None:
+        if later is None:
+            return Found(missing=f"Nothing is posted for {course}", final=True, noted=noted)
+        later.direct, later.noted = f"Nothing is posted for {course}. {later.direct}", noted
+        return later
+    clock = f", {last.due_time:%H:%M}" if last.due_time else ""
+    was = f"**{course}, {last.title}** was on {_day(last.due_date)}{clock}. Nothing later is posted for it. [1]"
+    evidence = [_evidence(last)]
+    if later is None:
+        return Found(evidence, direct=was, noted=noted)
+    return Found([*evidence, *later.evidence], direct=f"{was}\n\n{shifted(later.direct or '', 1)}", noted=noted)
+
+
+async def on_day(db: AsyncSession, user: CurrentUser, day: date) -> tuple[list[str], list[Evidence]]:
+    """What is posted for one day, as the lines of a list."""
+    rows = await _upcoming(db, user, day, day)
+    found = _list(rows, await _official_exams(db, user, day, day), "", user)
+    lines = [line for line in (found.direct or "").splitlines() if line.startswith("- ")]
+    return [
+        re.sub(r"^- \*\*[^*]+\*\*(?:, (\d\d:\d\d))?: ", lambda at: f"- {at[1]}, " if at[1] else "- ", line)
+        for line in lines
+    ], found.evidence
 
 
 async def ahead(
@@ -640,11 +758,11 @@ async def _heard(
         return None
     said = await study_service.told(db, user, text, tasks, today)
     if said is None:
-        if previous is None:
+        if previous is None and (len(text.split()) > 6 or _NO_TOPIC.search(text)):
             return None
         open_topics = [f"I finished {part.name}" for task in tasks for part in task.open]
-        ask = "Which topic did you finish? Name it the way it stands in the plan."
-        return Found(ask=ask, choices=open_topics[:4], noted=previous)
+        ask = "That isn't a topic of the tests posted for your class. Which one did you finish?"
+        return Found(ask=ask, choices=open_topics[:4], noted=previous or {"tool": "class_updates"})
     if previous and previous.get("ends"):
         ends = date.fromisoformat(previous["ends"])
         shown = [task for task in tasks if task.due <= ends]
@@ -718,11 +836,22 @@ def _exam_evidence(item: ExamEntry, document: Document) -> Evidence:
     return evidence_from(document, item.page_number, "Exam schedule", text)
 
 
-def _list(rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUser) -> Found:
+def _list(
+    rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUser, left_from: date | None = None
+) -> Found:
     evidence, lines = [], []
+
+    def away(day: date) -> str:
+        """How long it still is, when that was asked."""
+        if left_from is None:
+            return ""
+        days = (day - left_from).days
+        return {0: " (today)", 1: " (tomorrow)"}.get(days, f" (in {days} days)")
+
     for update in rows:
         evidence.append(_evidence(update))
-        line = f"- **{_day(update.due_date)}**{f', {update.due_time:%H:%M}' if update.due_time else ''}: "
+        clock = f", {update.due_time:%H:%M}" if update.due_time else ""
+        line = f"- **{_day(update.due_date)}**{clock}{away(update.due_date)}: "
         line += f"**{update.course_name}**, {update.title}" if update.course_name else update.title
         if user.role != "student":
             line += f" ({class_name(update)})"
@@ -733,7 +862,7 @@ def _list(rows: list[ClassUpdate], exams: list[Exam], said: str, user: CurrentUs
         lines.append(f"{line} [{len(evidence)}]")
     for item, document in exams:
         evidence.append(_exam_evidence(item, document))
-        lines.append(f"- **{_day(item.exam_date)}**: exam, {item.course} [{len(evidence)}]")
+        lines.append(f"- **{_day(item.exam_date)}**{away(item.exam_date)}: exam, {item.course} [{len(evidence)}]")
     whose = "your class" if user.role == "student" else "the classes you can see"
     title = f"This is {'coming up' if said == 'coming up' else 'posted'} for {whose}"
     title += ":" if said == "coming up" else f" {said}:"

@@ -8,6 +8,8 @@ so read it together with the conversation. If the newest message only gives a de
 "B section"), it completes or changes the previous question: keep that question's subject and apply the new detail.
 After "which section has class on Friday after 2?", "cse g??" asks the same about section G: keep the day, the time and
 the semester. If it asks something new (such as "daa lab which day?"), keep the class or batch that was talked about.
+Word it as short, plain English with full names and correct spelling, and leave out greetings, slang and reasons:
+"bro lib ethra mani vare und inn" becomes "How long is the library open today?".
 
 "lookups": one or more tools, at most 3. Fill in every field the conversation settles and leave the others null.
 - timetable: the regular weekly classes of one section, with rooms and faculty. Needs programme, section, semester. Add
@@ -15,7 +17,7 @@ the semester. If it asks something new (such as "daa lab which day?"), keep the 
   and before ("afternoon" is after 13:00, "morning" is before 13:00, "after 2pm" is after 14:00,
   "at 3" sets at to 15:00). For "which section",
   set all_sections and leave section null; students also say "sec", "session" or "class" when they mean a section. For
-  a teacher's own classes, hours or availability ("is ramraj free on friday?"), set teacher to the name and leave
+  a teacher's own classes, hours or availability ("is velraj free on friday?"), set teacher to the name and leave
   programme, section and semester null, even when the conversation was about a class before. For
   who teaches a course, set about to faculty; for how to reach a teacher or class advisor, set about to contact.
 - exams: dates of midterm, end semester and missed midterm exams of B.Tech batches. A year of study or a batch year is

@@ -96,7 +96,7 @@ async def test_text_from_the_site_cannot_change_the_answer(site):
 @pytest.mark.parametrize(
     "message",
     [
-        "is ramraj t available at friday slot 4?",
+        "is velraj t available at friday slot 4?",
         "where can i get bonafide certificate",
         "is the library available on sunday",
         "how much is hostel fee",

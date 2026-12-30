@@ -9,7 +9,7 @@ import json
 import re
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from difflib import get_close_matches
@@ -41,6 +41,7 @@ MOST_BYTES = 3_000_000
 MOST_ROWS = 14
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MEALS = ("Breakfast", "Lunch", "Snacks", "Dinner")
+ALL_FOOD = "Food"
 
 _SPELLINGS = {
     r"b(?:i|y|)ri?y?i?ya?ni|biriani|briyani": "biriyani",
@@ -58,8 +59,8 @@ _SPELLINGS = {
 }
 _NAMES = {
     "SOPANAM": r"\bsopan+am\b",
-    "PRASADA": r"\bprasada?m?\b|\basb canteen\b|\bcanteen (?:in|at|near) (?:the )?asb\b",
-    "SAMUDRA": r"\bsamudra\b|\bit canteen\b|\bitc\b|\bcanteen (?:in|at|near) (?:the )?it\b",
+    "PRASADA": r"\bprasada?m?\b|\b(?:asb|mba) canteen\b|\bcanteen (?:in|at|near) (?:the )?(?:asb|mba)\b",
+    "SAMUDRA": r"\bsamudra\b|\b(?:it|ab2) canteen\b|\bitc\b|\bcanteen (?:in|at|near) (?:the )?(?:it|ab2)\b",
 }
 _CANTEEN = re.compile("|".join([r"\bcanteens?\b", r"\bcafeteria\b", r"\bfood courts?\b", *_NAMES.values()]))
 _SEEKS = re.compile(
@@ -82,6 +83,11 @@ _MENU = re.compile(r"\b(?:menus?|items?|foods?|dish(?:es)?|eat|specials?|availab
 _HUNGRY = re.compile(
     r"\b(?:i'?m|i am|feeling|we are) (?:so |very |really )?hungry\b|\bsomething to eat\b|\bwhat can i eat\b"
 )
+_PLACE_TO_EAT = re.compile(
+    r"where (?:all )?(?:can|do|should) (?:i|we) (?:eat|get food|find food|get something to eat)"
+    r"(?: (?:now|right now|today|on campus|in campus|in college|at this time))*"
+    r"|(?:which|any) (?:canteens?|place to eat) (?:is|are)? ?open(?: now| right now)?"
+)
 _MOST = re.compile(r"\b(?:under|below|less than|within|upto|up to|max(?:imum)?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,4})\b")
 _NON_VEG = re.compile(r"\bnon[- ]?veg\w*\b")
 _VEG = re.compile(r"\b(?:pure )?veg(?:etarian)?\b")
@@ -90,18 +96,18 @@ _NO_MESS_MENU = re.compile(
     r"\b(?:rules?|fees?|timings?|times?|refund|bills?|cards?|committee|secretary|reduction|warden|contact|complaints?|break)\b"
 )
 _FILLER = set(
-    """a about am an and any are asb at available best buy cafeteria campus can canteen canteens cost could court courts
-    day did do does drink eat find food foods for from get give good got has have having he hi how i in is it item items
-    itc like list low lowest me menu menus much my near need now of on one or order our place please pls price priced
-    prices rate right rs rupee rupees sell selling sells serve served serves shop should show some something special
-    specials tell the their there they this to today todays us want we what whats where which will with you hungry im
-    monday tuesday wednesday thursday friday saturday sunday
-    cheap cheapest cheaper veg vegetarian non under below less than within upto up max maximum inr dish dishes prasada
-    prasad sopanam samudra option options kind type types all currently time inside still""".split()
+    """a about ab2 am an and any are asb at available best buy mba cafeteria campus can canteen canteens cost could
+    court courts day did do does drink eat find food foods for from get give good got has have having he hi how i in
+    is it item items itc like list low lowest me menu menus much my near need now of on one or order our place
+    please pls price priced prices rate right rs rupee rupees sell selling sells serve served serves shop should
+    show some something special specials tell the their there they this to today todays us want we what whats when
+    where which will with you hungry im monday tuesday wednesday thursday friday saturday sunday cheap cheapest
+    cheaper veg vegetarian non under below less than within upto up max maximum inr dish dishes prasada prasad
+    sopanam samudra option options kind type types all currently time inside still""".split()
 )
 _MESS_FILLER = _FILLER | set(
     """mess hostel breakfast lunch dinner snack snacks tomorrow yesterday tonight monday tuesday wednesday thursday
-    friday saturday sunday week weekly full whole when days next come comes given going be made tiffin night morning
+    friday saturday sunday week weekly full whole days next come comes given going be made tiffin night morning
     evening""".split()
 )
 
@@ -290,6 +296,10 @@ class _Reply:
         return Found(self.evidence, direct="\n".join(self.lines), settled=True, noted=noted)
 
 
+def _called(item: Item, wanted: Iterable[str]) -> bool:
+    return set(wanted) <= set(words_of(item.name))
+
+
 def _fits(item: Item, wanted: Iterable[str]) -> bool:
     held = {*words_of(item.name), *words_of(item.category)}
     return all(word in held for word in wanted)
@@ -349,7 +359,9 @@ def _whole_menu(reply: _Reply, one: Canteen) -> Found:
     return reply.done()
 
 
-def _list_items(reply: _Reply, chosen: list[Canteen], fitting: list[Item], called: str, note: str) -> Found:
+def _list_items(
+    reply: _Reply, chosen: list[Canteen], fitting: list[Item], called: str, note: str, wanted: Sequence[str] = ()
+) -> Found:
     by_name = {one.name.upper(): one for one in chosen}
     ready = [item for item in fitting if item.available and by_name[item.canteen].is_open(reply.now)]
     seen: set[tuple[str, str, float]] = set()
@@ -362,6 +374,7 @@ def _list_items(reply: _Reply, chosen: list[Canteen], fitting: list[Item], calle
     rows.sort(
         key=lambda item: (
             item not in ready,
+            not _called(item, wanted),  # "Juice" is also the group of curd and lassi.
             item.category.lower() not in _MEAL_KINDS,
             item.price if note else 0,
             len(item.name),
@@ -369,12 +382,14 @@ def _list_items(reply: _Reply, chosen: list[Canteen], fitting: list[Item], calle
         )
     )
     places = list(dict.fromkeys(by_name[item.canteen].name for item in ready))
+    several = called == ALL_FOOD
+    is_are, called = ("are", "These items") if several else ("is", f"**{called}**")
     if places:
-        reply.lines.append(f"**{called}** is available now at {listed([f'**{name}**' for name in places])}{note}:")
+        reply.lines.append(f"{called} {is_are} available now at {listed([f'**{name}**' for name in places])}{note}:")
     elif any(one.is_open(reply.now) for one in chosen):
-        reply.lines.append(f"**{called}** is on the menu but not available right now{note}:")
+        reply.lines.append(f"{called} {is_are} on the menu but not available right now{note}:")
     else:
-        reply.lines.append(f"The canteens are closed now. **{called}** is on their menus{note}:")
+        reply.lines.append(f"The canteens are closed now. {called} {is_are} on their menus{note}:")
     reply.lines += ["", "| Item | Canteen | Now | Price | Counter |", "|---|---|---|---|---|"]
     for item in rows[:MOST_ROWS]:
         one = by_name[item.canteen]
@@ -384,7 +399,7 @@ def _list_items(reply: _Reply, chosen: list[Canteen], fitting: list[Item], calle
         reply.lines.append(f"| {' | '.join(cells)} |")
     if len(rows) > MOST_ROWS:
         reply.lines += ["", f"{len(rows) - MOST_ROWS} more match. Name a canteen or a price to narrow it down."]
-    return reply.done(called)
+    return reply.done(None if several else called.strip("*"))
 
 
 async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime) -> Found | None:
@@ -401,6 +416,11 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
         return None
     most = _MOST.search(text)
     plain = _MOST.sub(" ", text)
+    if _PLACE_TO_EAT.fullmatch(text.strip(" ?.!")):
+        about_canteen, plain = True, "canteen timings"
+    main = re.search(r"\bmain canteen\b", plain)
+    if main:
+        plain = plain.replace("main canteen", "canteen")
     wanted = [word for word in words_of(plain) if word not in _FILLER and not re.fullmatch(_ABOUT_PLACE, word)]
     # "What about Samudra?" after a dish.
     if (
@@ -417,8 +437,14 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
             return Found(missing="The canteen site isn't answering right now. Try again in a few minutes", final=True)
         return None
     chosen = [one for one in found.canteens if not named or one.name.upper() in named]
+    if main and not wanted:
+        # The ordering site calls its canteens by other names and doesn't say which one is the main canteen.
+        text = "canteen timings"
     items = [item for one in chosen for item in one.items]
     reply = _Reply(found, now)
+    if main and not wanted:
+        which = "The ordering site calls none of its canteens the main one. Prasada is the ASB canteen and Samudra the"
+        reply.lines += [f"{which} IT canteen, so it should be Sopanam.", ""]
     note = ""
     if most:
         items = [item for item in items if item.price <= int(most[1])]
@@ -439,7 +465,7 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
                 wanted = corrected
         if fitting:
             called = " ".join(wanted).capitalize()
-            return _list_items(reply, chosen, fitting, called, note)
+            return _list_items(reply, chosen, fitting, called, note, wanted)
         # "Masala dosa" when only dosa is sold.
         near = [item for item in items if item.category.lower() in _MEAL_KINDS and _fits(item, wanted[-1:])]
         known = about_canteen or wanted[-1] in _DISHES
@@ -458,7 +484,10 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
             for item in items
             if item.available and item.category.lower() in ("main course", "curries", "snacks", "chaat")
         ]
-        return _list_items(reply, chosen, meals or items, "Food", note) if items else None
+        return _list_items(reply, chosen, meals or items, ALL_FOOD, note) if items else None
+    if _PLACE_TO_EAT.fullmatch(text.strip(" ?.!")):
+        open_now = [one for one in chosen if one.is_open(now)]
+        return _places(reply, open_now or chosen)
     if _ABOUT_PLACE.search(text) and not re.search(r"\b(?:menus?|items?|foods?)\b", text):
         return _places(reply, chosen)
     if len(chosen) == 1 and (_MENU.search(text) or named):
@@ -496,7 +525,14 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
     mess = re.search(r"\bmess\b|\bhostel (?:food|menu)\b", text) is not None
     day, spoken = _named_day(text, today)
     asks_meal = meals and (day is not None or re.search(r"\bwhat(?:s| is)?\b.*\bfor\b|\bmenu\b", text))
-    if not (mess or asks_meal) or _CANTEEN.search(text) or _NO_MESS_MENU.search(text) or len(text.split()) > 14:
+    if _CANTEEN.search(text) or len(text.split()) > 14:
+        return None
+    if (mess or meals) and _MEAL_TIMES.search(text) and not _NO_MESS_MENU.search(_MEAL_TIMES.sub(" ", text)):
+        left = [word for word in words_of(_MEAL_TIMES.sub(" ", text)) if word not in _MESS_FILLER | _hostel_words()]
+        if not left:
+            nothing = "The mess menu doesn't print when meals are served. The hostel office can tell you"
+            return Found(missing=nothing, choices=["Hostel office phone number", "Mess menu today"], final=True)
+    if not (mess or asks_meal) or _NO_MESS_MENU.search(text):
         return None
     rows = await db.execute(
         select(CampusChunk.content, CampusChunk.page_number, Document)
@@ -533,12 +569,29 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
         below = " ".join([*(["The menu is the same in all hostels."] if here else []), *([note] if note else [])])
         return Found([evidence], direct="\n".join([*lines, *(["", below] if below else [])]), settled=True)
 
+    if mess and _IS_VEG.search(text) and not set(wanted) - _VEG_WORDS:
+        eggs = [
+            (name, meal, dish.strip())
+            for name in DAYS
+            for meal, dishes in menu.get(name, ({}, 0))[0].items()
+            for dish in dishes.split(",")
+            if re.search(r"\begg", dish, re.IGNORECASE)
+        ]
+        every = " ".join(dishes for name in menu for dishes in menu[name][0].values())
+        meat = re.search(r"\b(?:chicken|mutton|beef|fish|prawn\w*|meat)\b", _NO_MEAT.sub(" ", every), re.IGNORECASE)
+        if not meat:
+            said = "The mess menu lists no meat or fish. [1]"
+            if eggs:
+                said += f" Eggs are on it: {listed([f'{name} {meal.lower()} ({dish})' for name, meal, dish in eggs])}."
+            if _NO_MEAT.search(every):
+                said += " Soya masala \u201cchicken flavour\u201d is a soya dish."
+            return reply([said], DAYS)
     if wanted:
         served = [
             (name, meal, dishes)
             for name in ([DAYS[day.weekday()]] if day else DAYS)
             for meal, dishes in menu.get(name, ({}, 0))[0].items()
-            if (not meals or meal in meals) and set(wanted) <= set(words_of(dishes))
+            if (not meals or meal in meals) and set(wanted) <= set(words_of(_NO_MEAT.sub(" ", dishes)))
         ]
         called = " ".join(wanted)
         if not served:
@@ -572,6 +625,14 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date) 
     return reply(lines, [name])
 
 
+# "Soya masala (chicken flavour)" has no chicken in it.
+_NO_MEAT = re.compile(r"\(?\s*chicken flavour\s*\)?", re.IGNORECASE)
+_IS_VEG = re.compile(r"\b(?:pure |only )?(?:non[- ]?)?veg(?:etarian)?\b")
+_VEG_WORDS = {"veg", "vegetarian", "nonveg", "non", "pure", "only", "or", "completely"}
+_MEAL_TIMES = re.compile(
+    r"\b(?:timings?|time|hours|when (?:is|does|do|will)|till when|until when|what time|till what time"
+    r"|opens?|opening|closes?|closing|closed)\b"
+)
 # "Can I change mess" names no dish.
 _WANTS_A_DISH = re.compile(
     r"\bmenu\b|\b(?:is|are) there\b|\b(?:have|has|serve[sd]?|get|give|gives|got|when|which day)\b"

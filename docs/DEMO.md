@@ -18,8 +18,8 @@ Ask in one chat:
 ## 2. Timetable and teachers
 
 1. `for cse b sem 4 which day they have lab classes?`
-2. `is ramraj t available at friday slot 4?`. It only knows about classes, and says so.
-3. Open **Timetables** and show a class and a teacher.
+2. Open **Timetables** and show a class and a teacher.
+3. Ask `is <that teacher> free on friday slot 4?`. It only knows about classes, and says so.
 
 ## 3. Campus life
 

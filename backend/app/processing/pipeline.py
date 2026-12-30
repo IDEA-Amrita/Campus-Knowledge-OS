@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.processing.campus.advisors import read_advisors
 from app.processing.campus.calendar import describe_calendar, read_calendar
 from app.processing.campus.exams import parse_exam_schedule
 from app.processing.campus.timetable import Week, advisors, describe_timetable, parse_week
@@ -24,10 +25,15 @@ MAX_ROLL_NUMBERS = 4
 _COHORT = re.compile(r"^(\S+) (\S+) (\S+)$")
 
 
-def is_lab(title: str) -> bool:
-    """A discussion hour or tutorial can be held in a lab room without being a lab class."""
-    found = re.search(r"\blab(?:oratory)?\b", title, re.IGNORECASE)
-    return bool(found) and not re.search(r"\b(?:discussion|tutorial|occupied)\b", title, re.IGNORECASE)
+def is_lab(entry: dict[str, Any]) -> bool:
+    """A discussion hour or a lecture can be held in a lab room without being a lab class. Labs take longer."""
+    if re.search(r"\b(?:discussion|tutorial|occupied)\b", entry["title"], re.IGNORECASE):
+        return False
+    lab = re.compile(r"\blab(?:oratory)?\b", re.IGNORECASE)
+    minutes = (
+        (entry["ends_at"].hour - entry["starts_at"].hour) * 60 + entry["ends_at"].minute - entry["starts_at"].minute
+    )
+    return bool(lab.search(entry["title"]) or (lab.search(entry["room"] or "") and minutes >= 100))
 
 
 @dataclass
@@ -208,7 +214,7 @@ def _classes(entries: list[dict], metadata: dict[str, Any]) -> list[dict]:
         "semester": metadata["semester"],
         "academic_year": metadata.get("academic_year"),
     }
-    return [{**entry, **shared, "is_lab": is_lab(entry["title"])} for entry in entries]
+    return [{**entry, **shared, "is_lab": is_lab(entry)} for entry in entries]
 
 
 def _refuse_roll_numbers(text: str) -> None:
@@ -260,6 +266,8 @@ def parse_file(
     if entries:
         report |= {"slots": week.slots, "advisors": advisors(document.layout_tables, "\n".join(document.pages))}
     pages = [describe_timetable(entries, document.layout_tables)] if entries else document.layout
+    if listed_advisors := read_advisors(document.layout_tables, document.layout_table_pages):
+        report["class_advisors"] = listed_advisors
     if metadata.get("category") == "academic_calendar":
         days = read_calendar(document.layout_tables, document.layout_table_pages)
         if not days:

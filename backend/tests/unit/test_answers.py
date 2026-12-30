@@ -1,7 +1,7 @@
 """The checks that stand between a language model and the reader."""
 
 import asyncio
-from datetime import date
+from datetime import date, time
 from uuid import uuid4
 
 import pytest
@@ -216,11 +216,20 @@ def test_another_course_does_not_match():
     assert course_score("Operating Systems", "23CSE211", "Design and Analysis of Algorithms") == 0
 
 
-def test_a_discussion_hour_in_a_lab_room_is_not_a_lab():
-    assert is_lab("Operating Systems (Lab)")
-    assert is_lab("Digital Systems Laboratory")
-    assert not is_lab("Design and Analysis of Algorithms \u2013 Discussion Hour PG Lab")
-    assert not is_lab("Labour Law")
+@pytest.mark.parametrize(
+    ("title", "room", "ends", "lab"),
+    [
+        ("Operating Systems (Lab)", None, "10:30", True),
+        ("Digital Systems Laboratory", None, "10:30", True),
+        ("User Interface Design", "AB3 - HW Lab", "11:20", True),
+        ("Operating Systems", "HW Lab", "09:40", False),
+        ("Design and Analysis of Algorithms \u2013 Discussion Hour", "PG Lab", "11:20", False),
+        ("Labour Law", None, "09:40", False),
+    ],
+)
+def test_a_lecture_or_discussion_hour_in_a_lab_room_is_not_a_lab(title, room, ends, lab):
+    entry = {"title": title, "room": room, "starts_at": time(8, 50), "ends_at": time.fromisoformat(ends)}
+    assert is_lab(entry) is lab
 
 
 @pytest.mark.parametrize(
