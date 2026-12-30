@@ -5,7 +5,13 @@ import re
 
 _MONTHS = {name: number for number, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
-_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+# Misspelt months are read, such as "januray", but "10 marks", "3 separate" and "sem 5 may i" are no dates.
+MONTH = (
+    r"(?:(jan(?=[uary]*\b)|feb(?=[ruay]*\b)|mar(?=[ch]*\b)|apr(?=[il]*\b)|may(?=\b(?! (?:be|i|we|you|not|have|also)\b))"
+    r"|jun(?=e?\b)|jul(?=[yei]*\b)|aug(?=[ust]*\b)|sep(?=[tembr]*\b)|oct(?=[ober]*\b)|nov(?=[ember]*\b)"
+    r"|dec(?=[ember]*\b))[a-z]*)"
+)
+_MONTH = rf"{MONTH}\.?"
 _PATTERN = re.compile(
     r"\b(?P<iso_y>\d{4})-(?P<iso_m>\d{2})-(?P<iso_d>\d{2})\b"
     r"|\b(?P<num_d>\d{1,2})[/.-](?P<num_m>\d{1,2})[/.-](?P<num_y>\d{4})\b"

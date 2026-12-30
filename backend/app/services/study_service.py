@@ -697,11 +697,17 @@ def narrowed(text: str, tasks: Sequence[Task]) -> list[Task] | None:
     return [task for task in cut if task.parts]
 
 
-async def past_questions(db: AsyncSession, user: CurrentUser, tasks: list[Task], each: int = 3) -> Found:
-    """Questions of earlier papers on the topics that were posted."""
+async def past_questions(
+    db: AsyncSession, user: CurrentUser, tasks: list[Task], each: int = 3, named: bool = False
+) -> Found:
+    """Questions of earlier papers on the topics that were posted. The test itself is named when it was asked for."""
     sources, seen = _Sources(), set[UUID]()
     blocks, without = [], []
     for task in tasks:
+        if named:
+            unsaid = " No topics are posted for it, so these are from the whole syllabus." if task.unsaid else ""
+            when = f"{day_name(task.due)}{task.at}"
+            blocks.append(f"**{task.subject}, {task.title}** is on {when}. {sources.mark(task.source)}{unsaid}")
         for part in task.parts[:8]:
             rows = await _questions(db, user, task, part, each, seen)
             if rows:
@@ -710,11 +716,17 @@ async def past_questions(db: AsyncSession, user: CurrentUser, tasks: list[Task],
                 blocks.append(f"**{task.subject}: {part.name}**\n\n{asked}")
             elif task.kind != "assignment":
                 without.append(part.name)
-    if not blocks:
+    if not sources.questions:
+        if named:
+            nothing = f"No past question on {listed(without[:6])} is" if without else "No past questions on it are"
+            blocks.append(f"{nothing} in the papers that have been added.")
+            return Found(sources.items, direct="\n\n".join(blocks), computed=True)
         return Found(missing="No past questions on these topics are in the papers that have been added", final=True)
     text = "\n\n".join(blocks)
     if without:
         text += f"\n\nI found no past question on {listed(without[:6])}."
+    if named:
+        text += "\n\nNobody can say what will come. These are what earlier exams asked on the same topics."
     if sources.formulas:
         text += f"\n\n{pyq_service.CHECK_FORMULAS}"
     choices = ["Answer question 1"]

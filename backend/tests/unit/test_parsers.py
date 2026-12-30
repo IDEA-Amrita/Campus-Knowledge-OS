@@ -5,8 +5,10 @@ from datetime import date
 from pathlib import Path
 
 import pymupdf
+from app.processing.common.names import person_name
 from app.processing.common.pdf_reader import ExtractionError, _course_codes, _whitened, extract_document
 from app.processing.curriculum.parser import parse_curriculum
+from app.processing.pyq.lines import read_lines
 from app.processing.notices.candidates import notice_candidates
 from app.processing.common.tables import _is_noise, _scan_grid, page_with_tables, scan_with_table, table_lines
 from app.processing.common.text_dates import check_dates, find_dates
@@ -250,7 +252,7 @@ class TimetableTests(unittest.TestCase):
                 ["Monday", "23CSE211 Discussion Hour PG Lab", "23CSE211 - Lab", "23CSE211", "23CSE211 A203"]]
         legend = [["Course Code", "Course Name", "Venue"], ["23CSE211", "Algorithms", "A103"]]
         self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
-                         [("Algorithms – Discussion Hour PG Lab", None), ("Algorithms (Lab)", None), ("Algorithms", "A103"), ("Algorithms", "A203")])
+                         [("Algorithms – Discussion Hour", "PG Lab"), ("Algorithms (Lab)", None), ("Algorithms", "A103"), ("Algorithms", "A203")])
 
     def test_a_lab_has_its_own_room_and_staff(self):
         rows = [["", "Slot 1", "Slot 2", "Slot 3", "4"], ["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
@@ -284,9 +286,44 @@ class TimetableTests(unittest.TestCase):
         self.assertEqual([(entry["title"], entry["room"]) for entry in parse_timetable([rows, legend])],
                          [("Data Science (Lab)", "CP Lab II"), ("Data Science", None)])
 
+    def test_teacher_and_room_inside_a_cell(self):
+        """Some departments print everything in the cell instead of a list below the grid."""
+        cells = {
+            "23AEE214 Dr. Asha V Rao W402, AB 1": ("Avionics", "AB1 - W402", "Dr. Asha V Rao"),
+            "23AEE214 AV AB2 C205": ("Avionics", "AB2 - C205", None),
+            "23AEE214 Lab Dr. Asha Rao M. Tech Room, Aerospace Lab": ("Avionics (Lab)", "M. Tech Room / Aerospace Lab", "Dr. Asha Rao"),
+            "23AEE214 T) (E306) & (C305)": ("Avionics – Tutorial", "E306 / C305", None),
+            "23AEE214 (S4 - 3 Credits)": ("Avionics", None, None),
+            "23CHE111 - Process Calculations (C 402)": ("Process Calculations", "C402", None),
+            "24AT614 (II Sem M.Tech ATE)": ("24AT614 (II Sem M.Tech ATE)", None, None),
+            "Mentoring IV SEM B Tech CSE B Dr M Rao Ms K Iyer Respective Cabin": ("Mentoring", "Teacher's cabin", "Dr. M Rao; Ms. K Iyer"),
+            "23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301": ("23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301", None, None),
+        }
+        legend = [["Course Code", "Course Name"], ["23AEE214", "Avionics"]]
+        for cell, expected in cells.items():
+            with self.subTest(cell):
+                rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"], ["Monday", cell, "23AEE214", "", ""]]
+                entry = parse_timetable([rows, legend])[0]
+                self.assertEqual((entry["title"], entry["room"], entry["faculty"]), expected)
+
+    def test_short_names_mean_the_courses_listed_below_the_grid(self):
+        legend = [["Course Code", "Course Title", "Faculty"], ["23MAT125", "Complex Analysis and Transforms", "Dr. A"],
+                  ["23CSE115", "Algorithmic Thinking and Computer Programming", "Dr. B"], ["23PHY105", "Engineering Physics-A", "Dr. C"],
+                  ["23PHY185", "Engineering Physics lab", "Dr. D"], ["23EEE111", "Electric Circuits", "Dr. E"],
+                  ["23EEE112", "Electronic Circuits", "Dr. F"], ["23EEE181", "Electric & Electronic Circuits lab", "Dr. G"]]
+        cells = {"CA & T A301": ("23MAT125", "A301"), "ATCP Lab AB2 - CP Lab D301": ("23CSE115", "AB2 - CP Lab / D301"),
+                 "Engg. Phy A301": ("23PHY105", "A301"), "Engg. Physics Lab AB4": ("23PHY185", "AB4"),
+                 "Electric Ckts A302": ("23EEE111", "A302"), "Elctrn Ckt A302": ("23EEE112", "A302"),
+                 "23EEE112/23EEE181 Electronic Ckts Lab AB2 - EE Lab": ("23EEE181", "AB2 - EE Lab"), "CIR A203": (None, "A203")}
+        for cell, expected in cells.items():
+            with self.subTest(cell):
+                rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"], ["Monday", cell, "23EEE111", "", ""]]
+                entry = parse_timetable([rows, legend])[0]
+                self.assertEqual((entry["course_code"], entry["room"]), expected)
+
     def test_class_advisors(self):
         heading = [["Dept", "Class Advisors:\nDr. M Rao\nMr.S Iyer - 9999999999", "m rao@cb.amrita.edu"]]
-        self.assertEqual(advisors([heading], "m_rao@cb.amrita.edu"), {"names": ["Dr. M Rao", "Mr.S Iyer"], "emails": ["m_rao@cb.amrita.edu"]})
+        self.assertEqual(advisors([heading], "m_rao@cb.amrita.edu"), {"names": ["Dr. M Rao", "Mr. S Iyer"], "emails": ["m_rao@cb.amrita.edu"]})
 
     def test_groups_sharing_a_weekday_are_not_guessed(self):
         hours = ["8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"]
@@ -348,6 +385,24 @@ class ExtractionTests(unittest.TestCase):
                     extract_document(path, "application/pdf")
 
 
+    def test_a_page_that_was_scanned_sideways_reads_like_any_other(self):
+        said = ["First line of the page", "Second line with words", "Third line at the end"]
+        for turned in (0, 90, 180, 270):
+            across = turned in (90, 270)
+            with self.subTest(turned), tempfile.TemporaryDirectory() as folder, pymupdf.open() as pdf:
+                page = pdf.new_page(width=842 if across else 595, height=595 if across else 842)
+                page.set_rotation(turned)
+                for number, line in enumerate(said):
+                    page.insert_text(pymupdf.Point(72, 72 + 30 * number) * page.derotation_matrix, line, rotate=turned)
+                path = Path(folder) / "turned.pdf"
+                pdf.save(path)
+                read = extract_document(path, "application/pdf", with_layout=True)
+                self.assertEqual(read.rows[0].splitlines(), said)
+                self.assertEqual(read.layout[0].splitlines(), said)
+                lines = read_lines(path, "application/pdf", 0).lines
+                self.assertEqual([line.text for line in lines], said)
+
+
 class NoticeParserTests(unittest.TestCase):
     def test_dates_in_common_formats(self):
         self.assertEqual(find_dates("on 15th January 2027, 16/01/2027, 2027-01-17, January 18, 2027 and 31.02.2027"),
@@ -375,3 +430,18 @@ class NoticeParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonNameTests(unittest.TestCase):
+    def test_full_stops_stand_where_they_belong(self):
+        for printed, meant in (
+            ("Dr. Asha .V", "Dr. Asha V"),
+            ("Dr.Asha. V", "Dr. Asha V"),
+            ("Dr. Asha . S. Nair", "Dr. Asha S. Nair"),
+            ("Mr.Ravi.A.K.", "Mr. Ravi A. K"),
+            ("Ms.Meera.D; Dr. T Senthil", "Ms. Meera D; Dr. T Senthil"),
+            ("Prof. Asha", "Prof. Asha"),
+            ("Dr. R. Ravi", "Dr. R. Ravi"),
+        ):
+            with self.subTest(printed):
+                self.assertEqual(person_name(printed), meant)

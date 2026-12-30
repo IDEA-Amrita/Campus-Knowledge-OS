@@ -50,15 +50,18 @@ async def test_holidays(client, sign_in, llm, calendar):  # noqa: F811
 
     assert "is a holiday (Christmas)" in await say("is tomorrow a holiday?")
     assert "follows Monday's timetable" in await say("is today a working day")
-    assert (await say("day after tomorrow is college open?")).endswith("is a working day. [1]")
+    assert "is a working day" in await say("day after tomorrow is college open?")
     both = await say("upcoming holidays")
     assert both.index("Christmas") < both.index("Pongal")
     assert both.count("Winter Break") == 1
-    assert "for All II yr" in await say("when does the 4th semester start")
-    assert "All higher semester" in await say("when do mid sem exams start?")
+    begins = calendar + timedelta(7)
+    even = await say("when does the 4th semester start")
+    assert "even semester of second years" in even and f"{begins:%A} {begins.day} {begins:%B %Y}" in even
+    midterm = await say("when do mid sem exams start?")
+    assert "midterm exams of third years" in midterm and f"{calendar + timedelta(8):%B %Y}" in midterm
     assert (await say("when is the winter break")).startswith("The winter break is from ")
     assert "Pongal" not in await say("when is the next holiday")
-    off = await say("is ramraj free tomorrow at slot 4")
+    off = await say("is velraj free tomorrow at slot 4")
     assert "is a holiday (Christmas)" in off and "regular timetable" in off
     # Today runs as a Monday, whatever day it is.
     classes = await say("cse b sem 4 classes today")
@@ -121,3 +124,12 @@ async def test_office_numbers(client, sign_in, db, llm, no_documents):  # noqa: 
     await db.commit()
     answer = (await ask(client, await sign_in(CSE), "what is the intercom number of the library"))["answer"]
     assert answer.index("5911") < answer.index("5910") and "5800" not in answer
+
+
+async def test_unusual_words_are_read_again_in_plain_ones(client, sign_in, llm, calendar):  # noqa: F811
+    """A model may word the question again, but the answer still comes from the records."""
+    llm.plan = {"question": "Is tomorrow a holiday?", "lookups": [{"tool": "search", "query": "holiday tomorrow"}]}
+    llm.answer = "Tomorrow is a working day. [1]"
+    reply = await ask(client, await sign_in(CSE), "ente ponnu machane nthayalum leave kittumo nale")
+    assert llm.prompts, "the message was meant to be one that only a model can read"
+    assert "is a holiday (Christmas)" in reply["answer"] and reply["citations"]

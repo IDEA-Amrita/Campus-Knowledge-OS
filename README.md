@@ -119,6 +119,17 @@ Set `PAPERS_PER_CHECK=25` to add up to that many new question papers each time. 
 
 Seating arrangements list students by roll number and are never stored. The site's `robots.txt` is followed, one page is asked for each second, and no login is used.
 
+## How a question is read
+
+- Ordinary questions are answered from the stored records, without a language model. A reader takes a message only when it understands every word of it. Otherwise the next reader is asked, and a language model comes last.
+- Typing mistakes are put right ("when is the last shutlte"). Names of people and words that the documents print are never changed. When the reading is only a guess, the answer starts with "I read this as …".
+- Short follow-ups such as "and on friday?", "from ab1?" or "what about 2pm" keep what was asked before.
+- Several questions in one message are answered one by one, and comparisons get one answer: "when are cse a and cse b both free", "which has more credits, os or coa". A part that has no answer is named, never dropped.
+- How something is done (a lost ID card, a bonafide certificate, revaluation, hostel rules) is taken from the pages of the intranet. `backend/app/services/guides*.py` names the words that a page must print for each sentence. When the page no longer prints them, the sentence is left out.
+- A message about suicide or self-harm first gets 112 and Tele-MANAS (14416), and then the help lines of the campus.
+
+The words that students use are in `backend/app/campus/asked.txt`. Add a word there when it is taken for a typing mistake. Names of people don't belong in it.
+
 ## Timetables, teachers and holidays
 
 These answers come from stored records and need no language model. A teacher's week is put together from the class timetables, so it shows classes only, not meetings. A document with the category `academic_calendar` is read day by day: holidays, working Saturdays that follow another weekday, and the start of semesters and exams.

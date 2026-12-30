@@ -6,7 +6,6 @@ to the course before it.
 """
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Any
@@ -57,6 +56,8 @@ _PARTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("syllabus", rf"(?:syllabus|course\s+content|contents?){_END}"),
     )
 )
+# "Overview - hardware protection, system calls" is what a unit teaches and heads no part of the course.
+_IN_A_UNIT = re.compile(r"^\W*(?:overview|description|preamble|contents?|skills?(?!\s+acquired))\b\W*\w", re.IGNORECASE)
 _UNIT = re.compile(r"^\W*(?:unit|module)\s*[-.:\u2013]?\s*(\d{1,2}|[IVX]+)\b\s*[-:.\u2013]*\s*(.*)$", re.IGNORECASE)
 # A list of courses or a semester heading. Neither stands inside a course description.
 _ENDS_COURSE = re.compile(
@@ -187,18 +188,40 @@ def _still_prerequisites(lines: list[tuple[int, str]], line: str) -> bool:
     )
 
 
-def _numbered(pages: list[str]) -> Iterator[tuple[int, str]]:
+def _of_each_unit(lines: list[tuple[int, str]], index: int, course: CourseText, unit: int | None) -> bool:
+    """Some courses print objectives inside every unit, with what the unit teaches right below them."""
+    before = any(_part(line) for part in course.sections if part.part == "unit" for _, line in part.lines)
+    for _, line in lines[index + 1 : index + LOOK_AHEAD * 4]:
+        if _HEADED.match(line) or _ENDS_COURSE.search(line):
+            break
+        if (found := _UNIT.match(line)) and (_number(found[1]) or 0) > (unit or 0):
+            return True
+    return before
+
+
+def _numbered(pages: list[str]) -> tuple[list[tuple[int, str]], dict[int, list[tuple[int, str]]]]:
+    """The lines with their pages, and the numbers that stand alone inside a page by the line that follows them.
+
+    A table can print the marks of an exam on a line of their own, where they look like a page number.
+    """
     running = _running_lines(pages)
+    lines: list[tuple[int, str]] = []
+    alone: dict[int, list[tuple[int, str]]] = {}
     for number, page in enumerate(pages, 1):
-        for line in page.splitlines():
-            if line.strip() and _shape(line) not in running and not _PAGE_NUMBER.match(line):
-                yield number, line.strip()
+        printed = [line.strip() for line in page.splitlines() if line.strip()]
+        for place, line in enumerate(printed):
+            if line.isdigit():
+                if 2 <= place < len(printed) - 2:
+                    alone.setdefault(len(lines), []).append((number, line))
+            elif _shape(line) not in running and not _PAGE_NUMBER.match(line):
+                lines.append((number, line))
+    return lines, alone
 
 
 def read_syllabus(pages: list[str], known: dict[str, str]) -> Syllabus:
     """`known` maps the course codes of the lists to their names."""
     result = Syllabus()
-    lines = list(_numbered(pages))
+    lines, alone = _numbered(pages)
     by_name: dict[str, set[str]] = {}
     for code, name in known.items():
         by_name.setdefault(_plain(name), set()).add(code)
@@ -211,6 +234,8 @@ def read_syllabus(pages: list[str], known: dict[str, str]) -> Syllabus:
     closing = False
     rest: list[list[str]] = [[] for _ in pages]
     for index, (page, line) in enumerate(lines):
+        if section.part == "evaluation":
+            section.lines += alone.get(index, [])
         listing = course and section.part == "prerequisites" and not _CODE.match(line)
         listing = listing and _still_prerequisites(section.lines, line)
         if not listing and (heading := _heading(lines, index, names, known)):
@@ -230,6 +255,10 @@ def read_syllabus(pages: list[str], known: dict[str, str]) -> Syllabus:
             rest[page - 1].append(line)
             continue
         opened, unit = _part(line), _UNIT.match(line)
+        if opened and section.part == "unit" and (
+            _IN_A_UNIT.match(line) or (opened[0] == "objectives" and _of_each_unit(lines, index, course, section.unit))
+        ):
+            opened = None
         number = _number(unit[1]) if unit else None
         if closing and (
             (opened and opened[0] in ("objectives", "outcomes", "prerequisites") and course.named(opened[0]))

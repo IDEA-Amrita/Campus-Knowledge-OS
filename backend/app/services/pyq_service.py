@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from difflib import get_close_matches
 from typing import Any
 from uuid import UUID
 
@@ -49,6 +50,7 @@ MOST_COURSES = 25
 OWN_BRANCH_YEARS = 2  # In a reply. More of them are a table nobody reads.
 IN_CHAT = 8
 EACH_UNIT = 3
+NEWEST = 3  # Papers cited for a topic.
 MIN_NAME_SIMILARITY = 0.6
 MISPRINTED_NAME = 0.35  # Enough when the code is the same.
 
@@ -169,7 +171,7 @@ async def store(
 # --- Finding ---
 
 
-def _branches(paper: PyqPaper) -> list[str]:
+def branches_of(paper: PyqPaper) -> list[str]:
     return [code for code in (paper.branch or "").split(",") if code]
 
 
@@ -246,7 +248,7 @@ def _item(question: PyqQuestion, paper: PyqPaper) -> QuestionItem:
         bbox=QuestionRegion.model_validate(question.bbox) if question.bbox else None,
         subject_code=paper.subject_code,
         subject_name=paper.subject_name,
-        branches=_branches(paper),
+        branches=branches_of(paper),
         academic_year=paper.academic_year,
         exam_type=paper.exam_type,
     )
@@ -363,13 +365,16 @@ async def about(db: AsyncSession, user: CurrentUser, names: Sequence[str], cours
     return [row for row in rows if row[1].subject_name == usual][:limit]
 
 
-def _says(text: str, name: str) -> bool:
-    plain = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+def _says(text: str, name: str, as_phrase: bool = False) -> bool:
+    # "Banker's algorithm" is asked for as "bankers algorithm".
+    plain = " ".join(re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", text.lower())))
     words = [
         word.removesuffix("s") if len(word) > 3 else word
         for word in re.findall(r"[a-z0-9]+", name.lower())
         if word not in ("of", "the")
     ]
+    if as_phrase:
+        return bool(words) and re.search(r"\b" + r"\w{0,3} ".join(words), plain) is not None
     return bool(words) and all(re.search(rf"\b{word}" + (r"\b" if len(word) < 3 else ""), plain) for word in words)
 
 
@@ -474,7 +479,7 @@ async def papers(db: AsyncSession, user: CurrentUser, asked: PaperSearch) -> tup
             title=document.title or name_of(paper),
             subject_code=paper.subject_code,
             subject_name=paper.subject_name,
-            branches=_branches(paper),
+            branches=branches_of(paper),
             academic_year=paper.academic_year,
             exam_type=paper.exam_type,
             semester=paper.semester,
@@ -617,7 +622,7 @@ def printed(rows: Sequence[Row], first: int = 1) -> tuple[list[Evidence], list[s
     return evidence, lines
 
 
-def _care(rows: Sequence[Row]) -> str:
+def care(rows: Sequence[Row]) -> str:
     if any(found.ocr_confidence is not None for found, _, _ in rows):
         return "\n\nSome were read from a scanned page, so check the original for symbols and formulas."
     return f"\n\n{CHECK_FORMULAS}" if any(has_formulas(found.question_text) for found, _, _ in rows) else ""
@@ -657,7 +662,7 @@ async def _whole_course(
             here = lines[start : start + min(EACH_UNIT, len(units[number]))]
             start += len(here)
             blocks.append(f"**Unit {number}** ({len(units[number])} in all)\n\n" + "\n".join(here))
-        text = f"Past questions of {course}, unit by unit:\n\n" + "\n\n".join(blocks) + _care(chosen)
+        text = f"Past questions of {course}, unit by unit:\n\n" + "\n\n".join(blocks) + care(chosen)
         ids = [str(row[0].id) for row in chosen]
         return Found(
             evidence, text, settled=True, computed=True, questions=ids, choices=[f"Important topics for {course}"]
@@ -680,10 +685,12 @@ async def _whole_course(
         marks = sum(row[0].marks or 0 for row in having)
         unit = f" (unit {having[0][0].unit_number})" if having[0][0].unit_number else ""
         count = f"{len(having)} question{'s' if len(having) > 1 else ''} in {len(where)} of {len(papers)} papers"
-        marked = "".join(f"[{numbers[key]}]" for key in where)
-        for key in where:
+        # The newest papers are enough to look it up.
+        marked = "".join(f"[{numbers[key]}]" for key in list(where)[:NEWEST])
+        for key in list(where)[:NEWEST]:
             evidence[numbers[key] - 1].content += f"\n{topic}"
-        said.append(f"{place}. **{topic}**{unit}: {count}" + (f", {marks} marks" if marks else "") + f" {marked}")
+        name = f"{topic[0].upper()}{topic[1:]}"
+        said.append(f"{place}. **{name}**{unit}: {count}" + (f", {marks} marks" if marks else "") + f" {marked}")
     years = sorted({row[1].academic_year for row in rows})
     span = str(years[0]) if len(years) == 1 else f"{years[0]} to {years[-1]}"
     count = f"{len(papers)} papers" if len(papers) > 1 else "one paper"
@@ -706,6 +713,8 @@ def _nothing(said: str, subjects: list[tuple[str | None, str, int]], about: str)
     if len(have) > 8:
         near = {name: course_score(about, code, name) for code, name, _ in subjects}
         close = sorted((name for name, score in near.items() if score), key=lambda name: -near[name])[:3]
+        # An earlier regulation can have had the course under a name of its own.
+        close = close or get_close_matches(about.title(), have, 2, 0.7)
         held = f"papers of {len(have)} courses" + (f", such as {', '.join(close)}" if close else "")
     return Found(
         missing=f"{said}. I have {held}",
@@ -744,7 +753,7 @@ async def held(db: AsyncSession, user: CurrentUser, message: str) -> Found | Non
     rest = ""
     if courses > MOST_COURSES:
         # The archive holds hundreds of courses, so the reader's own branch comes first and newest papers lead.
-        mine = {n: p for n, p in subjects.items() if any(user.department_code in _branches(paper) for paper, _ in p)}
+        mine = {n: p for n, p in subjects.items() if any(user.department_code in branches_of(paper) for paper, _ in p)}
         newest = sorted((mine or subjects).items(), key=lambda item: -max(p.academic_year or 0 for p, _ in item[1]))
         subjects = dict(sorted(newest[:MOST_COURSES]))
         whose = f" of {user.department_code}" if mine else ""
@@ -767,6 +776,286 @@ async def held(db: AsyncSession, user: CurrentUser, message: str) -> Found | Non
     )
 
 
+# Other words for a topic, in the papers or in a question about them.
+_ALSO = {
+    "dp": ["dynamic programming"],
+    "dynamic programming": ["dp algorithm"],
+    "n queens": ["n queen", "nqueens", "queens problem", "queen problem"],
+    "n queen": ["n queens", "nqueens", "queens problem", "queen problem"],
+    "divide and conquer": ["divide & conquer", "dnc"],
+    "critical section": ["mutual exclusion"],
+    "deadlock": ["deadlocks", "bankers algorithm", "banker's algorithm"],
+    "sjf": ["shortest job first"],
+    "fcfs": ["first come first serve", "first come first served"],
+    "rr": ["round robin"],
+    "lru": ["least recently used"],
+    "acid": ["acid properties"],
+    "osi": ["osi model", "osi layers"],
+    "dfa": ["deterministic finite"],
+    "nfa": ["non deterministic finite", "nondeterministic finite"],
+    "cfg": ["context free grammar"],
+    "pda": ["pushdown automata", "push down automata"],
+    "tm": ["turing machine"],
+    "svm": ["support vector"],
+    "pca": ["principal component"],
+    "knn": ["k nearest", "nearest neighbour", "nearest neighbor"],
+    "avl": ["avl tree"],
+    "bst": ["binary search tree"],
+    "scc": ["strongly connected"],
+    "np complete": ["np completeness", "npc"],
+    "np completeness": ["np complete", "npc"],
+    "er diagram": ["e r diagram", "entity relationship"],
+    "er model": ["e r model", "entity relationship"],
+    "normalization": ["normalize", "normal form", "3nf", "bcnf"],
+    "normalisation": ["normalize", "normal form", "3nf", "bcnf"],
+    "round robin": ["rr"],
+    "k map": ["karnaugh", "kmap"],
+    "kmap": ["karnaugh", "k map"],
+    "mst": ["minimum spanning tree"],
+    "bfs": ["breadth first"],
+    "dfs": ["depth first"],
+    "tsp": ["travelling salesman", "traveling salesman"],
+    "lcs": ["longest common subsequence"],
+}
+_LOOSE = re.compile(r"\b(?:algorithms?|problems?|concepts?|methods?|techniques?|based|theorems?|topics?)\b")
+MOST_NAMED = 400
+
+
+def names_of(topic: str) -> list[str]:
+    """The topic and what else it is called: "dp" and "dynamic programming"."""
+    plain = " ".join(topic.lower().split())
+    return list(dict.fromkeys([plain, *_ALSO.get(plain, []), *_ALSO.get(plain.removesuffix("s"), [])]))
+
+
+def _names_of(topic: str) -> tuple[list[str], list[str]]:
+    """The names of a topic, and what to look for when no question has them: "greedy" for "greedy algorithms"."""
+    names = names_of(topic)
+    looser = " ".join(_LOOSE.sub(" ", names[0]).split())
+    # "Subnetting" is printed as "subnet mask", and "pipelining" as "pipelined".
+    stem = re.sub(r"(?:([a-z])\1)?ing\b", r"\1", names[0]) if len(names[0]) > 7 else names[0]
+    return names, [name for name in (looser, stem) if len(name) > 1 and name not in names]
+
+
+async def naming(
+    db: AsyncSession,
+    user: CurrentUser,
+    topic: str,
+    course: str | None,
+    first: Sequence[str],
+    amount: int | None = None,
+    *,
+    exam_type: str | None = None,
+    years: tuple[int | None, int | None] = (None, None),
+    unit: int | None = None,
+    marks: int | None = None,
+    heaviest: bool = False,
+    as_phrase: bool = False,
+) -> Found | None:
+    """Questions that name a topic, of the courses in "first" before others. None when no question does, because the
+    words may then mean something else."""
+    parts = [part.strip() for part in re.split(r"\band\b|[,&/]", topic) if part.strip()]
+    asked = PaperSearch(
+        exam_type=exam_type,
+        year_from=years[0],
+        year_to=years[1],
+        unit_number=unit,
+        marks_min=marks,
+        marks_max=marks,
+    )
+    base = (
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), *_facets(asked, course))
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqPaper.academic_year.desc(), PyqPaper.id, PyqQuestion.position)
+        .limit(MOST_NAMED)
+    )
+    found: dict[UUID, Row] = {}
+    for part in [topic] if len(parts) < 2 else [topic, *parts]:
+        rows = await _named_rows(db, base, part, as_phrase)
+        found |= {row[0].id: row for row in rows if row[0].id not in found}
+        if part == topic and rows:
+            break
+        if part != topic and not rows:
+            return None  # Not every part of it is a topic.
+    rows = list(found.values())
+    if not rows:
+        return None
+    if heaviest:
+        rows.sort(key=lambda row: -(row[0].marks or 0))
+    if course is None:
+        now = {name.lower() for name in first}
+        mine = [row for row in rows if row[1].subject_name.lower() in now]
+        own = [row for row in rows if user.department_code in branches_of(row[1])] or rows
+        subjects = [row[1].subject_name for row in mine or own]
+        usual = max(subjects, key=subjects.count)
+        rows = [row for row in rows if row[1].subject_name in ({usual} if not mine else set(subjects))]
+    rows.sort(key=lambda row: user.department_code not in branches_of(row[1]))
+    shown = _shown(db, rows, amount, topic, course, marks)
+    if heaviest:
+        shown.direct = f"The papers don't rate their questions, so I went by the marks. {shown.direct}"
+    return shown
+
+
+async def tally(db: AsyncSession, user: CurrentUser, topic: str, course: str | None) -> list[Row]:
+    """All past questions on a topic, of one course or of the course that has most of them."""
+    base = (
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), *_facets(PaperSearch(), course))
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqPaper.academic_year.desc(), PyqPaper.id, PyqQuestion.position)
+        .limit(MOST_NAMED)
+    )
+    rows = await _named_rows(db, base, topic, False)
+    own = [row for row in rows if user.department_code in branches_of(row[1])] or rows
+    names = [row[1].subject_name for row in own]
+    return [row for row in rows if course or row[1].subject_name == max(names, key=names.count)]
+
+
+async def papers_held(db: AsyncSession, user: CurrentUser) -> dict[str, int]:
+    """How many papers there are of each course, by its name in small letters."""
+    held: dict[str, int] = {}
+    for _, name, count in await _subjects(db, user):
+        held[name.lower()] = held.get(name.lower(), 0) + count
+    return held
+
+
+async def _named_rows(db: AsyncSession, base: Any, topic: str, as_phrase: bool) -> list[Row]:
+    same, looser = _names_of(topic)
+    found: dict[UUID, Row] = {}
+    for names in (same, *([name] for name in looser)):
+        for name in names:
+            words = func.plainto_tsquery("english", name)
+            index = func.to_tsvector("english", PyqQuestion.topic_tag)
+            rows = await db.execute(base.where(or_(PyqQuestion.search.op("@@")(words), index.op("@@")(words))))
+            # The index knows "normal" for "normalization", so the words themselves have to be there.
+            for row in (row._tuple() for row in rows):
+                if any(_says(text or "", name, as_phrase) for text in (row[0].question_text, row[0].topic_tag)):
+                    found.setdefault(row[0].id, row)
+        if found:
+            break
+    # Several names were looked for one after the other, but the newest paper still comes first.
+    return sorted(found.values(), key=lambda row: -row[1].academic_year)
+
+
+# "More" after a list of questions asks for the next ones.
+MORE = re.compile(
+    r"(?:(?:show|give|send|tell|list|get|any|some|few|a few|i want|i need|need|want|can i (?:get|have)|are there"
+    r"|is there"
+    r"|the|\d{1,2}|me|us|please|pls) )*(?:(?:more|(?:the )?next(?: \d{1,2})?)"
+    r"(?: (?:questions?|qns?|qs|pyqs?|ones?|of (?:them|these|those)|please|pls|like (?:these|this|that)|page|set))*"
+    r"|(?:the )?(?:rest|remaining|others)(?: (?:of them|questions|qns|please|pls))*)"
+)
+_SEEN = "questions_seen"
+
+
+def more_of(message: str, history: Sequence[Any]) -> tuple[str, set[str]] | None:
+    """The question whose list goes on, and the questions that the reader has seen already."""
+    replies = [one.evidence or {} for one in history if one.role == "assistant"]
+    if not MORE.fullmatch(message) or not replies or not replies[-1].get("questions"):
+        return None
+    asked, seen = replies[-1].get("asked"), set[str]()
+    for reply in reversed(replies):
+        if not reply.get("questions") or reply.get("asked") != asked:
+            break
+        seen |= set(reply["questions"])
+    return (asked, seen) if asked else None
+
+
+def leave_out(db: AsyncSession, seen: set[str]) -> None:
+    """For the rest of this request, a list goes on behind these questions."""
+    db.info[_SEEN] = seen
+
+
+def _shown(
+    db: AsyncSession,
+    rows: Sequence[Row],
+    amount: int | None,
+    topic: str | None,
+    course: str | None,
+    marks: int | None = None,
+) -> Found:
+    if seen := db.info.get(_SEEN):
+        left = [row for row in rows if str(row[0].id) not in seen]
+        if not left:
+            return Found(missing=f"There are no more. You have seen all {len(rows)} of them", final=True)
+        found = _shown_first(left, amount, topic, course, marks)
+        count = len(found.questions)
+        rest = f"the last {count} of {len(rows)}" if count == len(left) else f"{count} more of {len(rows)}"
+        listed_now = (found.direct or "").split("\n\n", 1)[-1]
+        found.direct = f"These are {rest} past questions{_that_are(topic, marks)}:\n\n{listed_now}"
+        return found
+    return _shown_first(rows, amount, topic, course, marks)
+
+
+def _that_are(topic: str | None, marks: int | None) -> str:
+    return (f" on {topic}" if topic else "") + (f" with {marks} marks" if marks else "")
+
+
+def _shown_first(
+    rows: Sequence[Row], amount: int | None, topic: str | None, course: str | None, marks: int | None
+) -> Found:
+    chosen = list(rows[: amount or IN_CHAT])
+    evidence, lines = printed(chosen)
+    subjects = list(dict.fromkeys(row[1].subject_name for row in rows))
+    whose = course or (subjects[0] if len(subjects) == 1 else None)
+    what = _that_are(topic, marks)
+    from_ = f" in the papers of {whose}" if whose else " in the past papers"
+    if amount or len(rows) == 1:
+        said = f"{'This is a past question' if len(chosen) == 1 else 'These are past questions'}{what}{from_}:"
+    else:
+        said = f"I found {len(rows)} past questions{what}{from_}"
+        said += f". These are {len(chosen)} of them, newest first:" if len(rows) > len(chosen) else ":"
+    choices = ["Answer question 1", *([f"Teach me {topic}"] if topic else [])]
+    choices += [f"Important topics for {whose}"] if whose else []
+    text = f"{said}\n\n" + "\n".join(lines) + care(chosen)
+    ids = [str(row[0].id) for row in chosen]
+    return Found(evidence, direct=text, settled=True, computed=True, questions=ids, choices=choices)
+
+
+async def of_course(
+    db: AsyncSession,
+    user: CurrentUser,
+    course: str,
+    amount: int | None,
+    *,
+    exam_type: str | None = None,
+    years: tuple[int | None, int | None] = (None, None),
+    heaviest: bool = False,
+) -> Found | None:
+    """Questions of one course on different topics, the newest first. "A tough one" is one with the most marks."""
+    asked = PaperSearch(exam_type=exam_type, year_from=years[0], year_to=years[1])
+    query = (
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), *_facets(asked, course))
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqPaper.academic_year.desc(), PyqPaper.id, PyqQuestion.position)
+    )
+    rows = [row._tuple() for row in await db.execute(query)]
+    if not rows:
+        return None
+    rows.sort(key=lambda row: user.department_code not in branches_of(row[1]))
+    if heaviest:
+        rows.sort(key=lambda row: -(row[0].marks or 0))
+        found = _shown(db, rows, amount or 1, None, course)
+        found.direct = f"The papers don't rate their questions, so I went by the marks. {found.direct}"
+        return found
+    if amount:
+        # One question of each topic first.
+        by_topic: dict[str, Row] = {}
+        for row in rows:
+            if row[0].topic_tag:
+                by_topic.setdefault(row[0].topic_tag, row)
+        varied = {row[0].id for row in by_topic.values()}
+        rows = [*by_topic.values(), *(row for row in rows if row[0].id not in varied)]
+    return _shown(db, rows, amount, None, course)
+
+
 async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     """Questions in words, copied from the papers, so no language model is needed."""
     branch = match_programme(wanted.programme, ALIASES) if wanted.programme else None
@@ -783,6 +1072,7 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         marks_min=wanted.marks,
         marks_max=wanted.marks,
         limit=IN_CHAT,
+        offset=min(len(db.info.get(_SEEN, ())), 1000),
     )
     subjects = await _subjects(db, user)
     if not subjects:
@@ -790,6 +1080,8 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     if wanted.about in ("important_topics", "by_unit"):
         return await _whole_course(db, user, wanted, asked, subjects)
     rows, total, course, _ = await _find(db, user, asked)
+    if asked.offset and not rows:
+        return Found(missing="There are no more. You have seen all of them", final=True)
     if not rows:
         if wanted.course and _course(wanted.course, subjects) is None:
             return _nothing(
@@ -802,12 +1094,29 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         return _nothing(said, subjects, asked.query or wanted.course or "this topic")
     evidence, lines = printed(rows)
     more = f"\n\nThe Question papers page shows all {total}, with the original of each." if total > len(rows) else ""
-    intro = "This question matches:" if total == 1 else "These questions match:"
+    topic_said = asked.query if asked.query and not course else (_split_course(asked.query, subjects)[0] or None)
+    parts = [
+        f"on {topic_said}" if topic_said else None,
+        f"of unit {wanted.unit}" if wanted.unit else None,
+        f"with {wanted.marks} marks" if wanted.marks else None,
+        f"in the {EXAM_NAMES[asked.exam_type].lower()} papers" if asked.exam_type else None,
+        f"of {course}" if course else None,
+        f"for {branch}" if branch else None,
+        f"from {year}" if year else None,
+    ]
+    count = f"{total} past question{'' if total == 1 else 's'}"
+    intro = " ".join(["I found", count, *filter(None, parts)])
+    if asked.offset:
+        intro += f". These are {len(rows)} more"
+    elif total > len(rows):
+        intro += f". These are the {'closest' if topic_said else 'newest'} {len(rows)}"
+    intro += ":"
     topic = [f"Teach me {asked.query}"] if wanted.topic and len(asked.query) <= 60 else []
     return Found(
         evidence,
-        direct=f"{intro}\n\n" + "\n".join(lines) + more + _care(rows),
+        direct=f"{intro}\n\n" + "\n".join(lines) + more + care(rows),
         settled=True,
+        computed=True,
         questions=[str(row[0].id) for row in rows],
         choices=["Answer question 1", *topic],
     )

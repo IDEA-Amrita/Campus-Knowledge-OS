@@ -184,7 +184,7 @@ async def add_week(db, section: str = "B", departments: list[str] | None = None)
     db.add_all([
         TimetableEntry(**shared, weekday=1, starts_at=time(11, 35), ends_at=time(13, 15), is_lab=True,
                        title="Design and Analysis of Algorithms (Lab)", course_code="23CSE211", room="PG LAB",
-                       faculty="Dr. Ramraj", helpers="Ms. Sathiya", details_page=2),
+                       faculty="Dr. Velraj", helpers="Ms. Sathiya", details_page=2),
         TimetableEntry(**shared, weekday=2, starts_at=time(8, 50), ends_at=time(9, 40),
                        title="Operating Systems", course_code="23CSE214"),
         TimetableEntry(**shared, weekday=4, starts_at=time(14, 5), ends_at=time(15, 45), is_lab=True,
@@ -320,9 +320,9 @@ async def test_free_time_staff_and_sections(client, sign_in, db, llm):
     assert "10:45 to 11:35 (slot 4)" in free["answer"] and "14:05 to 15:45 (slots 8 and 9)" in free["answer"]
     assert "Breaks: 10:30 to 10:45 and 13:15 to 14:05" in free["answer"]
 
-    contact = await said("how can i contact our daa faculty", **cse_b, about="contact")
-    assert "taught by **Dr. Ramraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
-    assert "doesn't give their phone number" in contact["answer"]
+    contact = await said("how can i contact the daa faculty of cse b sem 4", **cse_b, about="contact")
+    assert "taught by **Dr. Velraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
+    assert "nor the intercom book gives their phone number" in contact["answer"]
     assert [source["page"] for source in contact["citations"]] == [1, 2]
 
     # The planner asked about one section and missed the slot. The words settle both.
@@ -332,9 +332,7 @@ async def test_free_time_staff_and_sections(client, sign_in, db, llm):
 
     late = await said("which session has class after 2pm", **cse_b, after="2:00", weekdays=["thursday"])
     assert "**sections B and G** [1][2] have a class on Thursday after 14:00" in late["answer"]
-    nobody = await said(
-        "which section has class after 2pm", **every, all_sections=True, after="14:00", weekdays=["friday"]
-    )
+    nobody = await said("which section of cse sem 4 has class after 2pm on friday", **every)
     assert nobody["answer"].startswith("No section of CSE semester 4 has a class on Friday after 14:00.")
 
     llm.plan = {"question": "q", "lookups": [{**cse_b, "labs_only": True}], "needs_reasoning": False}
@@ -393,7 +391,9 @@ async def test_a_course_code_wins_over_a_wrongly_guessed_programme(client, sign_
     absent = await ask(client, admin, "When is the end semester exam for 23CSE999?")
     assert absent["abstained"] and "23CSE999" in absent["abstention_reason"]
     reply = await ask(client, admin, "23cse211 credits")
-    assert "**4 credits** (L-T-P 3-0-2, so 2 practical hours a week) and is in semester 4" in reply["answer"]
+    assert (
+        "**4 credits** (L-T-P 3-0-2, so 2 practical hours a week) and is a core course in semester 4" in reply["answer"]
+    )
     assert reply["citations"][0]["page"] == 1
 
 
@@ -405,7 +405,8 @@ async def test_a_batch_year_chooses_its_regulation(client, sign_in, llm):
     for batch, code in ((2019, "19CSE211"), (2022, "19CSE211"), (2024, "23CSE211")):
         asked = {"tool": "courses", "programme": "CSE", "semester": 4, "batch_year": batch}
         llm.plan = {"question": "q", "lookups": [asked], "needs_reasoning": False}
-        assert code in (await ask(client, admin, "semester 4 courses"))["answer"], batch
+        reply = await ask(client, admin, f"semester 4 courses of the {batch} batch")
+        assert code in reply["answer"] and "None" not in reply["answer"], reply["answer"]
 
 
 async def test_prerequisites_cite_the_page_that_states_them(client, sign_in, llm):
@@ -470,7 +471,7 @@ async def test_a_course_of_another_programme_is_named(client, sign_in, llm):
     llm.plan = None  # No language model is asked.
     reply = await ask(client, await sign_in(CSE), "can i take electrical machines without circuits")
     assert "no course called electrical machines in the CSE curriculum" in reply["answer"]
-    assert "Electrical Machines (23EEE202); B.Tech EEE" in reply["answer"]
+    assert "Electrical Machines (23EEE202); B.Tech Electrical and Electronics Engineering" in reply["answer"]
     assert "no prerequisites are stated" in reply["answer"] and len(reply["citations"]) == 1
     own = "SEMESTER V\n23CSE335 Block Chain and its Applications 3 0 0 3\n23CSE336 Secure Networks 3 0 0 3"
     await ready(client, admin, pdf([own]), title="B.Tech CSE new", regulation_year="2024")
@@ -880,6 +881,7 @@ async def test_a_refusal_names_related_pages_and_no_made_up_number(client, sign_
     monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)
     admin = await sign_in(ADMIN)
     await ready(client, admin, pdf(["Mess committee\nThe mess committee meets monthly."]), doc_type="campus")
+    llm.plan = {"question": "mess committee menu", "lookups": [{"tool": "search", "query": "mess committee menu"}]}
     llm.answer = "NOT_FOUND: The menu isn't stated. Call 9876543210."
     reply = await ask(client, admin, "mess committee menu")
     assert reply["abstained"] and len(reply["citations"]) == 1
@@ -939,10 +941,13 @@ async def test_a_page_named_in_the_question_is_quoted_when_no_model_is_free(clie
     await ready(client, admin, page, doc_type="campus", title="University Bus Routes")
 
     class Busy:
+        async def generate_json(self, *_, **__):
+            raise LLMUnavailable
+
         def stream_text(self, *_, **__):
             raise LLMUnavailable
 
-    monkeypatch.setattr(chat_service, "get_llm", Busy)
+    monkeypatch.setattr(chat_service, "get_llm", lambda fast=False: Busy())
     reply = await ask(client, admin, "bus timing from palakkad morning")
     assert "word for word" in reply["answer"] and "7:15" in reply["answer"]
 

@@ -6,12 +6,24 @@ from typing import Any
 
 _MONTH = re.compile(r"[A-Z][a-z]{2}-\d{2}")
 _FOLLOWS = re.compile(r"\b((?:Mon|Tues|Wednes|Thurs|Fri)day)['\u2019]s\b(?:\s*Time\s?table)?")
-_COUNTED = re.compile(r"CD ?\d+")
+_COUNTED = re.compile(r"CD ?(\d+)")
+# Whose class days a column counts. The first years of the B.Tech and of the other programmes start apart.
+OTHER_FIRST_YEARS = "1 other"
+_COLUMNS = (
+    ("4", re.compile(r"\bIV\b")),
+    ("3", re.compile(r"\bIII\b")),
+    ("2", re.compile(r"^II\b(?!.*AISL)")),
+    (OTHER_FIRST_YEARS, re.compile(r"^I\b.*\b(?:Int|B\.?Sc|M\.? ?Tech)", re.IGNORECASE)),
+    ("1", re.compile(r"^I\b.*\b(?:ASC|ASE|ASAI|B\.? ?Tech)")),
+)
 _WORKING = "W"
 
 
 def read_calendar(tables: list[list[list[str | None]]], table_pages: list[int]) -> list[dict[str, Any]]:
-    """Each day as {"date", "holiday", "status", "notes", "follows", "page"}. Empty for any other document."""
+    """Each day as {"date", "holiday", "status", "notes", "follows", "classes", "page"}.
+
+    "classes" has the number of the class day for each year of study that has classes then. The list is empty for any
+    other document."""
     days: list[dict[str, Any]] = []
     for table, page in zip(tables, table_pages, strict=True):
         cells = [[" ".join((cell or "").split()) for cell in row] for row in table]
@@ -20,6 +32,12 @@ def read_calendar(tables: list[list[list[str | None]]], table_pages: list[int]) 
         if head is None or month is None or head[-1] != "Particulars":
             continue
         first = datetime.strptime(month, "%b-%y").date()
+        columns = {
+            group: place
+            for place, title in reversed(list(enumerate(head)))
+            for group in [next((name for name, pattern in _COLUMNS if pattern.search(title)), None)]
+            if group and 3 <= place < len(head) - 1
+        }
         for row in cells:
             if not row[0].isdigit():
                 continue
@@ -33,6 +51,7 @@ def read_calendar(tables: list[list[list[str | None]]], table_pages: list[int]) 
             # A note can stretch over the columns that count the class days.
             notes = " ".join(cell for cell in row[3:] if cell and not _COUNTED.fullmatch(cell))
             named = set(_FOLLOWS.findall(notes))
+            counted = {group: _COUNTED.fullmatch(row[place]) for group, place in columns.items() if place < len(row)}
             days.append(
                 {
                     "date": day.isoformat(),
@@ -41,6 +60,7 @@ def read_calendar(tables: list[list[list[str | None]]], table_pages: list[int]) 
                     "notes": notes,
                     # On a working Saturday the classes of another weekday are held.
                     "follows": named.pop() if len(named) == 1 else None,
+                    "classes": {group: int(day_number[1]) for group, day_number in counted.items() if day_number},
                     "page": page,
                 }
             )

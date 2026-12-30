@@ -241,6 +241,7 @@ async def test_questions_about_events(db, client, sign_in, arrive, call, model):
     assert "without an exact date" in answer and "Careers in Chip Design" in answer and "this Friday" in answer
 
     page = await call(STUDENT, "GET")
-    assert await call(STUDENT, "DELETE", f"/{page['items'][0]['id']}") == 403
-    await call(ADMIN, "DELETE", f"/{page['items'][0]['id']}")
+    hack = next(item["id"] for item in page["items"] if item["title"] == "HackAmrita")
+    assert await call(STUDENT, "DELETE", f"/{hack}") == 403
+    await call(ADMIN, "DELETE", f"/{hack}")
     assert "HackAmrita" not in (await ask("upcoming events"))[0]

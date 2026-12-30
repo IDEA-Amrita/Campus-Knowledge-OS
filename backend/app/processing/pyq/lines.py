@@ -171,6 +171,8 @@ def read_lines(path: Path, mime_type: str, ocr_max_pages: int, by_sight: bool = 
         if pdf.page_count > MAX_PAGES:
             raise ExtractionError(f"The PDF has {pdf.page_count} pages, which is too many for one question paper")
         for number, page in enumerate(pdf, 1):
+            if page.rotation:
+                page.remove_rotation()
             result.heights.append(page.rect.height)
             words = [] if by_sight else _typed_words(page)
             # The letters of some papers are drawn as shapes, which only a look at the picture can read.

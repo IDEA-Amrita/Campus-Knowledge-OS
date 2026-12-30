@@ -75,7 +75,8 @@ async def test_prices_kinds_and_places(site):
     meat = await said("non veg items in canteen")
     assert "Biriyani" in meat and "Parotta" not in meat
     assert "8:00 AM to 8:00 PM" in await said("canteen timings")
-    assert (await said("canteen menu")).startswith("Which canteen?")
+    everywhere = await said("canteen menu")
+    assert everywhere.startswith("These items are available now at") and "Hidden" not in everywhere
     assert "Hidden" not in await said("what is available in samudra")
     follow = await said("what about samudra?", previous={"tool": "canteen", "food": "Dosa"})
     assert "Egg Dosa" in follow and "Prasada" not in follow
@@ -96,7 +97,7 @@ async def test_text_from_the_site_cannot_change_the_answer(site):
 @pytest.mark.parametrize(
     "message",
     [
-        "is ramraj t available at friday slot 4?",
+        "is velraj t available at friday slot 4?",
         "where can i get bonafide certificate",
         "is the library available on sunday",
         "how much is hostel fee",
@@ -154,6 +155,6 @@ async def test_the_mess_menu(client, sign_in, db):
     assert "same in all hostels" in await answer("is the monday mess menu same for all hostels")
     assert "Veg Pulao" in in_one and "same in all hostels" in in_one and "same in all" not in dinner
     assert "Wednesday dinner" in await answer("which day is parotta in mess")
-    assert "doesn't list pizza" in await answer("is there pizza in the mess")
+    assert "lists no pizza" in await answer("is there pizza in the mess")
     assert "| Wednesday | Puttu | Rice |" in await answer("full mess menu")
     assert "doesn't list snacks" in await answer("monday snacks in mess")

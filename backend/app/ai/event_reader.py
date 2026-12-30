@@ -9,6 +9,7 @@ from app.ai.llm import get_llm
 from app.ai.notice_reader import _clock, _printed, grounded_text
 from app.ai.prompts import EVENT_READER
 from app.models.event import EVENT_KINDS
+from app.processing.common.text_dates import MONTH
 from app.schemas.event import ExtractedEvent, ExtractedMail
 
 MAX_CHARACTERS = 8000
@@ -16,7 +17,7 @@ MOST_EVENTS = 8
 UNDATED_DAYS = 21  # So long a mail without any date stays current.
 SOON_DAYS = 8  # And one that says "this Friday".
 LONGEST_AHEAD = 400
-_MONTH = r"(jan|feb|mar(?!k)|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_MONTH = MONTH
 _DAYS_AFTER_MONTH = re.compile(
     rf"\b{_MONTH}\.?\s+((?:\d{{1,2}}(?:st|nd|rd|th)?(?:\s*(?:,|and|&|to|[-\u2013])\s*)?)+)", re.I
 )
