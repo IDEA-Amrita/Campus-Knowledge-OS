@@ -181,7 +181,10 @@ def test_what_is_running_now_and_next():
 def test_the_semester_of_the_reader_is_filled_in():
     assert quick_plan.with_semester("what subjects do we have next sem", 4) == "what subjects do we have sem 5"
     assert quick_plan.with_semester("ece subjects next sem", 4) == "ece subjects next sem"
-    assert quick_plan.with_semester("electives next sem", 4) == "electives next sem"
+    assert quick_plan.with_semester("electives next sem", 4) == "electives in sem 5"
+    assert quick_plan.with_semester("electives this sem", 4) == "electives in sem 4"
+    assert quick_plan.with_semester("my elective this sem", 4) == "my elective"  # That one is in the timetable.
+    assert quick_plan.with_semester("which electives can i take this sem", 4) == "which electives can i take in sem 4"
 
 
 def test_explain_using_past_questions_asks_for_a_lesson():

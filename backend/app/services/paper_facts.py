@@ -193,6 +193,100 @@ def _tagged(one: _Paper) -> bool:
     return any(row[0].unit_number for row in one.rows)
 
 
+async def within(db: AsyncSession, user: CurrentUser, text: str) -> tuple[str | None, str]:
+    """The course after an "in", and the text without it: "asked more in os, deadlock or paging"."""
+    for found in re.finditer(r"\b(?:in|for|from|of) (?:the )?(?=[a-z0-9])", text):
+        words = text[found.end() :].split()
+        for length in range(min(7, len(words)), 0, -1):
+            wanted = " ".join(words[:length]).strip("?.,")
+            if name := await pyq_service.course_named(db, user, wanted):
+                return name, f"{text[: found.start()].strip()} , {' '.join(words[length:])}".strip()
+    return None, text
+
+
+def _cut(question: str) -> str:
+    text = " ".join(question.split())
+    return text if len(text) <= 220 else f"{text[:220].rsplit(' ', 1)[0]} ..."
+
+
+_COMES = (
+    r"(?:(?:been|being|was|is|were|are|got|get|gets) )?"
+    r"(?:asked|ask|come|comes|came|repeated|repeat|appeared|appears?)(?: up)?"
+)
+_BE = r"(?:was|is|were|are|has|have|did|does|do|will)"
+_OFTEN = (
+    re.compile(
+        rf"(?:how (?:many times|often|frequently|much)|(?:no\.?|number) of times) (?:{_BE} )?(?P<topic>.+?) {_COMES}\b"
+        r"(?P<rest>.*)"
+    ),
+    re.compile(rf"{_BE} (?P<topic>.+?) {_COMES}\b(?P<rest>.*)"),
+    re.compile(
+        rf"how many (?:questions?|qns?|pyqs?)(?: (?:are|were|was|is|have) (?:there|been))?(?: {_COMES})?"
+        r" (?:from|on|about|of) (?P<topic>[^,]+)(?P<rest>.*)"
+    ),
+    re.compile(
+        r"(?:is|are) (?P<topic>.+?) (?:an? )?(?:very |really )?(?:important|imp|repeated|frequent)"
+        r"(?: (?:topic|question|chapter|part))?\b(?P<rest>.*)"
+    ),
+)
+_OFTEN_FILLER = set(
+    """a again all always an and any asked at been before every exam exams far for frequently from generally in is it
+    last lot many mostly much never now of often or our paper papers past previous pyq pyqs question questions regularly
+    so sometimes the there till times usually year years end mid sem semester term important old""".split()
+)
+
+
+async def how_often(db: AsyncSession, user: CurrentUser, message: str) -> Found | None:
+    """ "How many times was deadlock asked in os": counted in the papers there are."""
+    text = " ".join(re.sub(r"[?!]", " ", message.lower()).split()).strip(" .")
+    if len(text.split()) > 16 or not any(pattern.fullmatch(text) for pattern in _OFTEN):
+        return None
+    course, said = await within(db, user, text)
+    said = " ".join(said.replace(" ,", " ").split())
+    found = next((match for pattern in _OFTEN if (match := pattern.fullmatch(said))), None)
+    if found is None or set(re.findall(r"[a-z0-9]+", found["rest"])) - _OFTEN_FILLER:
+        return None
+    topic = re.sub(r"^(?:the|a|an|any|there|questions? (?:from|on|about)) ", "", found["topic"].strip())
+    if (found.re is _OFTEN[-1] and course is None) or len(topic.split()) > 5 or set(topic.split()) <= _OFTEN_FILLER:
+        return None
+    rows = await pyq_service.tally(db, user, topic, course)
+    if not rows and course is None:
+        return None
+    course = course or rows[0][1].subject_name
+    papers = await _papers(db, user, Asked(course))
+    if not papers:
+        return None
+    if not rows:
+        source = _source(papers[0], f"{_counted(len(papers), 'paper')} of {course}")
+        count = _counted(len(papers), "paper")
+        nothing = f"None of the {count} of {course} I have ({_span(papers)}) names **{topic}**. [1]"
+        return Found([source], nothing, settled=True, computed=True, choices=[f"Important topics for {course}"])
+    having = {row[1].id for row in rows}
+    held = [one for one in papers if one.paper.id in having]
+    evidence, listed_rows = [], []
+    for row in rows[:3]:
+        printed = f"{name_of(row[1])}\n{row[0].question_text}"
+        evidence.append(evidence_from(row[2], row[0].page_number, "Question paper", printed))
+        worth = f", {row[0].marks} marks" if row[0].marks else ""
+        when = f"{EXAM_NAMES[row[1].exam_type].lower()} {row[1].academic_year}{worth}"
+        listed_rows.append(f"- {_cut(row[0].question_text)} ({when}) [{len(evidence)}]")
+    title = f"{topic[0].upper()}{topic[1:]}"
+    marks = "".join(f"[{number}]" for number in range(1, len(evidence) + 1))
+    opening = (
+        f"**{title}** came up in **{_counted(len(rows), 'question')}** of {course}, in {len(held)} of the"
+        f" {_counted(len(papers), 'paper')} I have ({_span(papers)}). {marks}"
+    )
+    table = ["| Exam | Papers that asked it | Papers there are |", "|---|---|---|"]
+    for kind, name in EXAM_NAMES.items():
+        if every := [one for one in papers if one.paper.exam_type == kind]:
+            asked = sum(one.paper.id in having for one in every)
+            table.append(f"| {name} | {asked} | {len(every)} |")
+    note = "This shows what came before, not what will come."
+    lines = [opening, "", *table, "", "The newest questions on it:", "", *listed_rows, "", note]
+    choices = [f"Questions on {topic} in {course}", f"Teach me {topic}", f"Important topics for {course}"]
+    return Found(evidence, "\n".join(lines), settled=True, computed=True, choices=choices)
+
+
 async def of_courses(db: AsyncSession, user: CurrentUser, names: Sequence[str], whose: str) -> Found | None:
     """ "Question papers of sem 3": how many there are for each of these courses."""
     wanted = {name.lower(): name for name in names}

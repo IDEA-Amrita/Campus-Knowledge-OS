@@ -1,0 +1,108 @@
+# The words that students use when they ask something, the common ones first. A slip of the keyboard is read as the
+# nearest of them. Names of people never belong here.
+the what when where which who how why whom whose are is was were will does do did have has had can could should would
+shall may might must there their they this that these those with from into about after before between during until till
+since while then than them our your you not any all some each every both either neither other another same more most
+less least few many much only also just still even ever never again already yet soon later early earlier now today
+tomorrow yesterday tonight morning afternoon evening night noon midnight week weeks weekday weekdays weekend weekends
+month months year years day days date dates time times timing timings hour hours minute minutes
+next last first second third fourth fifth final previous past upcoming coming current currently latest recent new old
+left remaining free busy available empty vacant open opens opened opening close closes closed closing reopen reopens
+reopening start starts started starting begin begins beginning end ends ended ending over finish finished finishes
+monday tuesday wednesday thursday friday saturday sunday mondays tuesdays wednesdays thursdays fridays saturdays sundays
+january february march april june july august september october november december
+class classes classroom classrooms lecture lectures period periods slot slots timetable timetables schedule schedules
+scheduled subject subjects course courses credit credits syllabus unit units topic topics portion portions chapter
+chapters question questions paper papers pattern exam exams examination examinations midterm midterms midsem endsem
+semester semesters quiz quizzes test tests retest viva evaluation evaluations assignment assignments project projects
+mark marks grade grades graded grading score scores result results attendance shortage condonation percentage percent
+elective electives minor minors honours compulsory optional mandatory core professional laboratory labs lab theory
+practical practicals tutorial teacher teachers teaches teach teaching taught faculty faculties advisor advisors
+chairperson mentor mentoring counsellor professor professors dean principal director registrar warden wardens
+chancellor scholar scholars student students textbook textbooks book books reference references prerequisite
+prerequisites outcomes objectives objective regulation regulations curriculum important repeated frequently answer
+answers explanation solution solutions solve explain revaluation recheck supplementary arrear arrears backlog backlogs
+internal internals external externals weightage minimum maximum average total calculate calculated calculator
+calculators calculation rule rules regular fine fines fee fees tuition payment pay paid due dues refund instalment
+cgpa sgpa ltpc btech mtech pyq pyqs nptel moodle aums intranet
+campus college university hostel hostels room rooms library librarian canteen canteens mess menu food veg vegetarian
+breakfast lunch dinner snack snacks supper coffee tea milk juice water drink biriyani chicken paneer porotta dosa samosa
+puff masala rice cheapest cheaper cheap expensive price prices cost costs rupees shuttle buggy bus buses route routes
+station railway airport stop stops block blocks building buildings floor ground hall halls auditorium office offices
+department departments cell branch branches section sections batch batches gate gates main swimming pool gym
+gymnasium court courts tennis badminton basketball volleyball football cricket sports games clinic hospital medical
+doctor nurse medicine ambulance fever sick injury bank atm pharmacy store stores shop shops stationery pencil print
+printer printout printouts photocopy xerox laundry temple parking bike bikes bicycle car cars vehicle vehicles
+wifi internet network networks password passwords login username portal website laptop laptops phone phones mobile
+number numbers email emails mail mails mailbox address contact contacts call contacted extension helpline
+certificate certificates bonafide transcript transcripts attestation attested duplicate provisional degree degrees
+consolidated conversion verification verified scholarship scholarships placement placements internship internships
+training career careers salary package company companies recruiters registration register registered admission
+admissions admitted transfer enrolment eligibility eligible criteria required requirement requirements needed need
+procedure process apply applied applying application applications form forms submit submitted submission renew renewal
+renewed reserve reserved borrow return returned membership member members permission approval approve approves approved
+request requests complaint complaints complain grievance report feedback
+holiday holidays vacation vacations break breaks winter summer pongal diwali onam holi ramzan christmas festival
+festivals celebration celebrations republic independence birthday calendar working leave leaves event events workshop
+workshops hackathon hackathons seminar seminars conference competition competitions club clubs cultural culturals
+fest fests notice notices circular circulars announcement announcements deadline deadlines reminder reminders update
+updates news
+computer computers science sciences electronics electronic communication mechanical civil chemical cyber aerospace
+electrical artificial intelligence machine learning data engineering engineers mathematics maths physics chemistry
+probability algorithm algorithms design analysis systems system operating software programming program languages
+language robotics automation signals signal processing database databases databank nanotechnology thermodynamics
+microprocessors microprocessor embedded programmable scheduling deadlock deadlocks paging segmentation semaphore
+semaphores normalization transaction transactions dynamic greedy backtracking knapsack parsing parser lexical
+pipelining memory cache fourier transform transforms vibrations protocols optimization
+want wants wanted like know known tell told give gives given show shows shown list lists find found search see seen look
+looking get gets getting got take takes taken taking bring bringing carry use uses used using allowed allow allows
+wear wearing dress uniform jeans shirt shorts keep keeping stay staying enter entering entry exit visit visitor visitors
+guest guests parent parents friend friends reach reached reaching going goes gone come comes came join joins joining
+meet meeting meets write writing written read reading learn learned study studying studied studies prepare preparing
+preparation plan planning planner practice compare compared comparing comparison choose chosen pick select prefer
+recommend suggest suggestion suggestions suggested help helps helping miss missed missing misses late lose lost lend
+attend attended attending attends absent present pass passed passing fail failed failing drop dropped change changes
+changed changing cancel cancelled postponed shifted moved happen happens happening happened held conduct conducted
+covered cover covers complete completed completion continue follow follows followed following handle handles
+handled run runs running make makes making made done work works worked connect connects connected connecting
+reset forgot forget unlock blocked collect collected issue issued issues sign signed stamp post posted share
+shared charge charger convert obtain
+different difference differences better best worse worst good bad easy easier easiest hard harder hardest tough
+tougher heavy heavier heaviest light lightest busiest long longer longest short shorter shortest near nearer nearest
+nearby closer closest far farther distance walk walking shortcut way directions around inside outside behind
+opposite under above below across together alone along through against without within because except instead
+necessary possible useful
+bunk skip proxy mass curfew ragging alcohol smoke smoking anxiety stressed depressed depression counselling harassment
+emergency security guard theft stolen wallet card identity key keys bag bottle umbrella
+count counted counting enough extra additional special common mixed whole full half quarter double single
+separate separately overall
+boys girls ladies gents senior seniors junior juniors fresher freshers alumni sir madam mam maam anyone anybody someone
+everybody everyone nobody nothing anything something everything
+hello thanks thank please sorry okay actually really probably exactly maybe
+asked term terms compiler right academic code graduate digital name names eat home computation per supply live its
+life sheet sheets details detail admin off distinction transit split seating seat seats evaluated transport functional
+skills skill random order orders feel his her yes admit often talk instruction instructions sit arrangement among
+duration tech limit limits location located mini management point points organization architecture served serve serves
+bored worth outlook pending status android iphone celebrate celebrated sample smart attest original resume bought buy
+sell spelling mistake mistakes english house table play here development web related cooking cook odd back item items
+programme programmes control technology technologies defence ride integrated rank diploma journalism panel file files
+asking chief finance counter counters hand broke talent normal windows wise gap gaps induction stove kettle fare
+license diagram diagrams set very storage onedrive scientific letter letters foreign universities thing things ticket
+tickets hallticket humanities reception offered offer offers vice affairs toilet toilets washroom washrooms restroom
+restrooms facility facilities rent swayam esanad haskell scribe ubuntu vacate cabin cabins cutoff crowded queue
+charging socket projector lift stairs wheelchair cooler orientation convocation graduation inauguration tournament
+coach trainer treadmill recommendation recommendations syllabuses assistant assistants coordinator coordinators
+representative recursion stack stacks queues tree trees graph graphs sorting searching hashing pointer pointers array
+arrays linked inheritance polymorphism encapsulation abstraction interrupt interrupts registers addressing cycle
+matrix matrices integral integration differentiation derivative equation equations theorem theorems proof numerical
+numericals problem problems example examples definition formula formulas derivation regression classification
+clustering neural forest gradient descent entropy travelling salesman bound synchronization mutual exclusion banker
+bankers fragmentation replacement disk thread threads processes relational algebra concurrency indexing query queries
+schema grammar automata turing expression expressions context memoization recurrence divide conquer complexity
+asymptotic amplifier transistor diode oscillator modulation demodulation filter filters circuit circuits antenna
+microwave notes note explained briefly detailed steps summary summarise summarize flashcards doubt doubts lesson
+lessons topper
+suicide suicidal kill killing die dying hurt hurting harm myself alive remedial supplementaries
+shivratri shivaratri vishu deepavali easter ramadan eid bakrid navratri dussehra chaturthi ugadi thaipoosam jayanthi gandhi muharram karthigai vinayaka ayudha saraswathi pooja krishna uzhavar thirunal
+and for one ones she him been but doing having todays mid sem sems vlsi mech sql java python html showing booking watch park teams sending accounts season red black sensors cloud paying pays
+daa eidl gaap msd wns foda

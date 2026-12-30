@@ -61,6 +61,126 @@ _NOT_DATES = re.compile(
 )
 
 
+# "UG - Term out (All Programs) : Rs.1500/- per subject."
+_PER_SUBJECT = re.compile(
+    r"^\W*(?P<who>[A-Z][A-Za-z -]*?) *(?:\(All Programs\))? *(?::|-|\u2013) *Rs\.? ?(?P<fee>[\d,]+)(?:/-)? per subject",
+    re.M,
+)
+_EXAM_FEE = re.compile(
+    r"\b(?:supplementary|supply|arrears?|backlogs?|term ?-?outs?|exams?|examinations?|remedial)\b.*\b(?:fees?|cost"
+    r"|pay)\b"
+    r"|\b(?:fees?|cost|pay)\b.*\b(?:supplementary|supply|arrears?|backlogs?|exams?|examinations?|remedial)\b"
+)
+_FEE_WORDS = _FILLER | set(
+    """supplementary supply arrear arrears backlog backlogs exam exams examination examinations remedial fee fees cost
+    costs much many amount charge charges per each one subject subjects paper papers course ug pg regular student
+    students
+    term out attend write writing should must need needed failed register""".split()
+)
+
+
+async def _fee(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "How much is the supplementary exam fee", from the newest circular that prints it."""
+    if not _EXAM_FEE.search(text) or any(word not in _FEE_WORDS for word in re.findall(r"[a-z0-9-]+", text)):
+        return None
+    remedial = "remedial" in text
+    rows = await db.execute(
+        select(NoticeChunk, Notice, Document)
+        .join(Notice, Notice.id == NoticeChunk.notice_id)
+        .join(Document, Document.id == Notice.document_id)
+        .where(reader_scope(user), Document.status == "indexed", NoticeChunk.content.ilike("%per subject%"))
+        .order_by(Notice.issue_date.desc().nulls_last())
+    )
+    for chunk, notice, document in rows:
+        fees = [(one["who"].strip(" -"), one["fee"]) for one in _PER_SUBJECT.finditer(chunk.content)]
+        fees = [(who, fee) for who, fee in fees if who.lower().startswith("remedial") == remedial]
+        if not fees:
+            continue
+        issued = f" of {notice.issue_date.day} {notice.issue_date:%B %Y}" if notice.issue_date else ""
+        source = [evidence_from(document, chunk.page_number, "Notice", chunk.content)]
+        noted = {"tool": "notices"}
+        if remedial:
+            said = f"The remedial fee is **\u20b9{fees[0][1]}** per subject"
+            said = f"{said}, says the circular{issued} on course registration. [1]"
+            return Found(source, direct=said, computed=True, noted=noted)
+        lines = [f"- {re.sub(r' - ', ', ', who)}: **\u20b9{fee}** per subject [1]" for who, fee in fees]
+        head = f"This is the fee for **supplementary exams**, from the circular{issued}:"
+        return Found(
+            source, direct="\n".join([head, "", *lines]), choices=["Latest notices"], computed=True, noted=noted
+        )
+    return None
+
+
+_PAY_WORDS = _FEE_WORDS | set(
+    """how to can could i do does we my our the in for of is are where pay paying paid payment payments tuition college
+    sem semester course annual yearly year fee fees structure amount much cost online portal link website steps process
+    procedure method late fine penalty delay delayed after installment installments instalment instalments emi part
+    parts details about what which way ways upi card net banking neft university campus this next even odd if not don't
+    dont be made""".split()
+)
+# What the circular prints about paying, and the sentence for it.
+_HOW_TO_PAY = (
+    (
+        r"Payment of tuition fees shall be made only through the MyAmrita Portal",
+        "Pay the tuition fee only through the **MyAmrita portal**:",
+    ),
+    (
+        r"Access the portal at (my\.amrita\.edu) and log in using your University Email ID",
+        "- Open **{0}** and log in with your university e-mail address.",
+    ),
+    (
+        r"Step-by-step instructions for fee payment are available under the Services tab",
+        "- The steps are shown there under **Services**.",
+    ),
+    (
+        r"Fee receipts will be available for download in the portal",
+        "- After the payment you can download the receipt there.",
+    ),
+    (
+        r"Registration for Odd Semester courses through AUMS will be enabled only for students who have paid",
+        "- You can register for courses in AUMS only when the fee is paid.",
+    ),
+    (r"due on or before (\d+ \w+ \d{4}) for all higher-semester", "- It was due by {0} for all higher semesters."),
+)  # fmt: skip
+_NOT_SAID = (
+    (r"\b(?:how much|structure|amount|cost)\b", "None of the circulars I have prints how much the fee is."),
+    (r"\b(?:late|fine|penalty|delay\w*|not paid|don'?t pay)\b", "The circular names no fine for paying late."),
+    (r"\b(?:instal\w+|emi|parts?)\b", "The circular says nothing about paying in parts."),
+)
+
+
+async def _payment(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "How do I pay the fees", from the newest circular that says so."""
+    if not re.search(r"\bfees?\b", text) or _DATE.search(text):
+        return None
+    if _NOTICE.search(text) and not re.search(r"\b(?:how|pay\w*|online|portal|link|steps)\b", text):
+        return None  # "Any circular about fees" wants the circulars.
+    if any(word not in _PAY_WORDS for word in re.findall(r"[a-z0-9'-]+", text)):
+        return None
+    rows = await db.execute(
+        select(NoticeChunk, Notice, Document)
+        .join(Notice, Notice.id == NoticeChunk.notice_id)
+        .join(Document, Document.id == Notice.document_id)
+        .where(reader_scope(user), Document.status == "indexed", NoticeChunk.content.ilike("%MyAmrita Portal%"))
+        .order_by(Notice.issue_date.desc().nulls_last())
+    )
+    for chunk, notice, document in rows:
+        printed = " ".join(chunk.content.split())
+        found = [(re.search(pattern, printed, re.IGNORECASE), says) for pattern, says in _HOW_TO_PAY]
+        lines = [f"{says.format(*match.groups())} [1]" for match, says in found if match]
+        if not lines:
+            continue
+        open_points = [says for pattern, says in _NOT_SAID if re.search(pattern, text)]
+        issued = f" of {notice.issue_date.day} {notice.issue_date:%B %Y}" if notice.issue_date else ""
+        said = "\n".join(
+            [*(["".join(open_points), ""] if open_points else []), *lines, "", f"This is from the circular{issued}."]
+        )
+        source = [evidence_from(document, chunk.page_number, "Notice", chunk.content)]
+        choices = ["Last date to pay the fees", "Where is the student certificates and fee office?"]
+        return Found(source, direct=said, computed=True, noted={"tool": "notices"}, choices=choices)
+    return None
+
+
 def _names_reader(text: str, user: CurrentUser) -> bool:
     """Whether a date is for the reader. A date that names no batch is for everybody, and staff see all of them."""
     if user.role != "student":
@@ -216,6 +336,8 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str, today: 
     text = " ".join(re.sub(r"[?!,.']", " ", message.lower()).split())
     if len(text.split()) > 16:
         return None
+    if fee := await _fee(db, user, text) or await _payment(db, user, text):
+        return fee
     named = _NOTICE.search(text) is not None
     if _DATE.search(text) and not _NOT_DATES.search(text) and (found := await _dates(db, user, text, today)):
         return found

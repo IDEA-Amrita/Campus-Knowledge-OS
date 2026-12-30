@@ -8,13 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Document
 from app.processing.campus.calendar import say_date
+from app.processing.common.text_dates import MONTH
 from app.schemas.auth import CurrentUser
-from app.services import calendar_service, stored_page
+from app.services import calendar_reader, calendar_service, plain_words, stored_page
+from app.services.calendar_days import why_off
 from app.services.lookup_service import Found, evidence_from
 from app.services.rbac import degree_code
 from app.services.search_service import Evidence
 
 _LIBRARY = re.compile(r"\b(?:central |college |campus |digital )?library\b")
+# "Fine for late books" and "how to renew a book" can only mean the library.
+_BOOKS = re.compile(
+    r"(?=.*\bbooks?\b)(?=.*\b(?:fines?|overdue|late|renew\w*|reissue|borrow\w*|lend\w*|return\w*|due date|lost"
+    r"|how many books (?:can|may|do|does|could|should) (?:i|we|a student|students|ug|pg) (?:take|get|keep|have"
+    r"|issue))\b)"
+    r"(?!.*\b(?:text ?books?|note ?books?|record books?|book ?stores?|book ?shops?|bus|ticket)\b)"
+)
 _CLOCK = r"(\d{1,2}|midnight)(?:[:.](\d{2}))? ?([ap]m)?"
 _SPAN = re.compile(rf"^{_CLOCK} ?(?:-|to) ?{_CLOCK}$", re.IGNORECASE)
 _HOURS = re.compile(
@@ -26,7 +35,8 @@ _LOST = re.compile(r"\b(?:lost|lose|losing|missing|damaged?|torn)\b")
 _BORROW = re.compile(
     r"\b(?:borrow\w*|take|taken|lend\w*|issued?|limit|how many (?:books?|days?)|how long|keep|return|loan|due date)\b"
 )
-_CARD = re.compile(r"\b(?:membership|member|card|join|entry|enter)\b")
+_CARD = re.compile(r"\b(?:membership|member|cards?|join|entry|enter)\b")
+_ALL_RULES = re.compile(r"\b(?:rules?|regulations?|policy|policies)\b")
 _FILLER = set(
     """a about after all allowed am an and any are at be been book books borrow borrowed borrowing by can card central
     charge charges close closed closes closing college campus date day days digital do does due during enter entry exam
@@ -37,7 +47,9 @@ _FILLER = set(
     study student students take taken tell the their there they till time times timing timings to today tomorrow until
     ug pg us want we week weekday weekdays weekend weekends what when which will with work working you phd btech mtech
     faculty teacher teachers damaged damage torn issue issued at sunday sundays saturday saturdays monday tuesday
-    wednesday thursday friday which reading room tonight evening morning""".split()
+    id identity cards needed required require necessary compulsory must show carry bring without regulation regulations
+    policy policies main all
+    wednesday thursday friday which reading room tonight evening morning this next coming""".split()
 )
 
 
@@ -117,9 +129,15 @@ async def _when_open(db: AsyncSession, user: CurrentUser, text: str, now: dateti
         return Found(evidence, direct=said, choices=["Library timings"], computed=True, noted=noted)
 
     today = now.date()
-    day = calendar_service.day_named(text, today) or (today if re.search(r"\b(?:now|today|tonight)\b", text) else None)
+    day = calendar_service.day_named(text, today)
+    if day is None and not _DAY_SPAN.search(text):
+        day = calendar_reader.weekday_named(text, today)
+    asked = plain_words.clock_in(text)
+    if asked and re.search(rf"\b{asked[0]} (?:8|9|10|11|12)\b(?![:.]\d| ?[ap]\.?m)", text):
+        asked = None  # "Open at 9" can be in the morning and at night.
+    day = day or (today if asked or re.search(r"\b(?:now|today|tonight)\b", text) else None)
     general = re.search(r"\b(?:sundays?|holidays?)\b", text)
-    if general and (day is None or day.weekday() == 6) and not re.search(r"\d", text):
+    if general and not asked and (day is None or day.weekday() == 6) and not re.search(r"\d", text):
         return reply(f"On Sundays and holidays the library is open from **{hours.say('off')}**. [1]{late}")
     if re.search(r"\bexam\w*\b", text) and exams:
         return reply(f"During examinations the library is open from **{hours.say('exams')}**. [1]")
@@ -136,14 +154,26 @@ async def _when_open(db: AsyncSession, user: CurrentUser, text: str, now: dateti
         return reply("\n".join(lines))
     calendar = await calendar_service.current(db, user)
     known = calendar.days.get(day) if calendar else None
-    off = bool(known and known["holiday"]) or day.weekday() == 6
+    # The calendar calls the Saturdays without classes holidays as well. The library has hours of their own for them.
+    free = known is not None and bool(known["holiday"]) and (day.weekday() != 5 or bool(why_off(known)))
+    off = free or day.weekday() == 6
     kind = "off" if off else "saturday" if day.weekday() == 5 else "working"
     why = ""
-    if calendar and known and known["holiday"] and day.weekday() != 6:
+    if calendar and known and free and day.weekday() != 6:
         evidence += calendar.evidence([day])
         why = f" {calendar.say(day)} [2]"
     opens, closes = hours.kinds[kind]
     called = {0: "today", 1: "tomorrow"}.get((day - today).days, f"on {say_date(day)}")
+    if asked:
+        how, at = asked
+        if how in ("till", "until", "before"):
+            enough = closes is None or at <= closes
+            said = f"{'Yes' if enough else 'No'}, the library closes at **{_say(closes)}** {called}."
+        else:
+            is_open = (closes is None or at < closes) and (opens is None or at >= opens)
+            said = f"{'Yes' if is_open else 'No'}, the library is {'open' if is_open else 'closed'} {called}"
+            said += f" at **{_say(at)}**."
+        return reply(f"{said} Its hours are {hours.say(kind)}. [1]{why}{late}")
     if (
         day == today
         and re.search(r"\b(?:now|open|closed?)\b", text)
@@ -179,6 +209,9 @@ async def _rules(db: AsyncSession, user: CurrentUser, text: str) -> Found | None
     year = re.search(r"\b\d{1,2}-[A-Z][a-z]{2}-(\d{4})\b", whole)
     said: list[str] = []
     quoted: list[str] = []
+    in_full = _ALL_RULES.search(text) and not any(
+        one.search(text) for one in (_FINE, _RENEW, _LOST, _BORROW, _CARD, _HOURS)
+    )
     if _FINE.search(text) and fine:
         said.append(f"The fine is **{rupees} per day for each book**, from the due date.")
         quoted.append(fine[0])
@@ -191,7 +224,7 @@ async def _rules(db: AsyncSession, user: CurrentUser, text: str) -> Found | None
             f" **{lost[1]} its cost**. The late fine runs until the loss is reported."
         )
         quoted.append(lost[0])
-    if not said and _BORROW.search(text) and limits:
+    if not said and (in_full or _BORROW.search(text)) and limits:
         own = {"MTECH": "PG Students", "MSC": "PG Students", "MA": "PG Students", "MSW": "PG Students"}
         kind = own.get(degree_code(user) or "", "UG Students") if user.role == "student" else "Faculty Members"
         for pattern, name in (
@@ -212,7 +245,10 @@ async def _rules(db: AsyncSession, user: CurrentUser, text: str) -> Found | None
         if fine:
             said.append(f"After that the fine is {rupees} per day for each book.")
             quoted.append(fine[0])
-    if not said and _CARD.search(text) and "Identity Card issued by the university" in whole:
+    if in_full and lost:
+        said.append(f"For a lost book you bring a new copy, or pay **{lost[1]} its cost**.")
+        quoted.append(lost[0])
+    if (in_full or (not said and _CARD.search(text))) and "Identity Card issued by the university" in whole:
         said.append(
             "Your **university ID card is your library card**. Scan it at the entrance, and show it to borrow books."
         )
@@ -227,18 +263,40 @@ async def _rules(db: AsyncSession, user: CurrentUser, text: str) -> Found | None
     return Found([source], direct=direct, choices=choices, computed=True, noted={"tool": "library"})
 
 
+_DAY_SPAN = re.compile(r"day (?:to|till|-) \w+day\b")
+_DAY = re.compile(
+    r"\b(?:(?:sun|mon|tues|wednes|thurs|fri|satur)day|today|tomorrow"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)? {MONTH})\b"
+)
+
+
+async def _with_date(db: AsyncSession, user: CurrentUser, text: str, now: datetime) -> str:
+    """ "Is the library open on pongal" with the date of that holiday."""
+    if not (named := re.search(r"\b(?:on|during|for) (?P<what>[a-z]+(?: [a-z]+){0,2})$", text)):
+        return text
+    if set(named["what"].split()) <= _FILLER or not (calendar := await calendar_service.current(db, user)):
+        return text
+    day = calendar_reader.dated(calendar, named["what"], now.date(), degree_code(user))
+    return f"{text[: named.start()]}on {day[1].day} {day[1]:%B %Y}".lower() if day else text
+
+
 async def asked_about(
     db: AsyncSession, user: CurrentUser, message: str, previous: dict[str, Any] | None, now: datetime
 ) -> Found | None:
-    text = " ".join(re.sub(r"[?!,.']", " ", message.lower()).split())
+    text = " ".join(re.sub(r"[?!,']|\.(?!\d\d)", " ", message.lower()).split())
     follows = bool(previous and previous.get("tool") == "library") and len(text.split()) <= 8
-    if not (_LIBRARY.search(text) or follows) or len(text.split()) > 16:
+    if not (_LIBRARY.search(text) or _BOOKS.search(text) or follows) or len(text.split()) > 16:
         return None
-    plain = calendar_service.WHOLE_DATE.sub(" ", text)
+    dated = await _with_date(db, user, text, now)
+    days = {found[0] for found in _DAY.finditer(text)} | ({dated} if dated != text else set())
+    if len(days) > 1 and not _DAY_SPAN.search(text):
+        return None  # Each day has its own hours, so the message is divided.
+    text = dated
+    plain = plain_words.without_clock(calendar_service.WHOLE_DATE.sub(" ", text))
     if any(word not in _FILLER and not word.isdigit() for word in re.findall(r"[a-z0-9]+", plain)):
         return None
     if found := await _rules(db, user, text):
         return found
-    if _HOURS.search(text) or calendar_service.day_named(text, now.date()):
+    if _HOURS.search(text) or calendar_service.day_named(text, now.date()) or _DAY.search(text):
         return await _when_open(db, user, text, now)
     return None

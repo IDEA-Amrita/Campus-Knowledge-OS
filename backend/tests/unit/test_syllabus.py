@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.processing.curriculum.evaluation import read_marking
 from app.processing.curriculum.parser import parse_curriculum
 from app.processing.curriculum.syllabus import NONE_STATED, prerequisites, read_syllabus
 from app.processing.pipeline import _curriculum
@@ -121,3 +122,75 @@ def test_book_lists_are_read_with_and_without_numbers():
         f"{long} Prediction. Springer.",
         "Tom Mitchell, Machine Learning.",
     ]
+
+
+HEAD = "19CSE201 ADVANCED PROGRAMMING L-T-P-C: 2-0-3-3\n"
+
+
+def test_marks_on_a_line_of_their_own_are_no_page_number():
+    page = (
+        f"{HEAD}Unit 1\nPointers\nEvaluation Pattern: 70:30\nAssessment\n20\nMidterm\n*Continuous Assessment Theory 10\n"
+        "(CAT)\n*Continuous Assessment Lab 40\n(CAL)\n30 (50\nMarks; 2\n**End Semester\nhours exam)\n"
+        "*CAT - Can be Quizzes, Assignments, and Reports\n52"
+    )
+    found = parts(read_syllabus([page], KNOWN).courses["19CSE201"])["evaluation", None]
+    assert "20" in found and "52" not in found
+    marking = read_marking("\n".join(found))
+    assert marking and marking.outside == 30
+    assert [(name, inside) for name, inside, _ in marking.parts[:3]] == [
+        ("Mid-term exam", 20),
+        ("Continuous assessment, theory", 10),
+        ("Continuous assessment, lab", 40),
+    ]
+    assert marking.parts[3][0] == "End semester exam (50 marks in 2 hours)"
+
+
+def test_an_overview_inside_a_unit_is_taught_there():
+    page = f"{HEAD}Course Overview: A first look.\nUnit 1\nServices\nOverview - system calls, processes\nUnit 2\nMemory"
+    found = parts(read_syllabus([page], KNOWN).courses["19CSE201"])
+    assert found["objectives", None] == ["A first look."]
+    assert found["unit", 1] == ["Services", "Overview - system calls, processes"]
+
+
+def test_objectives_of_every_unit_leave_what_it_teaches_in_it():
+    page = (
+        f"{HEAD}Unit 1\nLearning Objectives\nExplain vectors\nRotation and inversion\nUnit 2\nLearning Objectives\n"
+        "Recognize laws\nAmpere's law\nTextbook(s)\nA book."
+    )
+    found = parts(read_syllabus([page], KNOWN).courses["19CSE201"])
+    assert found["unit", 1] == ["Learning Objectives", "Explain vectors", "Rotation and inversion"]
+    assert found["unit", 2] == ["Learning Objectives", "Recognize laws", "Ampere's law"]
+    assert found["textbooks", None] == ["A book."]
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        ("70:30\nInternal Marks: 70\nExternal Marks: 30", [("Internal assessment", 70, 0), ("External assessment", 0, 30)]),
+        ("80:20\nAssessment Internal End semester\nCA 80\nEnd Semester 20", [("Continuous assessment", 80, 0), ("End semester exam", 0, 20)]),
+        (
+            "Periodical 1 10\nPeriodical 2 10\nContinuous Assessment (CA) - Theory 15\nContinuous Assessment (CA) - Lab 30\nEnd Semester 35",
+            [
+                ("Periodical exam 1", 10, 0),
+                ("Periodical exam 2", 10, 0),
+                ("Continuous assessment, theory", 15, 0),
+                ("Continuous assessment, lab", 30, 0),
+                ("End semester exam", 0, 35),
+            ],
+        ),
+        (
+            "Midterm 20\n*Continuous Assessment (Lab) 50\n(CAL)2\n**End Semester 30",
+            [("Mid-term exam", 20, 0), ("Continuous assessment, lab", 50, 0), ("End semester exam", 0, 30)],
+        ),
+    ],
+)  # fmt: skip
+def test_marks_in_other_layouts(printed, expected):
+    marking = read_marking(printed)
+    assert marking and marking.parts == expected
+
+
+@pytest.mark.parametrize(
+    "printed", ["50:50\nTerm Project 30\nMid-term 30\nEnd Semester 40", "Internal 70\nExternal 20"]
+)
+def test_marks_that_do_not_fit_are_left_as_printed(printed):
+    assert read_marking(printed) is None

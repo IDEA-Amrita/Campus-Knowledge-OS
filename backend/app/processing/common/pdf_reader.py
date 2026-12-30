@@ -136,6 +136,9 @@ def extract_document(path: str | Path, content_type: str | None = None, *, with_
         if pdf.page_count > max_pages:
             raise ExtractionError(f"The PDF has {pdf.page_count} pages; the limit is {max_pages}")
         for number, page in enumerate(pdf, 1):
+            if page.rotation:
+                # The words of a page that is only shown upright have places of their own, across or upside down.
+                page.remove_rotation()
             textpage, photo, content = None, None, page.get_text("text")
             if len(content.strip()) < MIN_TEXT_CHARACTERS and page.get_images():
                 if ocr and len(result.ocr_pages) < ocr_max_pages:

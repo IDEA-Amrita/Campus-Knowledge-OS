@@ -322,7 +322,7 @@ async def test_free_time_staff_and_sections(client, sign_in, db, llm):
 
     contact = await said("how can i contact the daa faculty of cse b sem 4", **cse_b, about="contact")
     assert "taught by **Dr. Velraj**" in contact["answer"] and "rao@example.edu" in contact["answer"]
-    assert "doesn't give their phone number" in contact["answer"]
+    assert "nor the intercom book gives their phone number" in contact["answer"]
     assert [source["page"] for source in contact["citations"]] == [1, 2]
 
     # The planner asked about one section and missed the slot. The words settle both.
@@ -332,9 +332,7 @@ async def test_free_time_staff_and_sections(client, sign_in, db, llm):
 
     late = await said("which session has class after 2pm", **cse_b, after="2:00", weekdays=["thursday"])
     assert "**sections B and G** [1][2] have a class on Thursday after 14:00" in late["answer"]
-    nobody = await said(
-        "which section has class after 2pm", **every, all_sections=True, after="14:00", weekdays=["friday"]
-    )
+    nobody = await said("which section of cse sem 4 has class after 2pm on friday", **every)
     assert nobody["answer"].startswith("No section of CSE semester 4 has a class on Friday after 14:00.")
 
     llm.plan = {"question": "q", "lookups": [{**cse_b, "labs_only": True}], "needs_reasoning": False}
@@ -473,7 +471,7 @@ async def test_a_course_of_another_programme_is_named(client, sign_in, llm):
     llm.plan = None  # No language model is asked.
     reply = await ask(client, await sign_in(CSE), "can i take electrical machines without circuits")
     assert "no course called electrical machines in the CSE curriculum" in reply["answer"]
-    assert "Electrical Machines (23EEE202); B.Tech EEE" in reply["answer"]
+    assert "Electrical Machines (23EEE202); B.Tech Electrical and Electronics Engineering" in reply["answer"]
     assert "no prerequisites are stated" in reply["answer"] and len(reply["citations"]) == 1
     own = "SEMESTER V\n23CSE335 Block Chain and its Applications 3 0 0 3\n23CSE336 Secure Networks 3 0 0 3"
     await ready(client, admin, pdf([own]), title="B.Tech CSE new", regulation_year="2024")
@@ -883,6 +881,7 @@ async def test_a_refusal_names_related_pages_and_no_made_up_number(client, sign_
     monkeypatch.setattr(chat_service, "CLOSE_SIMILARITY", 0.35)
     admin = await sign_in(ADMIN)
     await ready(client, admin, pdf(["Mess committee\nThe mess committee meets monthly."]), doc_type="campus")
+    llm.plan = {"question": "mess committee menu", "lookups": [{"tool": "search", "query": "mess committee menu"}]}
     llm.answer = "NOT_FOUND: The menu isn't stated. Call 9876543210."
     reply = await ask(client, admin, "mess committee menu")
     assert reply["abstained"] and len(reply["citations"]) == 1
@@ -942,10 +941,13 @@ async def test_a_page_named_in_the_question_is_quoted_when_no_model_is_free(clie
     await ready(client, admin, page, doc_type="campus", title="University Bus Routes")
 
     class Busy:
+        async def generate_json(self, *_, **__):
+            raise LLMUnavailable
+
         def stream_text(self, *_, **__):
             raise LLMUnavailable
 
-    monkeypatch.setattr(chat_service, "get_llm", Busy)
+    monkeypatch.setattr(chat_service, "get_llm", lambda fast=False: Busy())
     reply = await ask(client, admin, "bus timing from palakkad morning")
     assert "word for word" in reply["answer"] and "7:15" in reply["answer"]
 

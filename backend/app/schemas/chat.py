@@ -83,11 +83,15 @@ class Lookup(BaseModel):
     @field_validator("after", "at", "before", mode="before")
     @classmethod
     def clock(cls, value: Any) -> str | None:
-        found = re.match(r"\s*(\d{1,2})(?:[:.](\d{2}))?", str(value or ""))
+        found = re.match(r"\s*(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?", str(value or "").lower())
         if not found or int(found[1]) > 23 or int(found[2] or 0) > 59:
             return None
-        # Classes run from 8 to 18:15, so 2:00 is in the afternoon.
-        return f"{int(found[1]) + (12 if int(found[1]) < 8 else 0):02}:{found[2] or '00'}"
+        hour = int(found[1])
+        if found[3] and hour <= 12:
+            hour = hour % 12 + (12 if found[3] == "p" else 0)
+        elif hour < 8:  # Classes run from 8 to 18:15, so 2:00 is in the afternoon.
+            hour += 12
+        return f"{hour:02}:{found[2] or '00'}"
 
     @field_validator("weekdays", "labs_only", "free", "all_sections", mode="before")
     @classmethod
@@ -178,6 +182,8 @@ class Answer(BaseModel):
     confidence: Literal["high", "medium", "low"] | None = None
     suggestions: list[str] = Field(default_factory=list)
     lookups: list[dict[str, Any]] = Field(default_factory=list)
+    # The question in full, as it was understood. The next message may lean on it, such as "and on friday".
+    asked: str | None = None
     # The past questions that are listed, in their order, for "answer the second one".
     questions: list[str] = Field(default_factory=list)
     # What the reader can ask Gemini in their own account while our models are at their limit. Only for solving and

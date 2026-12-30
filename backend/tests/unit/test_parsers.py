@@ -8,6 +8,7 @@ import pymupdf
 from app.processing.common.names import person_name
 from app.processing.common.pdf_reader import ExtractionError, _course_codes, _whitened, extract_document
 from app.processing.curriculum.parser import parse_curriculum
+from app.processing.pyq.lines import read_lines
 from app.processing.notices.candidates import notice_candidates
 from app.processing.common.tables import _is_noise, _scan_grid, page_with_tables, scan_with_table, table_lines
 from app.processing.common.text_dates import check_dates, find_dates
@@ -382,6 +383,24 @@ class ExtractionTests(unittest.TestCase):
             for path in (damaged, blank):
                 with self.subTest(path=path.name), self.assertRaises(ExtractionError):
                     extract_document(path, "application/pdf")
+
+
+    def test_a_page_that_was_scanned_sideways_reads_like_any_other(self):
+        said = ["First line of the page", "Second line with words", "Third line at the end"]
+        for turned in (0, 90, 180, 270):
+            across = turned in (90, 270)
+            with self.subTest(turned), tempfile.TemporaryDirectory() as folder, pymupdf.open() as pdf:
+                page = pdf.new_page(width=842 if across else 595, height=595 if across else 842)
+                page.set_rotation(turned)
+                for number, line in enumerate(said):
+                    page.insert_text(pymupdf.Point(72, 72 + 30 * number) * page.derotation_matrix, line, rotate=turned)
+                path = Path(folder) / "turned.pdf"
+                pdf.save(path)
+                read = extract_document(path, "application/pdf", with_layout=True)
+                self.assertEqual(read.rows[0].splitlines(), said)
+                self.assertEqual(read.layout[0].splitlines(), said)
+                lines = read_lines(path, "application/pdf", 0).lines
+                self.assertEqual([line.text for line in lines], said)
 
 
 class NoticeParserTests(unittest.TestCase):

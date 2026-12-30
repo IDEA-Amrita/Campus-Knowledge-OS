@@ -3,7 +3,9 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from difflib import SequenceMatcher
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -12,9 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import CampusChunk, Document
 from app.schemas.auth import CurrentUser
 from app.services import advisor_service, teacher_service
-from app.services.lookup_service import Found, evidence_from, listed
+from app.services.lookup_service import Found, evidence_from, listed, shifted
 from app.services.rbac import reader_scope
 from app.services.search_service import Evidence
+from app.services.timetable_service import INDIA
 
 INTERCOM = "intercom"
 MOST = 8
@@ -97,6 +100,7 @@ _CONTACT = re.compile(
 )
 _PHONE = re.compile(r"\b(?:intercom|extension|ext|land ?line|telephone|phones?|mobile|contacts?|call|numbers?)\b")
 _MAIL = re.compile(r"\be-?mails?\b|\bmails?(?: ids?)?\b")
+SITS = re.compile(r"\b(?:cabins?|seats?|sits?|sitting|office)\b")
 _CABIN = re.compile(r"\b(?:cabins?|rooms?|seat|sits?|sitting|office)\b")
 _TEACHES = re.compile(r"\b(?:subjects?|courses?|teach(?:es|ing)?|handl(?:es|e|ing)|takes?|taking)\b")
 _WHO = re.compile(r"\bwho(?:'?s| is| are)?\b|\babout\b|\bdetails?\b|\bprofile\b|\bdepartment\b|\bdesignation\b")
@@ -135,6 +139,15 @@ class Someone:
     looks_after: list[advisor_service.Listed] = field(default_factory=list)
 
 
+def _people_on(line: str) -> list[str]:
+    """Everybody whom a line names. Teachers who share a room have one extension."""
+    parts = re.split(r"(?i)[,&/]|(?=\b(?:dr|mr|mrs|ms|prof)\b)", line.split(" | ")[0])
+    named = [
+        " ".join(part.split()).strip(" -") for part in parts if re.match(r"(?i)\s*(?:dr|mr|mrs|ms|prof|br)\b", part)
+    ]
+    return [name for name in named if not re.search(r"(?i)\b(?:cabin|room|lab|office|chair\w*|director|head)\b", name)]
+
+
 async def _intercom(db: AsyncSession, user: CurrentUser) -> list[Line]:
     rows = await db.execute(
         select(CampusChunk.content, CampusChunk.page_number, Document)
@@ -150,7 +163,7 @@ async def _intercom(db: AsyncSession, user: CurrentUser) -> list[Line]:
 
 
 async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Found | None:
-    text = " ".join(re.sub(r"[?!,;:()\"]+", " ", message.lower().replace("\u2019", "'")).split()).strip(" .")
+    text = " ".join(re.sub(r"[?!,;()\"]+|:(?!\d\d)", " ", message.lower().replace("\u2019", "'")).split()).strip(" .")
     if (
         not text
         or len(text.split()) > 12
@@ -160,6 +173,8 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
     text = re.sub(r"\bhow (?:to|do|can) (?:i |we )?(?:contact|call|reach|find)\b", "contact", text)
     if re.search(r"\bhow\b", text):
         return None
+    if found := await _own_teacher(db, user, text):
+        return found
     return await _holder(db, user, text) or await _person(db, user, text) or await _office(db, user, text)
 
 
@@ -208,12 +223,56 @@ async def _holder(db: AsyncSession, user: CurrentUser, text: str) -> Found | Non
     return None
 
 
+# When a person is free, and what else is asked with it.
+_FREE_WHEN = re.compile(
+    r"\b(?:free|available|availability|busy|class(?:es)?|time ?tables?|schedule|slots?|hours?|timings?|time|when|now"
+    r"|right"
+    r"|currently|moment|today|tomorrow|(?:sun|mon|tues|wednes|thurs|fri|satur)days?|this|next|week|after|before|till|until"
+    r"|\d+(?:[:.]\d+)?|am|pm|meet|have|has|had|having|there|if|been|busy|see|morning|afternoon|evening|lunch)\b"
+)
+
+
+async def role_hours(db: AsyncSession, user: CurrentUser, message: str, today: date) -> Found | None:
+    """ "Is the hod of ece free now": the intercom book names them, and the class timetables have their classes."""
+    text = " ".join(re.sub(r"[?!,]", " ", message.lower().replace("\u2019", "'").replace("'s ", " ")).split())
+    if len(text.split()) > 14 or not teacher_service.asks_hours(text):
+        return None
+    called = next((one[3] for one in _ROLES if re.search(rf"\b(?:{one[0]})\b", text)), None)
+    held = await _holder(db, user, " ".join(_FREE_WHEN.sub(" ", text).split())) if called else None
+    if held is None or held.direct is None:
+        return None
+    names = re.findall(r"^((?:Dr|Mr|Ms|Mrs|Prof|Br)\b[^|,\n]*)", held.evidence[0].content, re.M)
+    if not names or "doesn't name" in held.direct:
+        held.direct = f"I can't tell when they are free. {held.direct}"
+        return held
+    name = names[0].strip()
+    wanted = await teacher_service.hours_of(db, user, name, message, today)
+    if wanted is None or not wanted.direct:
+        held.direct = f"The class timetables don't name {name}, so I can't tell when they are free.\n\n{held.direct}"
+        return held
+    first = f"The campus intercom book names **{name}** as the {called}. [1] In the class timetables:"
+    wanted.direct = f"{first}\n\n{shifted(wanted.direct, 1)}"
+    wanted.evidence = [held.evidence[0], *wanted.evidence]
+    return wanted
+
+
 BOOK = "From the campus intercom address book:"
 _HAS_ROOM = re.compile(r"\b(?:office|reception|cell|section|counter|desk)\b")
 
 
 def _stem(word: str) -> str:
     return re.sub(r"(?:ies|y|ian|s)$", "", word) if len(word) > 4 else word
+
+
+async def lines_of(db: AsyncSession, user: CurrentUser, words: str) -> list[Line]:
+    """The lines of the intercom book with all of some words, the offices first."""
+    wanted = {_stem(word) for word in words.split()}
+    found = [
+        one
+        for one in await _intercom(db, user)
+        if wanted <= {_stem(word) for word in re.findall(r"[a-z0-9]+", one[0].lower())}
+    ]
+    return sorted(found, key=lambda one: ("office" not in one[0].lower(), len(one[0])))
 
 
 async def _office(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
@@ -261,12 +320,10 @@ def _close(word: str, known: Iterable[str]) -> str | None:
     return ranked[1] if ranked[0] >= teacher_service.SIMILAR else None
 
 
-async def _person(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
-    """ "Who is Asha Rao", "velraj sir cabin" and a name alone."""
-    said = [word for word in re.findall(r"[a-z]+", text.replace("'s", "")) if word not in _FILLER]
-    long, short = {word for word in said if len(word) > 2}, {word for word in said if len(word) <= 2}
-    if not long or len(said) > 5:
-        return None
+async def _everybody(db: AsyncSession, user: CurrentUser) -> dict[frozenset[str], list[Someone]]:
+    """Everyone in the timetables, the advisor lists and the intercom book, by the long words of their names."""
+    if (known := db.info.get(("people", user.id))) is not None:
+        return cast(dict[frozenset[str], list[Someone]], known)
     people: dict[frozenset[str], list[Someone]] = {}
 
     def add(name: str) -> Someone:
@@ -285,8 +342,104 @@ async def _person(db: AsyncSession, user: CurrentUser, text: str) -> Found | Non
     for row, document in await advisor_service.everyone(db, user):
         add(row["name"]).looks_after.append((row, document))
     for line in await _intercom(db, user):
-        if re.match(r"(?:Dr|Mr|Ms|Mrs|Prof|Br)\b", line[0]):
-            add(line[0]).lines.append(line)
+        for name in _people_on(line[0]):
+            add(name).lines.append(line)
+    people.pop(frozenset(), None)
+    db.info["people", user.id] = people
+    return people
+
+
+@dataclass
+class Reached:
+    """How somebody can be reached, with the pages that say so."""
+
+    mails: list[tuple[str, Document, int]] = field(default_factory=list)
+    phones: list[Line] = field(default_factory=list)
+
+
+async def reached(db: AsyncSession, user: CurrentUser, name: str) -> Reached:
+    """The e-mail addresses and extensions that the lists give for one teacher."""
+    words, letters = _name_words(name)
+    same = (await _everybody(db, user)).get(words, [])
+    someone = next((one for one in same if not one.initials or not letters or one.initials == letters), None)
+    if someone is None or not words:
+        return Reached()
+    mails = {row["email"]: (row["email"], document, row["page"]) for row, document in someone.looks_after}
+    return Reached([mail for email, mail in mails.items() if email], someone.lines)
+
+
+def number_on(line: str) -> str:
+    """ "extension 5795, 0422 2685795" of a line of the intercom book."""
+    told = [part.strip() for part in line.split(" | ")[1:] if re.match(r"\s*(?:extension\b|[\d\s/&,-]+$)", part)]
+    return ", ".join(told) + (" (shared room)" if len(_people_on(line)) > 1 else "")
+
+
+_NOT_GIVEN = "The timetable doesn't give their phone number or email."
+
+
+_WANTS_PHONE = re.compile(r"\b(?:phone|mobile|numbers?|extension|call|cell)\b")
+
+
+async def _with_phones(db: AsyncSession, user: CurrentUser, found: Found) -> Found:
+    """The advisor lists print mail addresses. The intercom book may have an extension."""
+    lines = []
+    for name in dict.fromkeys(re.findall(r"\*\*([^*]+)\*\*", found.direct or "")):
+        for line, document, page in (await reached(db, user, name)).phones[:2]:
+            found.evidence.append(evidence_from(document, page, "Intercom", line))
+            lines.append(f"- {name}: {number_on(line)} [{len(found.evidence)}]")
+    said = "In the intercom book:\n\n" + "\n".join(lines) if lines else "The intercom book has no number for them."
+    found.direct = f"{found.direct}\n\n{said}"
+    return found
+
+
+async def with_contacts(db: AsyncSession, user: CurrentUser, found: Found, message: str) -> Found:
+    """The answer to "my os teacher email" with what the other lists have about that teacher."""
+    if found.direct and SITS.search(message.lower()):
+        found.direct = f"The records don't say where they sit. {found.direct}"
+    if found.direct and "class advisors are" in found.direct and _WANTS_PHONE.search(message.lower()):
+        return await _with_phones(db, user, found)
+    if not found.direct or _NOT_GIVEN not in found.direct:
+        return found
+    said = []
+    for name in re.findall(r"\*\*([^*]+)\*\*", found.direct.split(_NOT_GIVEN)[0])[:3]:
+        known = await reached(db, user, name)
+        for email, document, page in known.mails:
+            found.evidence.append(evidence_from(document, page, "Class advisors", f"{name}: {email}"))
+            said.append(f"{name}: {email} [{len(found.evidence)}]")
+        for line, document, page in known.phones[:2]:
+            found.evidence.append(evidence_from(document, page, "Intercom", line))
+            said.append(f"{name}, in the intercom book: {number_on(line)} [{len(found.evidence)}]")
+    instead = "\n".join(f"- {one}" for one in said) or (
+        "Neither the timetable, the advisor list nor the intercom book gives their phone number or e-mail address."
+    )
+    found.direct = found.direct.replace(_NOT_GIVEN, instead)
+    return found
+
+
+async def _own_teacher(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "My os teacher email" and "cabin of my daa sir": the name stands in the timetable of the reader's class."""
+    named = teacher_service.OF_COURSE.search(text)
+    if named is None or not (_CONTACT.search(text) or _CABIN.search(text)):
+        return None
+    rest = f"{text[: named.start()]} {text[named.end() :]}"
+    if set(re.findall(r"[a-z]+", rest)) - _FILLER:
+        return None
+    teacher = await teacher_service.of_own_course(db, user, text, datetime.now(INDIA).date())
+    if teacher is None:
+        return None
+    words, letters = _name_words(teacher.name)
+    same = (await _everybody(db, user)).get(words, [])
+    someone = next((one for one in same if not one.initials or not letters or one.initials == letters), None)
+    return _profile(someone, text) if someone else None
+
+
+async def _person(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "Who is Asha Rao", "velraj sir cabin" and a name alone."""
+    said = [word for word in re.findall(r"[a-z]+", text.replace("'s", "")) if word not in _FILLER]
+    long, short = {word for word in said if len(word) > 2}, {word for word in said if len(word) <= 2}
+    if not long or len(said) > 5:
+        return None
+    people = await _everybody(db, user)
     known = {word for words in people for word in words}
     cue = bool(_WHO.search(text) or _CONTACT.search(text) or _CABIN.search(text) or _TEACHES.search(text))
     cue = cue or re.search(r"\b(?:dr|mr|mrs|ms|prof|sir|mam|madam)\b", text) is not None
@@ -346,8 +499,10 @@ def _profile(person: Someone, text: str) -> Found:
     for email, (row, document) in mails.items():
         lines.append(f"- E-mail: {email} {source(document, row['page'], 'Class advisors', email)}")
     for line, document, page in person.lines[:3]:
-        about = ", ".join(line.split(" | ")[0].split(",")[1:]).strip()
-        rest = ", ".join(filter(None, [about, *line.split(" | ")[1:]]))
+        shared = len(_people_on(line)) > 1
+        about = "" if shared else ", ".join(line.split(" | ")[0].split(",")[1:]).strip()
+        rest = ", ".join(filter(None, [about, *(part.strip(" .") for part in line.split(" | ")[1:])]))
+        rest += ", a room shared with other teachers" if shared else ""
         lines.append(f"- In the intercom book: {rest} {source(document, page, 'Intercom', line)}")
     unknown = []
     if _CABIN.search(text) and not any("cabin" in line.lower() for line, _, _ in person.lines):

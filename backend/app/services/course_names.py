@@ -4,8 +4,9 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CurriculumCourse, Document
@@ -91,6 +92,39 @@ def _stem(word: str) -> str:
 
 async def courses_of(db: AsyncSession, user: CurrentUser, programme: str | None) -> list[Course]:
     """The courses of one programme, or of all of them, as far as the reader may see them."""
+    if (known := db.info.get(("courses", user.id, programme))) is None:
+        known = db.info["courses", user.id, programme] = await _courses_of(db, user, programme)
+    return cast(list[Course], known)
+
+
+_AROUND_AND = re.compile(r"([\w'-]+) (?:and|&|of) (?=([\w'-]+))")
+
+
+def around_and(name: str) -> list[tuple[str, str]]:
+    return _AROUND_AND.findall(name.lower())
+
+
+async def joined_words(db: AsyncSession, user: CurrentUser, message: str) -> set[tuple[str, str]]:
+    """The words around the "and" and the "of" of course titles: "design" and "analysis". For the courses of another
+    programme the whole title has to be in the message."""
+    text = " ".join(message.lower().replace("&", " and ").split())
+    if not re.search(r" (?:and|n|nd) |,", text):
+        return set()
+    known = await courses_of(db, user, user.department_code) if user.department_code else []
+    own = {course.plain: course.name for course in known}
+    plain = func.replace(func.lower(CurriculumCourse.course_name), "&", "and")
+    others = await db.scalars(
+        select(CurriculumCourse.course_name)
+        .where(plain.like("% and %"), literal(text).like(func.concat("%", plain, "%")))
+        .distinct()
+        .limit(50)
+    )
+    # "Machine learning and artificial intelligence" is one course elsewhere, and two for those who have each of them.
+    joined = [name for name in others if not all(part in own for part in _plain(name).split(" and ", 1))]
+    return {pair for name in [*own.values(), *joined] for pair in around_and(name)}
+
+
+async def _courses_of(db: AsyncSession, user: CurrentUser, programme: str | None) -> list[Course]:
     item = CurriculumCourse
     query = (
         select(
@@ -137,7 +171,8 @@ def meant(found: Sequence[Course], regulation: str | None, semester: int | None)
 
     def rank(course: Course) -> tuple[bool, bool, bool, int]:
         # A course for other branches has the same name as the one the reader takes.
-        return course.regulation != regulation, course.semester != semester, course.elective, course.semester or 99
+        other = semester is not None and course.semester != semester
+        return course.regulation != regulation, other, course.elective, course.semester or 99
 
     newest = max((course.regulation for course in found), default="")
     if regulation not in {course.regulation for course in found}:

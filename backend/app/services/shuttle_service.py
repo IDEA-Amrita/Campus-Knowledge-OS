@@ -31,7 +31,9 @@ _WORDS = set(
     run runs running schedule service start starts stop stops there time timetable timing timings today tomorrow travel
     upcoming when am pm o clock no not many still got be boarding stopping points pass passes via between""".split()
 )
-_SUNDAY = re.compile(r"\b(?:sun(?:day)?s?|holidays?|weekends?|sat(?:urday)?s?)\b")
+_SUNDAY = re.compile(
+    r"\b(?:(?:sun|mon|tues|wednes|thurs|fri|satur)days?|sun|sat|holidays?|week ?(?:ends?|days?)|every ?day|daily)\b"
+)
 
 
 @dataclass

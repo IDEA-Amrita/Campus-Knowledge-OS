@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Document
 from app.processing.campus.calendar import say_date
-from app.processing.common.text_dates import find_dates
+from app.processing.common.text_dates import MONTH, find_dates
 from app.schemas.auth import CurrentUser
-from app.services import calendar_reader
+from app.services import calendar_days, calendar_reader
 from app.services.calendar_days import Calendar, group_of
-from app.services.calendar_reader import MONTH, NUMBER, WHOLE_DATE, day_named
+from app.services.calendar_reader import NUMBER, WHOLE_DATE, day_named
 from app.services.lookup_service import DAYS, Found, shifted
 from app.services.rbac import reader_scope
 from app.services.search_service import Evidence
@@ -50,10 +50,22 @@ async def current(db: AsyncSession, user: CurrentUser) -> Calendar | None:
     return Calendar(document, {date.fromisoformat(day["date"]): day for day in found}) if document and found else None
 
 
+# "Day after tomorrow" and "the day after friday".
+_BESIDE = re.compile(
+    r"\b(?:on )?(?:the )?day (?P<side>after|before) (?P<day>tomorrow|yesterday|today|(?:sun|mon|tues|wednes|thurs"
+    r"|fri|satur)day)\b"
+)
+
+
 def with_weekday(message: str, today: date) -> str:
     """ "Classes on 28 december" asks for the classes of that weekday."""
     if re.search(r"\bexams?\b", message.lower()) or not _LESSONS.search(message.lower()):
         return message
+    if beside := _BESIDE.search(message.lower()):
+        near = day_named(beside["day"], today) or calendar_reader.weekday_named(beside["day"], today)
+        if near:
+            other = near + timedelta(1 if beside["side"] == "after" else -1)
+            return _BESIDE.sub(f"on {other:%A}".lower(), message.lower(), count=1)
     day = day_named(message, today) if WHOLE_DATE.search(message.lower()) else None
     return WHOLE_DATE.sub(f"{day:%A}".lower(), message.lower(), count=1) if day else message
 
@@ -127,6 +139,11 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str, now: da
     return calendar_reader.answer(calendar, message, now, group_of(user.batch_year, now.date())) if calendar else None
 
 
+_A_DATE = re.compile(
+    rf"\b\d{{1,2}}(?:st|nd|rd|th)? (?:of )?{MONTH}|{MONTH} \d{{1,2}}\b|\b\d{{1,2}}[/.-]\d{{1,2}}\b", re.I
+)
+
+
 async def for_class(
     db: AsyncSession, user: CurrentUser, message: str, today: date, weekdays: Sequence[str]
 ) -> tuple[date, Calendar, bool] | None:
@@ -145,7 +162,8 @@ async def for_class(
     known = calendar.days[day]
     group = group_of(user.batch_year, today)
     over = bool(group and calendar.counts and group not in (known.get("classes") or {}))
-    special = known["holiday"] or known["notes"] or over or (not loose and _IS_IT_OPEN.search(text))
+    asked = _IS_IT_OPEN.search(text) or _A_DATE.search(text)  # "Classes on 8 march" is told which day that is.
+    special = known["holiday"] or known["notes"] or over or (not loose and asked)
     return (day, calendar, loose) if special else None
 
 
@@ -168,8 +186,15 @@ def add_to(
         return found
     mark = "".join(f"[{number}]" for number in range(first, first + len(sources)))
     if loose:
-        # "Friday timetable" means every Friday. What is special about the coming one is worth a line.
-        found.direct = f"{found.direct}\n\nThis coming {day:%A}: {said} {mark}"
+        # "Friday timetable" means every Friday. What is special about the coming one is worth a line, and when it is
+        # off, that is what counts most.
+        coming = f"{said} {mark}"
+        found.direct = f"{coming} On other {day:%A}s:\n\n{found.direct}" if off else f"{found.direct}\n\n{coming}"
+        return found
+    if classes and calendar_days.NO_CLASSES in said:
+        # After the last class day, the week of the timetable doesn't count any more.
+        found.evidence = sources
+        found.direct = f"{said} {''.join(f'[{number}]' for number in range(1, len(sources) + 1))}"
         return found
     regular = " The regular timetable for that weekday is:" if classes and off else ""
     found.direct = f"{said} {mark}{regular}\n\n{found.direct}"

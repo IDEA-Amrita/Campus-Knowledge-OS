@@ -11,9 +11,10 @@ from sqlalchemy.orm import defer
 
 from app.models import CurriculumChunk, CurriculumCourse, Document
 from app.schemas.auth import CurrentUser
-from app.services.lookup_service import Found, evidence_from, programme_titles
-from app.services.programmes import match_programme
+from app.services.lookup_service import DAYS, Found, evidence_from, programme_titles
+from app.services.programmes import called, match_programme
 from app.services.rbac import reader_scope
+from app.services.timetable_service import Week, span, table
 
 _MARK = r"^\s*\*{0,3}\s*"
 _NOTES = {
@@ -71,7 +72,7 @@ async def _curriculum(
         for kind, note in notes_in(passage.content).items():
             if len(note) > len(notes.get(kind, (0, ""))[1]):
                 notes[kind] = (passage.page_number, note)
-    return document, f"{code} {regulation}", notes
+    return document, f"{called(code, titles)} {regulation}", notes
 
 
 def _places(document: Document, kind: str | None, number: int | None) -> list[tuple[int, dict[str, Any]]]:
@@ -90,6 +91,28 @@ def _places(document: Document, kind: str | None, number: int | None) -> list[tu
                 )
                 found.append((int(semester), {**row, "name": name.partition(" (")[0].strip("*# ")}))
     return found
+
+
+_ELECTIVE = re.compile(r"\belective\b|^(?:PE|FE|OE|HE) ?-?\d", re.IGNORECASE)
+
+
+def in_the_week(week: Week) -> Found:
+    """The elective places of one class timetable."""
+    held = [item for item in week.classes if _ELECTIVE.search(item.title)]
+    if not held:
+        text = f"The timetable of {week.who} has no elective. [1]"
+        return Found(week.sources([], [text]), direct=text, settled=True, computed=True)
+    rows, last = [], -1
+    for item in held:
+        rows.append([f"**{DAYS[item.weekday]}**" if item.weekday != last else "", span(item), week.name(item)])
+        rows[-1].append(item.room or "\u2013")
+        last = item.weekday
+    sources = week.sources(held, list(map(week.line, held)))
+    marks = "".join(f"[{number}]" for number in range(1, len(sources) + 1))
+    lines = [f"{week.who} has these elective classes: {marks}", "", *table(["Day", "Time", "Class", "Room"], rows)]
+    lines += ["", "The timetable is the one of the whole class, so it doesn't say which elective each student chose."]
+    lines += ["Ask for the electives of your programme to see what can be chosen."]
+    return Found(sources, direct="\n".join(lines), settled=True, computed=True)
 
 
 async def places(
@@ -126,9 +149,37 @@ async def places(
             page, note = notes[one]
             evidence.append(evidence_from(document, page, "Notes on electives", note))
             said += ["", f"The curriculum says: {note}. [{len(evidence)}]"]
-    code = name.partition(" ")[0]
+    code = name.rpartition(" ")[0]
     choices = [f"{one.capitalize()} electives of {code}" for one in ([kind] if kind else ["professional", "free"])]
     return Found(evidence, "\n".join(said), settled=True, computed=True, choices=choices)
+
+
+async def kinds(db: AsyncSession, user: CurrentUser, programme: str | None) -> Found | None:
+    """ "Difference between professional elective and free elective"."""
+    curriculum = await _curriculum(db, user, programme)
+    if curriculum is None:
+        return None
+    document, name, notes = curriculum
+    evidence, said, rows = [], [], []
+    for kind in ("professional", "free"):
+        if kind not in notes or not (held := _places(document, kind, None)):
+            return None
+        page, note = notes[kind]
+        evidence.append(evidence_from(document, page, "Notes on electives", note))
+        said.append(f"- **{kind.capitalize()} electives.** The curriculum says: {note}. [{len(evidence)}]")
+        lines = [f"Semester {semester}: {row['name']}, {row['credits']} credits" for semester, row in held]
+        evidence.append(evidence_from(document, held[0][1]["page"], "Course list", f"{name}\n" + "\n".join(lines)))
+        when = ", ".join(dict.fromkeys(str(semester) for semester, _ in held))
+        credits = sum(int(float(row["credits"] or 0)) for _, row in held)
+        rows.append(f"| {kind.capitalize()} | {len(held)} [{len(evidence)}] | {when} | {credits} |")
+    opening = (
+        "You choose both yourself. **Professional electives** go deeper into your own field, and **free electives**"
+        f" are for other interests. In {name}:"
+    )
+    table = ["| Elective | Places | Semesters | Credits in all |", "|---|---|---|---|", *rows]
+    code = name.rpartition(" ")[0]
+    choices = [f"Professional electives of {code}", f"Free electives of {code}"]
+    return Found(evidence, "\n".join([opening, "", *said, "", *table]), settled=True, computed=True, choices=choices)
 
 
 async def nptel(db: AsyncSession, user: CurrentUser, programme: str | None) -> Found | None:

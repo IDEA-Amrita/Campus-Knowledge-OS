@@ -11,6 +11,7 @@ from arq.connections import RedisSettings
 from app.api.v1.health import WORKER_HEARTBEAT
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.services import vocabulary
 from app.services.document_service import close_pool, requeue_waiting, scan_inbox, summarise_waiting
 from app.services.mail_service import check_mail
 from app.services.sync_service import sync_if_due
@@ -47,6 +48,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         asyncio.create_task(every(120, summarise_waiting, ctx)),
         asyncio.create_task(every(30, sync_if_due, ctx)),
         asyncio.create_task(every(30, check_mail, ctx)),
+        asyncio.create_task(every(6 * 3600, vocabulary.count, ctx)),
     ]
 
 

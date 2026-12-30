@@ -146,7 +146,10 @@ FRIDAY = date(2026, 12, 25)
         ("am i free at 3", {"at": "15:00", "free": True}),
         ("which sec has class in 5th hour wed", {"slot": 5, "all_sections": True, "weekdays": ["wednesday"]}),
         ("which ece sem 4 sections have labs", {"all_sections": True}),
-        ("i mean which session after 2pm", {"all_sections": True, "weekdays": ["friday"], "semester": 4}),
+        (
+            "i mean which session after 2pm",
+            {"all_sections": True, "weekdays": ["friday"], "semester": 4, "after": "14:00"},
+        ),
         ("free elective timings", {}),
     ],
 )

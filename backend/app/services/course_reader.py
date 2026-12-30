@@ -6,7 +6,8 @@ can be anything, and there the papers have to confirm it. What is not understood
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -14,7 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
-from app.services import course_names, elective_facts, exam_facts, paper_facts, pyq_service, syllabus_facts
+from app.services import (
+    course_names,
+    elective_facts,
+    exam_facts,
+    paper_facts,
+    pyq_service,
+    syllabus_facts,
+    timetable_service,
+)
 from app.services.course_names import CODE, Course
 from app.services.lookup_service import (
     Found,
@@ -34,6 +43,7 @@ _OTHER = re.compile(
     r"|tough(?= (?:is|subject|course))|worth|useful|better|holiday|attendance|cgpa|sgpa|fees?)\b"
     r"|\b(?:should|can|may) i\b(?! (?:study|focus|concentrate|learn|read|prepare|revise|know))"
 )
+_NO_CURRICULUM = re.compile(r"\b(?:mba|mca|bca|bba|b\.?com|ph\.?d|llb|mbbs|bds|b\.?arch|b\.?ed)\b")
 _NOUN = r"(?:questions?|qns?|qs|pyqs?|qps?|papers?|problems)"
 _PAPER = re.compile(
     rf"\b(?:(?:previous|prev|past|last|old)[\s-]*(?:years?'?s?|sems?|semesters?)?[\s-]*)?"
@@ -50,6 +60,8 @@ _SUPPLY = re.compile(
     r"\b(?:suppl(?:y|ement[a-z]*|ies|i|is)|arrears?|backlogs?|re-?exams?)(?: (?:exams?|papers?|tests?))?\b"
 )
 _EXAM = re.compile(r"\bexam(?:ination)?s?\b|\btests?\b")
+# Nothing was posted for it when the message gets here, and the papers are of the bigger exams.
+_SMALL_EXAM = re.compile(r"\b(?:quiz(?:zes)?|vivas?|evaluations?|evals?|assignments?)(?: \d)?\b")
 _COURSE_CUE = re.compile(
     r"\b(?:syllabus|syllabi|credits?|l-?t-?p(?:-?c)?|ltpc?|subjects?|courses?|curriculum|curricula|pre-?\s?req\w*|books?"
     r"|text ?books?|references?|outcomes?|objectives?|evaluat\w+|assess\w+|internals?|externals?|marks?|codes?|core"
@@ -121,6 +133,11 @@ _IN_THE_WEEK = re.compile(
 )
 _STUDIED = re.compile(r"\b(?:study|studied|learn|learned|taught|registered|required|earn|earned)\b")
 _WHAT_IS = re.compile(r"\b(?:what(?:'?s| is| are)?|about|details?|describe|info(?:rmation)?)\b")
+# "What is os about", which the timetable and a lesson don't answer.
+_WHAT_IT_COVERS = re.compile(
+    r"^what(?:'?s| is| are)? .+ about$|^what (?:do|will|would|can) (?:i|we|you) (?:learn|study) (?:in|from) "
+    r"|^what (?:all )?(?:does|do|will) .+ (?:cover|contain|include|deal with)$|^what (?:is|are) (?:taught|covered) in "
+)
 # Courses that no textbook explains: values, life skills and village projects. "What is os" wants a lesson instead.
 _OF_THE_CAMPUS = re.compile(r"\d{2}(?:ADM|AVP|CUL|LIV|LSE|SSK|HUM)\d")
 _WITH_ANSWERS = re.compile(
@@ -169,6 +186,14 @@ _ELECTIVES = re.compile(
     r"\b(?P<kind>free|open|professional|humanities|management) electives?\b(?: (?P<number>[1-6]|vi|iv|v|iii|ii|i)\b)?"
     r"|\belectives\b"
 )
+_MY_ELECTIVES = re.compile(
+    r"^(?:(?:which|what|when|where)(?:'s| is| are| all)? )?(?:my|our) electives?"
+    r"(?: (?:class(?:es)?|timings?|rooms?|slots?|hours?|time))?(?: (?:this|now|current)(?: sem\w*)?)?$"
+    r"|^electives? (?:class(?:es)?|timings?|rooms?|slots?|hours?|time)$"
+    r"|\belectives? (?:am i|are we|do i|do we|i|we)(?: am| are)? (?:have|having|doing|taking|studying|got)\b(?! to\b)"
+    r"(?!.*\b(?:next|sem\w* \d|\d\w* sem))"
+)
+_APART = re.compile(r"\b(?:differences?(?: between)?|differ|compare|vs|versus|same|or|mean(?:s|t|ing)?)\b")
 _NPTEL = re.compile(r"\bnptel\b")
 _CHOSEN = re.compile(r"\b(?:compulsory|mandatory|optional|necessary|required|must|need|choice)\b")
 _FILLER = frozenset(
@@ -239,14 +264,20 @@ async def read(
     text = " ".join(text.split()).strip(" .")
     if not text or len(text.split()) > 18:
         return None
-    if (_ELECTIVES.search(text) or _NPTEL.search(text)) and not (_PAPER.search(text) or _EXAM.search(text)):
+    electives = _ELECTIVES.search(text) or _NPTEL.search(text) or _MY_ELECTIVES.search(text)
+    if electives and not (_PAPER.search(text) or _EXAM.search(text)):
         return await _electives(db, _Asked(text, text, today, user))
-    if _OTHER.search(text):
+    if _OTHER.search(text) or len({year_of_study(one[0]) for one in YEAR.finditer(text)}) > 1:
         return None
+    if (absent := _NO_CURRICULUM.search(text)) and _COURSE_CUE.search(text) and not _PAPER.search(text):
+        said = f"No curriculum of the {absent[0].replace('.', '').upper().replace('PHD', 'Ph.D.')} has been added"
+        return Found(missing=f"{said}. I have those of the B.Tech, M.Tech, B.Sc. and M.Sc. programmes", final=True)
     # "Which unit is important" is answered by the papers, whatever it calls them.
-    past = _PAPER.search(text) or _WHAT_TO_STUDY.search(text)
+    past = _PAPER.search(text) or (_WHAT_TO_STUDY.search(text) and not _WHAT_IT_COVERS.search(text))
     past = past or (_IMPORTANT.search(text) and _WANTS_TOPICS.search(text))
     kind = "papers" if past and not _RELATIVE.search(text.partition("study")[2]) else None
+    if kind is None and _PATTERN.search(text) and _is_about_an_exam(text):
+        kind = "papers"  # "Exam pattern of os": what its papers look like.
     kind = kind or ("exams" if _SUPPLY.search(text) or _is_about_an_exam(text) else None)
     kind = kind or ("courses" if _COURSE_CUE.search(text) or CODE.search(text) else None)
     if kind is None and (len(text.split()) > 7 or not (first or _WHEN_STUDIED.search(text))):
@@ -256,12 +287,15 @@ async def read(
     if len(asked.courses) > 1:
         if kind == "courses" and asked.take(_EVERYWHERE):
             return await course_elsewhere(db, user, asked.phrase, [course.name for course in asked.courses])
+        if kind == "papers" and (of_topic := await _as_a_topic(db, asked)):
+            return of_topic
         return _which(asked)
-    if kind == "papers":
-        return await _papers(db, asked)
-    if kind == "exams":
-        return await _exams(db, asked)
-    return await _courses(db, asked, first)
+    reader = _papers if kind == "papers" else _exams if kind == "exams" else None
+    found = await reader(db, asked) if reader else await _courses(db, asked, first)
+    if isinstance(found, Found) and asked.course and not found.noted:
+        # "Important topics" after its past papers is about the same course.
+        found.noted = {"tool": "papers" if kind == "papers" else "courses", "course": asked.course.name}
+    return found
 
 
 def _is_about_an_exam(text: str) -> bool:
@@ -274,9 +308,19 @@ def _is_about_an_exam(text: str) -> bool:
 async def _electives(db: AsyncSession, asked: _Asked) -> Found | None:
     """ "What is free elective 1", "how many electives do I have" and "can I take nptel courses". The lists of
     electives, of a semester or a field, have a reader of their own."""
+    if _MY_ELECTIVES.search(asked.said):
+        return await _own_electives(db, asked)
     await _read_programme(db, asked)
     found = _ELECTIVES.search(asked.text)
     asked.take(_ELECTIVES)
+    kinds = {re.sub("^open", "free", one["kind"]) for one in _ELECTIVES.finditer(asked.said) if one["kind"]}
+    kinds |= {"free"} if re.search(r"\b(?:free|open)\b", asked.said) else set()  # "Professional and free electives".
+    kinds |= {"professional"} if "professional" in asked.said else set()
+    if asked.take(_APART) and {"free", "professional"} <= kinds:
+        asked.take(re.compile(r"\b(?:professional|free|open)\b"))
+        asked.take(_WHAT_IS)
+        both = None if asked.rest() else await elective_facts.kinds(db, asked.user, asked.programme)
+        return replace(both, compared=True) if both else None
     about_nptel = asked.take(_NPTEL) is not None
     counted, asks = asked.take(_HOW_MANY) is not None, asked.take(_WHAT_IS) is not None
     asked.take(re.compile(r"\b(?:allowed|limit|maximum|max|instead|place|slots?|total|meaning|mean|cgpa)\b"))
@@ -290,6 +334,14 @@ async def _electives(db: AsyncSession, asked: _Asked) -> Found | None:
     if kind not in (None, "free", "professional") or not (counted or (single and (asks or number))):
         return None
     return await elective_facts.places(db, asked.user, asked.programme, kind, number, counted)
+
+
+async def _own_electives(db: AsyncSession, asked: _Asked) -> Found | None:
+    """ "Which electives am i having": the places of the class timetable. It doesn't know who chose what."""
+    if not (asked.user.department_code and asked.user.batch_year and asked.user.section):
+        return None
+    weeks, _ = await timetable_service.class_of(db, asked.user, Lookup(tool="timetable"), asked.today)
+    return elective_facts.in_the_week(weeks[0]) if weeks else None
 
 
 async def _read_class(db: AsyncSession, asked: _Asked, kind: str | None) -> None:
@@ -319,9 +371,13 @@ async def _read_programme(db: AsyncSession, asked: _Asked) -> None:
         asked.text = f"{asked.text[: found.start()]} | {found[2] or ''} {asked.text[found.end() :]}"
         break
     if asked.named:
-        titles = await programme_titles(db, asked.user)
-        known = {code: max(years.items())[1] for code, years in titles.items()}
-        asked.programme = match_programme(NAMES[asked.named], known)
+        await _set_programme(db, asked, asked.named)
+
+
+async def _set_programme(db: AsyncSession, asked: _Asked, named: str) -> None:
+    titles = await programme_titles(db, asked.user)
+    asked.named = named
+    asked.programme = match_programme(NAMES[named], {code: max(years.items())[1] for code, years in titles.items()})
 
 
 async def _read_course(db: AsyncSession, asked: _Asked, kind: str | None) -> None:
@@ -357,8 +413,13 @@ async def _read_course(db: AsyncSession, asked: _Asked, kind: str | None) -> Non
         asked.found, asked.phrase, asked.sure = match.courses, match.phrase, match.sure
         asked.courses = course_names.meant(match.courses, asked.user.regulation_year, asked.semester or now)
         asked.text = " ".join(match.text.split())
-    if kind != "papers" and (again := asked.take(PROGRAMME)) and not asked.named:
-        asked.named = again[1]
+    if kind != "papers" and not asked.named and (again := asked.take(PROGRAMME)):
+        # "Syllabus of os in ai": with the name of a course beside it, "ai" is the programme.
+        await _set_programme(db, asked, again[1])
+        theirs = await course_names.courses_of(db, asked.user, asked.programme) if asked.programme else []
+        if (match := course_names.find(asked.phrase, theirs, filler)).courses and asked.programme != own:
+            asked.found, asked.sure = match.courses, match.sure
+            asked.courses = course_names.meant(match.courses, asked.user.regulation_year, asked.semester)
 
 
 def _may_name_a_course(text: str) -> bool:
@@ -375,6 +436,18 @@ def _which(asked: _Asked) -> Found:
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Past papers
+
+
+async def _as_a_topic(db: AsyncSession, asked: _Asked) -> Found | None:
+    """ "Fourier transform" is a topic of the papers, though several courses have "transforms" in their names."""
+    text = re.sub(r"\b(?:differences? between|compar\w+)\b", " | ", asked.text.replace("@", asked.phrase))
+    for pattern in (_LAST_YEARS, _YEARS, _AMOUNT, _PAPER, _EXAM):
+        text = pattern.sub(" | ", text)
+    topic = _topic(text)
+    if not topic or topic == asked.phrase:
+        return None
+    now = await _studied_now(db, asked)
+    return await pyq_service.naming(db, asked.user, topic, None, now, None, as_phrase=True)
 
 
 async def _papers(db: AsyncSession, asked: _Asked) -> Lookup | Found | None:
@@ -395,56 +468,83 @@ async def _papers(db: AsyncSession, asked: _Asked) -> Lookup | Found | None:
     papers_named = re.search(r"\b(?:papers?|qps?|question ?banks?)\b", asked.said) is not None
     asked.take(_PAPER)
     asked.take(_EXAM)
+    asked.take(_SMALL_EXAM)
     if important:
         asked.take(_WANTS_TOPICS)
     topic = _topic(asked.text)
+    if topic and not _WANTS_TOPICS.sub(" ", topic).strip():
+        return None  # "Questions on the topics" leaves open which.
+    span = _span(asked, last_years, years)
+    kind = _IN_PAPERS.get(exam_type or "")
+    worth = (_NUMBERS.get(marks[1]) or int(marks[1])) if marks else None
+    number = number_of(unit[1]) if unit else None
+
+    async def naming(wanted: str, name: str | None, first: Sequence[str], as_phrase: bool = False) -> Found | None:
+        for only in dict.fromkeys((worth, None)):
+            found = await pyq_service.naming(
+                db,
+                asked.user,
+                wanted,
+                name,
+                first,
+                _amount(amount),
+                exam_type=kind,
+                years=span,
+                unit=number,
+                marks=only,
+                heaviest=difficult,
+                as_phrase=as_phrase,
+            )
+            if found and only != worth:
+                found.direct = f"No past question on {wanted} has exactly {worth} marks. {found.direct}"
+            if found:
+                return found
+        return None
+
     if topic and course and asked.sure < 2:
         # "Dynamic programming" is a topic, though a course has "dynamics" in its name.
         together = _topic(asked.text.replace("@", asked.phrase))
-        now = await _studied_now(db, asked)
-        found = await pyq_service.naming(db, asked.user, together, None, now, _amount(amount), as_phrase=True)
-        if found:
+        if found := await naming(together, None, await _studied_now(db, asked), as_phrase=True):
             return found
     if topic and (important or pattern or counted or unit_wise or len(topic.split()) > 6):
         return None
-    span = _span(asked, last_years, years)
-    kind = _IN_PAPERS.get(exam_type or "")
     if course is None and not topic:
+        if (important or marks) and not (unit or asked.phrase) and (now := await _studied_now(db, asked)):
+            what = "The important topics" if asked.says(_WANTS_TOPICS) else "The important questions"
+            wants = "Important topics"
+            if marks:
+                what, wants = f"Past questions with {marks[1]} marks", f"{marks[1]} mark questions"
+            return Found(ask=f"{what} of which course?", choices=[f"{wants} of {name}" for name in now[:6]])
         if marks or unit or amount or important or pattern or newest or difficult or asked.phrase:
             return None
         return await _of_a_semester(db, asked)
     if course is None:
-        now = await _studied_now(db, asked)
-        found = await pyq_service.naming(db, asked.user, topic, None, now, _amount(amount))
+        found = await naming(topic, None, await _studied_now(db, asked))
         return found or await syllabus_facts.not_in_papers(db, asked.user, topic, None)
     about = paper_facts.Asked(course.name, kind, *span)
     if topic:
-        number = number_of(unit[1]) if unit else None
-        found = await pyq_service.naming(
-            db, asked.user, topic, course.name, [], _amount(amount), exam_type=kind, years=span, unit=number
-        )
+        found = await naming(topic, course.name, [])
         return found or await syllabus_facts.not_in_papers(db, asked.user, topic, course.name)
     facts: Found | None = None
     if which_unit:
         facts = await paper_facts.units(db, asked.user, about)
     elif pattern:
         facts = await paper_facts.pattern(db, asked.user, about)
-    elif counted:
+    elif counted and not (unit or marks):
         facts = await paper_facts.overview(db, asked.user, about)
     elif (newest or whole) and not (marks or unit or important or unit_wise):
         facts = await paper_facts.newest(db, asked.user, about)
     if facts:
         return facts
     if difficult:
-        number = _amount(amount)
         return await pyq_service.of_course(
-            db, asked.user, course.name, number, exam_type=kind, years=span, heaviest=True
+            db, asked.user, course.name, _amount(amount), exam_type=kind, years=span, heaviest=True
         )
     wanted = {
         "course": course.name,
         "exam_type": exam_type,
-        "unit": number_of(unit[1]) if unit else None,
-        "marks": (_NUMBERS.get(marks[1]) or int(marks[1])) if marks else None,
+        "unit": number,
+        "marks": worth,
         "about": "by_unit" if unit_wise else "important_topics" if important else None,
         "paper_year": span[0] if span[0] == span[1] else None,
     }
@@ -520,12 +620,19 @@ async def _of_a_semester(db: AsyncSession, asked: _Asked) -> Found | None:
 # Exams
 
 
+_DAYS_LEFT = re.compile(
+    r"\bhow (?:many (?:more )?(?:days?|weeks?)|long|far)(?: (?:are|is))?(?: there)?(?: (?:left|more|remaining|to go))?"
+    r"(?: (?:for|until|till|to|before))?\b"
+)
+
+
 async def _exams(db: AsyncSession, asked: _Asked) -> Lookup | Found | None:
     course = asked.course
     exam_type = next((kind for kind, pattern in _EXAM_TYPES if asked.take(pattern)), None)
     asked.take(_EXAM)
     batch = asked.take(re.compile(r"\b(20[12]\d)(?: (?:batch|admissions?))?\b"))
     times, hall = asked.take(_TIMES) is not None, asked.take(_HALL) is not None
+    asked.take(_DAYS_LEFT)
     if asked.rest() or (asked.phrase and not course):
         return None
     if asked.supplementary:
@@ -558,6 +665,9 @@ async def _courses(db: AsyncSession, asked: _Asked, first: bool) -> Lookup | Fou
         return found
     exam_type = next((kind for kind, pattern in _EXAM_TYPES[1:] if asked.take(pattern)), None)
     if asked.course is None:
+        if (only := _UNIT.fullmatch(asked.said)) and (now := await _studied_now(db, asked)):
+            named = f"Unit {number_of(only[1])}"
+            return Found(ask=f"{named} of which course?", choices=[f"{named} of {name}" for name in now[:6]])
         return None if asked.phrase or exam_type else await _without_a_course(db, asked)
     course = asked.course
     unit, everywhere = asked.take(_UNIT), asked.take(_EVERYWHERE) is not None
@@ -567,6 +677,9 @@ async def _courses(db: AsyncSession, asked: _Asked, first: bool) -> Lookup | Fou
     card = asked.take(_CARD) is not None or asked.semester_named
     later = asked.says(_WHEN_STUDIED) and course.semester != asked.own_semester()
     asked.take(re.compile(r"\b(?:study|studied|learn|learned|taught|teach)\b"))
+    if not facets and asked.says(_WHAT_IT_COVERS):
+        asked.take(re.compile(r"\b(?:contains?|includes?|deals?)\b"))
+        facets = ["syllabus"]
     about_it = asked.says(_WHAT_IS) and _OF_THE_CAMPUS.match(course.code) is not None
     if "LIV" in course.code and not facets and (about_it or asked.says(_CHOSEN)):
         return await elective_facts.live_in_labs(db, asked.user, asked.programme, [one.code for one in asked.found])
@@ -594,6 +707,7 @@ async def _courses(db: AsyncSession, asked: _Asked, first: bool) -> Lookup | Fou
     return asked.wanted(
         "courses",
         course=course.code if CODE.fullmatch(asked.phrase) else course.name,
+        semester=asked.semester if asked.semester_named else None,
         about=facets[0] if facets else None,
         unit=number_of(unit[1]) if unit else None,
         regulation_year=None if batch else year,
@@ -611,13 +725,25 @@ async def _is_needed(db: AsyncSession, asked: _Asked, then: str) -> Lookup | Non
     return Lookup(tool="courses", course=likely[0].name, about="prerequisites") if len(likely) == 1 else None
 
 
+_SYLLABUS_OF_ALL = re.compile(
+    r"(?:(?:show|give|tell|send|i want|i need)(?: me)? )?(?:the |full |whole |entire )*(?:syllabus|portions?)"
+    r"(?: (?:of|for)(?: (?:all|my|our|the|every|each|this|current))*(?: (?:subjects?|courses?|papers))?"
+    r"(?: (?:in |of |for )?(?:this|my|our|the|current) sem(?:ester)?)?)?"
+)
+
+
 async def _without_a_course(db: AsyncSession, asked: _Asked) -> Lookup | Found | None:
     """ "My subjects", "how many credits next sem" and "third year subjects cse"."""
     listing = asked.take(_LIST) is not None or (asked.semester is not None and asked.says(_STUDIED))
+    # "Semester 5 of cse 2019" and "minor in data science".
+    listing = listing or (asked.programme or "").startswith("MINOR-")
+    listing = listing or (asked.semester_named and asked.programme is not None)
     labs = re.search(r"\b(?:labs?|laborator(?:y|ies)|practicals?)\b", asked.said) is not None
     if re.search(r"\belectives?\b|\bcodes?\b", asked.said) or not listing:
         return None
-    regulation, counted = asked.take(_REGULATION), asked.take(_HOW_MANY) is not None
+    if _SYLLABUS_OF_ALL.fullmatch(asked.said) and (now := await _studied_now(db, asked)):
+        return Found(ask="The syllabus of which course?", choices=[f"Syllabus of {name}" for name in now[:8]])
+    regulation, counted = asked.take(_REGULATION), asked.take(_HOW_MANY) is not None or asked.says(_HOW_MANY)
     studied = asked.take(_STUDIED) is not None
     asked.take(re.compile(r"\b(?:core|list|all|whole|entire)\b"))
     if asked.rest():
@@ -625,21 +751,21 @@ async def _without_a_course(db: AsyncSession, asked: _Asked) -> Lookup | Found |
     credits = re.search(r"\bcredits?\b", asked.said) is not None
     mine = re.search(r"\b(?:my|our|i|we)\b", asked.said) is not None
     semester = asked.semester
-    if semester is None and asked.year is None and not asked.programme:
-        if credits or not (mine or counted or studied) or not (semester := asked.own_semester()):
-            return None  # The credits of the whole degree have a reader of their own.
-    if credits and semester is None and asked.year is None:
-        return None
     year = int(regulation[1]) if regulation else None
     batch = regulation is not None and re.match(r"batch|admission", regulation[2] or "") is not None
+    of = {"regulation_year": None if batch else year, "batch_year": year if batch else None}
+    if credits and semester is None and asked.year is None:
+        return asked.wanted("courses", about="total_credits", **of) if asked.programme or counted else None
+    if semester is None and asked.year is None and not asked.programme:
+        if not (mine or counted or studied) or not (semester := asked.own_semester()):
+            return None
     wanted = [semester] if semester or not asked.year else [2 * asked.year - 1, 2 * asked.year]
     lookups = [
         asked.wanted(
             "courses",
             semester=one,
             labs_only=(labs and not re.search(r"\b(?:subjects?|courses?) .*\band labs?\b", asked.said)) or None,
-            regulation_year=None if batch else year,
-            batch_year=year if batch else None,
+            **of,
         )
         for one in wanted
         if one is None or 1 <= one <= 10

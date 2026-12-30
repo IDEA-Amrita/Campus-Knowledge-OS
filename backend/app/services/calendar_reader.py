@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 
 from app.processing.campus.calendar import OTHER_FIRST_YEARS, say_date
-from app.processing.common.text_dates import find_dates
+from app.processing.common.text_dates import MONTH, find_dates
 from app.services.calendar_days import (
     BREAK,
     CALLED,
@@ -27,7 +27,6 @@ from app.services.calendar_days import (
 from app.services.lookup_service import DAYS, Found, listed
 from app.services.programmes import year_of_study
 
-MONTH = r"(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*"
 NUMBER = r"(\d{1,2})(?:st|nd|rd|th)?"
 DATED = re.compile(rf"\b{NUMBER} (?:of )?{MONTH}\b(?! \d{{1,2}}\b)|\b{MONTH} (?:the )?{NUMBER}\b(?!:)")
 WHOLE_DATE = re.compile(
@@ -89,9 +88,10 @@ _UNTIL = re.compile(
     r"|\b(?:days?|weeks?|time) (?:left|remaining|more|to go|until|till)\b|\bhow (?:long|far|soon)\b|\bcountdown\b"
 )
 _CLASS_DAYS = re.compile(r"\b(?:working|class|instruction(?:al)?|college) days?\b")
+_WORKING = r"(?:working|class|instruction(?:al)?|college) days?"
 _COUNT = re.compile(r"\bhow many\b|\b(?:no\.?|number) of\b|\bcount\b|\btotal\b")
 _REOPEN = re.compile(
-    r"\bre-?open\w*\b|\bresum\w*\b|\brestart\w*\b|\b(?:starts?|begins?) (?:again|back)\b"
+    r"\bre-?open\w*\b|\bresum\w*\b|\brestart\w*\b|\b(?:starts?|begins?|opens?) (?:again|back)\b"
     r"|\bback to (?:college|class(?:es)?|campus)\b|\bcome back\b|\breturn\b"
 )
 # "Which day's timetable", "what day order", "whose timetable" and "which timetable do we follow".
@@ -106,7 +106,12 @@ _WHICH_DAY = re.compile(
     r"|\b(?:today|tomorrow) (?:day|date)\b|^what is today$|^today$|\bwhy\b"
 )
 _OFF = re.compile(r"\bholidays?\b|\bleaves?\b|\boff\b|\bno class(?:es)?\b|\bvacations?\b|\bbreaks?\b|\bclosed\b")
-_WINTER = re.compile(r"\b(?:winter|sem(?:ester)?|mid[\s-]?year)(?:'s)? (?:breaks?|vacations?|holidays|leave)\b")
+_WINTER = re.compile(
+    r"\b(?:winter|sem(?:ester)?|mid[\s-]?year)(?:'s)? (?:breaks?|vacations?|vacay|holidays?|leaves?|off)\b"
+)
+# "Till when is the winter break" and "is it over": the day that matters is its last one.
+_ENDING = r"ends?|ending|ended|over|finish\w*|complet\w*|till|until|up ?to|last (?:day|date)"
+_STARTING = r"starts?|starting|begins?|beginning|commenc\w*|first (?:day|date)|from when|since when"
 _SUMMER = re.compile(r"\bsummer (?:breaks?|vacations?|holidays?|leave)\b")
 _OVERVIEW = re.compile(r"\b(?:academic )?calendar\b|\b(?:important|key|main) (?:dates?|days?)\b")
 _SPECIAL = re.compile(r"\b(?:special|occasions?|functions?|celebrated|happening|happens|going on)\b")
@@ -114,6 +119,11 @@ _CLOCK_ASKED = re.compile(
     r"\bwhat(?: is)?(?: the)? (?:current )?time(?: is it)?(?: (?:right )?now)?$|^(?:current )?time(?: now)?$"
 )
 _LONG_WEEKEND = re.compile(r"\blong weekends?\b")
+_DAYS_OFF = re.compile(
+    r"\bhow many (?:days?'? (?:off|(?:of )?(?:leaves?|holidays?|breaks?|vacation)|(?:is|are) (?:the |there )?.*"
+    r"(?:holidays?|leaves?|off|breaks?|vacation))|holidays?|leaves?)\b"
+    r"|\bhow long (?:is|are|does|will|do) .*\b(?:holidays?|leaves?|breaks?|vacations?|off)\b"
+)
 _SPAN = re.compile(
     r"\b(?:(?:in|for|during|of|on|within) )?(?:the )?(?P<which>this|next|coming|last|current|whole|entire"
     r"|rest of (?:the|this)) (?:academic )?(?P<unit>week|month|sem(?:ester)?|year)\b"
@@ -139,7 +149,7 @@ _FILLER = set(
     shall should show sir so start starts starting student students still sure tell than that the their them then there
     these they thing this those till timing to ug under undo until university upcoming upto us usual usually want was we
     week well were what when whether which while who whole why will with within working would year yes you your
-    according per away announced campus next actually suppose supposed""".split()
+    according per away announced campus next actually suppose supposed over long""".split()
 )
 _ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": 9}
 
@@ -253,6 +263,16 @@ def day_named(message: str, today: date) -> date | None:
     return _nth_saturday(saturday, today) if saturday else None
 
 
+def weekday_named(text: str, today: date) -> date | None:
+    """The coming day that "friday" or "this sunday" means. "On sundays" means none."""
+    found = _WEEKDAY.search(text)
+    if found is None or found[1] == "last":
+        return None
+    number = next(place for place, name in enumerate(DAYS) if name.lower().startswith(found[2][:3]))
+    ahead = (number - (today.weekday() + 1)) % 7
+    return today + timedelta(ahead or (0 if found[1] in (None, "this") else 7))
+
+
 def _read_day(words: _Words, calendar: Calendar, asked: _Asked) -> None:
     today = asked.today
     if found := words.take(_RELATIVE):
@@ -349,6 +369,13 @@ def _nearest(word: str, known: set[str]) -> str | None:
     return best[1] if best[0] >= 0.84 else None
 
 
+# "First year mid term date and second year mid term date" are two questions.
+_TWO_YEARS = re.compile(
+    r"\b(?P<one>1st|2nd|3rd|4th|first|second|third|fourth|final)(?: years?)?\b(?=.*?\b(?!(?P=one))"
+    r"(?:1st|2nd|3rd|4th|first|second|third|fourth|final) years?\b)(?=(?: years?| and| or| &|,))"
+)
+
+
 def _read_group(words: _Words, asked: _Asked) -> None:
     """ "Second years", "sem 4" or "first year mtech"."""
     text = re.sub(r"\bfreshers?\b", "first year", re.sub(r"\b(year)s\b", r"\1", words.text))
@@ -376,7 +403,7 @@ def answer(calendar: Calendar, message: str, now: datetime, group: str | None) -
     """The answer from the records, or None when the message asks something else as well."""
     text = re.sub(r"[?!,;:()\"]+(?!\d)", " ", message.lower().replace("\u2019", "'"))
     text = " ".join(text.split()).strip(" .")
-    if not text or len(text.split()) > 20:
+    if not text or len(text.split()) > 20 or _TWO_YEARS.search(text):
         return None
     asked = _Asked(text, now.date(), group)
     if _CLOCK_ASKED.search(text) and not _Words(_CLOCK_ASKED.sub(" ", text)).unknown() and asked.today in calendar.days:
@@ -398,6 +425,7 @@ def _read(calendar: Calendar, asked: _Asked) -> str | None:
     for name, pattern in (("summer", _SUMMER), ("winter", _WINTER)):
         if words.take_all(pattern):
             cues.add(name)
+            words.take_all(re.compile(r"\b(?:last|first) (?:day|date)s?(?: of)?\b"))
     _read_group(words, asked)
     _read_names(words, calendar, asked)
     kind = next((kind for kind, pattern in _ASKED_EVENTS if words.take(pattern)), "")
@@ -444,6 +472,13 @@ def _reply(calendar: Calendar, asked: _Asked, kind: str) -> Found | None:
     cues = asked.cues
     if "summer" in cues:
         return _summer(calendar, asked)
+    if asked.says(_WORKING) and (cues & {"count", "before"} or asked.says("left|remaining|till|until")):
+        if kind or asked.names or "winter" in cues:
+            cues.add("until")  # "How many working days are left before the mid sem".
+    if kind == "start" and ("winter" in cues or asked.names):
+        # "When do classes start after the winter break".
+        cues.add("reopen")
+        kind = ""
     if kind and (asked.day is None or asked.weekday):
         if asked.says("time") or (asked.day and kind in ("last", "start")):
             return None  # "What time do classes end on monday" is about one day.
@@ -467,7 +502,11 @@ def _reply(calendar: Calendar, asked: _Asked, kind: str) -> Found | None:
         return _long_weekend(calendar, asked.today)
     if "class days" in cues and (cues & {"count", "until"} or asked.span):
         return _class_days(calendar, asked)
+    if "off" in cues and "reopen" in cues and (back := _break(calendar, asked, True)):
+        return back  # "When do classes resume after the holidays".
     if "off" in cues:
+        if not asked.span and asked.says("when|till|until") and asked.says(_ENDING):
+            return _break(calendar, asked, False) or _holidays(calendar, asked)  # "When do the holidays end".
         return _holidays(calendar, asked)
     if "reopen" in cues or ("class days" in cues and asked.says("next")):
         return _next_class(calendar, asked.today, asked)
@@ -530,6 +569,30 @@ def _summer(calendar: Calendar, asked: _Asked) -> Found:
         return Found(missing=missing, final=True)
     exams.direct = f"{missing}. {exams.direct}"
     return exams
+
+
+def dated(calendar: Calendar, phrase: str, today: date, group: str | None) -> tuple[str, date] | None:
+    """The day that a few words such as "pongal", "mid sem" or "15 jan" stand for, and what it is called."""
+    asked = _Asked(" ".join(phrase.lower().split()), today, group)
+    kind = _read(calendar, asked)
+    if kind is None or asked.impossible or asked.span:
+        return None
+    if kind and asked.day is None:
+        ahead = [event for event in calendar.events if event.kind == kind and event.day >= today]
+        own = [event for event in ahead if asked.group is None or asked.group in event.groups]
+        whose = f" of {GROUPS[asked.group]}" if asked.group else ""
+        name = "the last class day" if kind == "last" else f"the {KINDS[kind].removeprefix('start of the ')}"
+        return (f"{'the start of ' if kind != 'last' else ''}{name}{whose}", own[0].day) if own else None
+    if asked.names:
+        day = next((day for day in asked.names if day >= today), asked.names[-1])
+        return calendar.printed(day), day
+    if "winter" in asked.cues:
+        days = [day for day, known in sorted(calendar.days.items()) if BREAK.search(known["notes"])]
+        return ("the winter break", days[0]) if days else None
+    if asked.day in calendar.days and asked.day and not asked.cues:
+        near = {0: "today", 1: "tomorrow"}.get((asked.day - today).days)
+        return near or f"{asked.day:%A}", asked.day
+    return None
 
 
 def exam_dates(calendar: Calendar, kind: str, today: date, group: str | None) -> Found | None:
@@ -622,12 +685,17 @@ def _distance(days: int) -> str:
 
 def _left(calendar: Calendar, target: date, name: str, asked: _Asked) -> Found:
     days, group = (target - asked.today).days, asked.group
-    name = f"{name[0].upper()}{name[1:]}"
+    inside, name = name, f"{name[0].upper()}{name[1:]}"
     if days <= 0:
         when = "is today" if days == 0 else f"was {_distance(-days)} ago"
         return _found(calendar, [], f"{name} {when}: {say_date(target)}. {{{target}}}", computed=True)
     held = len(calendar.class_days(group, asked.today + timedelta(1), target - timedelta(1)))
     whose = f" for {GROUPS[group]}" if group and calendar.counts else ""
+    if asked.says(_WORKING):
+        whose = "" if group and GROUPS[group] in inside else whose
+        said = f"**{held} class day{'s' if held != 1 else ''}** are left{whose} before {inside}"
+        said = f"{said} on {say_date(target)}. {{{target}}} It is {_distance(days)} away."
+        return _found(calendar, [], said.replace("** are left", "** is left") if held == 1 else said, computed=True)
     said = f"{name} is in **{_distance(days)}**, on {say_date(target)}. {{{target}}}"
     said += f" That leaves {held} class day{'s' if held != 1 else ''}{whose} before it."
     return _found(calendar, [], said, computed=True)
@@ -649,8 +717,14 @@ def _next_class(calendar: Calendar, after: date, asked: _Asked) -> Found | None:
         return None
     day, before = held[0], held[0] - timedelta(1)
     follows = f" That day follows {name}'s timetable." if (name := calendar.days[day]["follows"]) else ""
-    if before not in calendar.days or not calendar.is_off(before) or "reopen" not in asked.cues | {"reopen"}:
-        return _found(calendar, [], f"The next day with classes is **{say_date(day)}**. {{{day}}}{follows}")
+    if before not in calendar.days or not calendar.is_off(before):
+        said = f"The next day with classes is **{say_date(day)}**. {{{day}}}{follows}"
+        pause = [day for day, known in sorted(calendar.days.items()) if BREAK.search(known["notes"])]
+        later = calendar.class_days(asked.group, pause[-1]) if pause and pause[0] > day else []
+        if later and "reopen" in asked.cues:
+            # Nobody asks this about tomorrow.
+            said += f" After the winter break, classes start again on **{say_date(later[0])}**. {{{later[0]}}}"
+        return _found(calendar, [], said)
     first = calendar.around(before)[0]
     said = f"Classes start again on **{say_date(day)}**. {{{day}}}{follows}"
     said += f" There are none from {say_date(first)} to {say_date(before)}. {{{first}}}" if first != before else ""
@@ -665,10 +739,30 @@ def _break(calendar: Calendar, asked: _Asked, back: bool) -> Found | None:
     first, last = days[0], days[-1]
     if back:
         return _next_class(calendar, last, asked)
+    start, end = calendar.around(first)[0], calendar.around(last)[1]
+    waits = asked.says(rf"left|to go|remaining|more|away|before|for the|{_WORKING}|how (?:far|soon)")
+    if _DAYS_OFF.search(asked.text) or (not waits and asked.says("how long|how many (?:days|weeks)|duration|length")):
+        if not (waits and asked.says("left|to go|remaining|before")):
+            said = f"The winter break is **{(last - first).days + 1} days** long, from {say_date(first)} to"
+            said += f" {say_date(last)}. {{{first}}} {{{last}}}"
+            if start != first or end != last:
+                said += f" With the days off beside it, there are no classes for **{(end - start).days + 1} days**,"
+                said += f" from {say_date(start)} to {say_date(end)}. {{{start}}} {{{end}}}"
+            return _found(calendar, [], said, computed=True)
     if "until" in asked.cues:
         return _left(calendar, first, "the start of the winter break", asked)
-    start, end = calendar.around(first)[0], calendar.around(last)[1]
     said = f"The winter break is from **{say_date(first)}** to **{say_date(last)}**. {{{first}}}"
+    if asked.says(_ENDING) and not asked.says(_STARTING):
+        verb = "ended" if last < asked.today else "ends"
+        said = f"The winter break {verb} on **{say_date(last)}**. {{{last}}}"
+        after = [day for day in sorted(calendar.days) if last < day <= end and why_off(calendar.days[day])]
+        if after:
+            named = listed([f"{calendar.printed(day)} on {say_date(day)} {{{day}}}" for day in after])
+            said += f" The {'day' if len(after) == 1 else 'days'} after it {'is' if len(after) == 1 else 'are'} off as"
+            said += f" well: {named}."
+        if end + timedelta(1) in calendar.days:
+            said += f" So classes start again on **{say_date(end + timedelta(1))}**. {{{end + timedelta(1)}}}"
+        return _found(calendar, [], f"{said}\n\nIt starts on {say_date(first)}. {{{first}}}")
     inside = [day for day in sorted(calendar.days) if start <= day <= end and why_off(calendar.days[day])]
     if inside:
         names = [f"{calendar.printed(day)} on {day.day} {day:%B} {{{day}}}" for day in inside]
@@ -691,7 +785,10 @@ def _named(calendar: Calendar, asked: _Asked, turned: bool) -> Found | None:
         return _found(calendar, [], f"After {name}: {calendar.say(later[0])} {{{later[0]}}}") if later else None
     if turned:
         return _next_class(calendar, calendar.around(last)[1] if calendar.is_off(last) else last, asked)
-    if "until" in asked.cues and ("count" not in asked.cues or asked.says("left|until|till|to go|remaining|more|away")):
+    if _DAYS_OFF.search(asked.text):
+        asked.cues.add("count")  # "How many days off do we get for pongal".
+    waits = "count" not in asked.cues or asked.says(f"left|until|till|to go|remaining|more|away|{_WORKING}")
+    if "until" in asked.cues and waits:
         return _left(calendar, first, name, asked)
     if len(days) > 1:
         # A celebration of several days, or a day that comes twice in one academic year.
@@ -825,7 +922,10 @@ def _holidays(calendar: Calendar, asked: _Asked) -> Found | None:
         ahead = [day for day in named if day >= asked.today]
         if not ahead:
             return None
-        said = f"The next named holiday is **{say_date(ahead[0])}**: {calendar.printed(ahead[0])}. {{{ahead[0]}}}"
+        left = (ahead[0] - asked.today).days
+        ahead_by = {0: "today", 1: "tomorrow"}.get(left, f"in {left} days")
+        name = f"{calendar.printed(ahead[0])}, {ahead_by}"
+        said = f"The next named holiday is **{say_date(ahead[0])}**: {name}. {{{ahead[0]}}}"
         return _found(calendar, [], said)
     breaks = [day for day in inside if BREAK.search(calendar.days[day]["notes"])]
     entries = [(day, f"- {say_date(day)}: {calendar.printed(day)} {{{day}}}") for day in named]

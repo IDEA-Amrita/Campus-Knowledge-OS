@@ -118,6 +118,9 @@ def _names_in(printed: str) -> set[str]:
     return {word for word in re.findall(r"[a-z]{4,}", text)} - _NO_NAMES
 
 
+NO_CLASSES = "have no classes then"
+
+
 @dataclass
 class Calendar:
     document: Document
@@ -207,7 +210,7 @@ class Calendar:
             return f"{name} is in the {known['notes'].lower()}, so there are no classes."
         said = f"{name} is a working day"
         if group and self.counts and group not in (known.get("classes") or {}):
-            return f"{said}, but {GROUPS[group]} have no classes then. {self._why_no_classes(day, group)}".strip()
+            return f"{said}, but {GROUPS[group]} {NO_CLASSES}. {self._why_no_classes(day, group)}".strip()
         notes = f" The calendar notes: {noted}." if (noted := self.printed(day)) else ""
         if known["follows"]:
             return f"{said}. It follows {known['follows']}'s timetable.{notes}"

@@ -4,16 +4,18 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Document, TimetableEntry
+from app.models import CurriculumCourse, Document, TimetableEntry
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
+from app.services import course_names
 from app.services.lookup_service import DAYS, Found, evidence_from, listed
 from app.services.rbac import reader_scope
+from app.services.search_service import Evidence
 from app.services.timetable_service import (
     INDIA,
     Week,
@@ -21,6 +23,7 @@ from app.services.timetable_service import (
     days_of,
     during,
     free_periods,
+    programme_name,
     settle,
     span,
     table,
@@ -84,6 +87,13 @@ def printed_in(title: str) -> str | None:
 
 
 async def everyone(db: AsyncSession, user: CurrentUser) -> list[Person]:
+    """All teachers with their classes. A session lives as long as one request, which may ask for them several times."""
+    if (known := db.info.get(("teachers", user.id))) is None:
+        known = db.info["teachers", user.id] = await _everyone(db, user)
+    return cast(list[Person], known)
+
+
+async def _everyone(db: AsyncSession, user: CurrentUser) -> list[Person]:
     entry = TimetableEntry
     rows = await db.execute(
         select(entry, Document)
@@ -123,6 +133,34 @@ def matching(text: str, people: list[Person]) -> list[Person]:
     return [person for person in found if person.initials and person.initials <= letters] or found
 
 
+# "My os teacher", "our maths sir" and "the daa mam".
+OF_COURSE = re.compile(
+    r"(?:^(?!(?:where|wheres|who|whos|what|which|when|how|is|are|can|does|do|did|tell|give|show|find|get|i|we|cabin"
+    r"|room|e-?mail|mail|phone|number|contact|name|extension|details)\b)"
+    r"|\b(?:my|our|the|is|of) )(?P<course>(?!and\b)(?:(?!(?:class|own|other|new|same|common|my|our|the|me|us|their"
+    r"|subjects?|courses?|semester|sem|free|every|all)\b)[a-z0-9&]+ ){1,5}?)"
+    r"(?:teacher|faculty|sir|mam|madam|professor|prof|staff|lecturer)\b(?!s\b)|\b(?P<short>[a-z]+) (?:sir|mam|madam)\b"
+)
+
+
+async def of_course(db: AsyncSession, user: CurrentUser, week: Week, course: str) -> Person | None:
+    """Who gives the lectures of a course in one class, or its labs when no lecturer is printed."""
+    held = [item for item in week.matching(course) if item.faculty]
+    held = [item for item in held if not item.is_lab] or held
+    named = people_in(held[0].faculty) if held else []
+    known = await everyone(db, user) if named else []
+    return next((person for person in known if (person.words, person.initials) == named[0][1:]), None)
+
+
+async def of_own_course(db: AsyncSession, user: CurrentUser, text: str, today: date) -> Person | None:
+    """ "When is my os teacher free": the name is in the timetable of the reader's class."""
+    if not (named := OF_COURSE.search(text)) or not (user.department_code and user.batch_year and user.section):
+        return None
+    weeks, _ = await class_of(db, user, Lookup(tool="timetable"), today)
+    course = (named["course"] or named["short"]).strip()
+    return await of_course(db, user, weeks[0], course) if weeks else None
+
+
 async def asked_about(
     db: AsyncSession, user: CurrentUser, message: str, previous: dict[str, Any] | None, today: date
 ) -> Lookup | None:
@@ -141,6 +179,8 @@ async def asked_about(
         said = " ".join(re.findall(r"[a-z]+", text))
         name = found[0].name if len(found) == 1 else said
         return wanted.model_copy(update={"teacher": name})
+    if _FREE.search(text) and (teacher := await of_own_course(db, user, text, today)):
+        return wanted.model_copy(update={"teacher": teacher.name})
     if before is None:
         return None
     timed = wanted.slot is not None or wanted.at or wanted.after or wanted.before
@@ -153,6 +193,28 @@ async def asked_about(
         if not timed:
             changes |= {key: before.get(key) for key in ("slot", "at", "after", "before")}
     return Lookup.model_validate({**wanted.model_dump(), **changes})
+
+
+def asks_hours(text: str) -> bool:
+    return (
+        re.search(r"\b(?:free|available|availability|busy|class(?:es)?|time ?tables?|schedule|slots?)\b", text)
+        is not None
+    )
+
+
+async def hours_of(db: AsyncSession, user: CurrentUser, name: str, message: str, today: date) -> Found | None:
+    """The hours of one person who is named in another book, when the timetables name exactly one such person."""
+    asked = people_in(name)
+    people = [one for one in await everyone(db, user) if asked and (one.words, one.initials) == asked[0][1:]]
+    if len(people) != 1:
+        return None
+    text = " ".join(message.lower().split())
+    wanted = settle(Lookup(tool="timetable"), message, today)
+    wanted = wanted.model_copy(update={"free": bool(_FREE.search(text)), "all_sections": False})
+    if _NOW.search(text) and not wanted.weekdays:
+        now = datetime.now(INDIA)
+        wanted = wanted.model_copy(update={"weekdays": [f"{now:%A}".lower()], "at": wanted.at or f"{now:%H:%M}"})
+    return _hours(people[0], wanted)
 
 
 async def hours(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
@@ -211,9 +273,9 @@ def _hours(person: Person, wanted: Lookup) -> Found:
             lines += ["", f"Their classes{on}:", "", *rows_of(held)]
     elif not held:
         lines = [f"**{person.name}** has no classes{on}. {marks}"]
-    elif wanted.free and days and slots:
+    elif wanted.free and slots:
         week = Week("", "", "", 0, person.classes[0][1], [item for item, _, _ in person.classes])
-        free = [(day, free_periods(week, day, None)[0]) for day in days]
+        free = [(day, free_periods(week, day, None)[0]) for day in days or range(1, 6)]
         lines = [f"**{person.name}** has no class at these times: {marks}", ""]
         lines += [f"- **{DAYS[day]}**: {'; '.join(periods) or 'none'}" for day, periods in free]
         lines += ["", f"Their classes{on}:", "", *rows_of(held)]
@@ -233,6 +295,89 @@ def _hours(person: Person, wanted: Lookup) -> Found:
     text = "\n".join(lines)
     text = re.sub(r" \[(\d+)\]", lambda mark: mark[0] if int(mark[1]) <= 8 else "", text)
     return Found(evidence, direct=text, settled=True)
+
+
+MOST_CLASSES = 12
+
+
+async def in_other_classes(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date) -> Found | None:
+    """A course that the reader's own class doesn't have now: the classes that do, with their teachers."""
+    asked = re.sub(r" (?:theory|labs?|laboratory|class(?:es)?)$", "", (wanted.course or "").lower().strip())
+    programme = wanted.programme or user.department_code
+    named: list[course_names.Course] = []
+    for code in dict.fromkeys([programme, None]):
+        match = course_names.find(asked, await course_names.courses_of(db, user, code), lambda word: False)
+        if match.sure >= 2 and match.text.strip() == "@":
+            named = course_names.meant(match.courses, user.regulation_year, None)
+            break
+    if not named:
+        return None
+    names = {course.plain: course for course in named}
+    plain = {re.sub(r"[^a-z0-9]+", " ", name) for name in names}
+    entry = TimetableEntry
+    title = func.regexp_replace(func.lower(func.replace(entry.title, "&", "and")), "[^a-z0-9]+", " ", "g")
+    rows = await db.execute(
+        select(entry, Document)
+        .join(Document, Document.id == entry.document_id)
+        .where(
+            reader_scope(user),
+            or_(entry.course_code.in_([course.code for course in named]), *(title.like(f"{one}%") for one in plain)),
+        )
+        .order_by(entry.semester, entry.section, entry.is_lab)
+    )
+    held: dict[tuple[str, str, int, str], tuple[TimetableEntry, Document, list[str]]] = {}
+    for item, document in rows:
+        key = (item.degree, item.department_code, item.semester, item.section)
+        one = held.setdefault(key, (item, document, []))
+        for name, *_ in people_in(item.faculty or printed_in(item.title)):
+            if name not in one[2]:
+                one[2].append(name)
+    own = {key: one for key, one in held.items() if key[0] == "BTech" and key[1] == programme}
+    course = named[0]
+    evidence: list[Evidence] = []
+    where = "" if course.semester is None else f" It is a semester {course.semester} course"
+    if where:
+        row = await db.execute(
+            select(CurriculumCourse, Document)
+            .join(Document, Document.id == CurriculumCourse.document_id)
+            .where(
+                reader_scope(user),
+                CurriculumCourse.course_code == course.code,
+                CurriculumCourse.department_code == course.programme,
+                CurriculumCourse.regulation_year == course.regulation,
+            )
+            .limit(1)
+        )
+        if printed := row.first():
+            line = f"{printed[0].course_code} {printed[0].course_name}: semester {printed[0].semester}"
+            evidence.append(evidence_from(printed[1], printed[0].source_page or 1, "Course list", line))
+            where += f" in the {course.programme} {course.regulation} curriculum. [1]"
+    group = f"{programme_name('BTech', programme)} class" if programme else "class"
+    if not held:
+        so = "so none names a teacher for it now" if wanted.about == "faculty" else "so it has no classes now"
+        text = f"No class timetable of this semester has **{course.name}**, {so}.{where}"
+        return Found(evidence, direct=text, settled=True, computed=True) if evidence else None
+    shown = list((own or held).items())
+    if own:
+        opening = f"**{course.name}** isn't in your timetable now. These {group}es have it:"
+        opening = opening if _is_own(user, programme) else f"These {group}es have **{course.name}** now:"
+    else:
+        opening = f"No {group} has **{course.name}** now.{where} These other classes have it:"
+    lines = []
+    for (degree, code, semester, section), (item, document, people) in shown[:MOST_CLASSES]:
+        name = f"{programme_name(degree, code)} {section}, semester {semester}"
+        said = f"{name}: {item.title}, {listed(people) if people else 'teacher not stated'}"
+        evidence.append(evidence_from(document, item.details_page or 1, "Class timetable", said))
+        who = listed(people) if people else "Not stated"
+        lines.append([name, item.title.split(" (Lab)")[0], who, f"[{len(evidence)}]"])
+    text = "\n".join([opening, "", *table(["Class", "Course", "Teacher", "Source"], lines)])
+    if len(shown) > MOST_CLASSES:
+        text += f"\n\n{len(shown) - MOST_CLASSES} more classes have it."
+    return Found(evidence, direct=text, settled=True, computed=True)
+
+
+def _is_own(user: CurrentUser, programme: str | None) -> bool:
+    return bool(user.section and user.batch_year and programme == user.department_code)
 
 
 async def free_teachers(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date) -> Found:

@@ -1,7 +1,8 @@
 """Events that came by mail: the page that lists them, and questions about them in the chat."""
 
 import re
-from datetime import date, timedelta
+from datetime import date, time, timedelta
+from difflib import get_close_matches
 from typing import Any
 from uuid import UUID
 
@@ -134,7 +135,8 @@ def _named(text: str, events: list[tuple[Event, EventMail]]) -> tuple[Event, Eve
     for pair in events:
         words = mail_service._words(pair[0].title)
         own = {word for word in words - _GENERIC if len(word) > 2 and not word.isdigit()}
-        hit = own & said
+        # "Haackforge" is one slip away.
+        hit = {word for word in own if word in said or (len(word) > 5 and get_close_matches(word, said, 1, 0.87))}
         whole = " ".join(re.findall(r"[a-z0-9]+", pair[0].title.lower()))
         exact = len(whole.split()) > 1 and whole in " ".join(re.findall(r"[a-z0-9]+", text))
         if exact or (hit and (len(hit) >= 2 or (len(own) <= 2 and len(max(hit, key=len)) >= 5))):
@@ -145,6 +147,45 @@ def _named(text: str, events: list[tuple[Event, EventMail]]) -> tuple[Event, Eve
     return scored[0][2]
 
 
+# "Hackathon prize" and "team size" want one line of the mail, so the whole of it is shown.
+_DETAIL = re.compile(
+    r"\b(?:prizes?|prize money|rewards?|teams?|team ?size|members?|fees?|cost|price|link|venue|place|where|eligib\w*"
+    r"|who can"
+    r"|last date|deadline|how (?:to|do i|can i) (?:register|apply|join)|duration|how many|how long|how much"
+    r"|certificates?"
+    r"|theme|mode|online|offline|contact|organi[sz]ers?|organi[sz]ed by|details?|about|timings?)\b"
+)
+_ABOUT_IT = set(
+    """a about all alone an and any apply are at be by can certificate certificates contact conducted conducting cost
+    date dates day days deadline details detail do does duration eligibility eligible entry event fee fees for free from
+    get give go happening hall have held how i in individual info information is it its join last link long many max
+    maximum me member members min minimum mode more much need no of offline on one online or organised organiser
+    organisers organized organizer organizers part participate participants people per person place prize prizes price
+    register registered registration reward rewards say see show size solo start starts end ends still students take
+    team teams tell that the their them there theme they this time timing timings to till until up venue we website
+    what when where which who whom will with you""".split()
+)
+
+
+# The college's own festivals. The academic calendar is asked first, and then the mails and notices.
+_FESTS = re.compile(r"\b(anokha|amritotsavam)\b")
+_ITS_DATE = re.compile(
+    r"\b(?:when|dates?|which (?:day|month)|what (?:day|month)|this year|starts?|begins?|held|happening|regist\w*)\b"
+)
+
+
+def festival(message: str) -> Found | None:
+    """The festival has no date in the calendar, so nothing that reached this app names one."""
+    text = " ".join(message.lower().split())
+    if not (fest := _FESTS.search(text)) or not _ITS_DATE.search(text) or "hub" in text:
+        return None
+    return Found(
+        missing=f"The academic calendar, the mails and the notices I have give no date for {fest[1].capitalize()}",
+        choices=["Which events are coming up?"],
+        final=True,
+    )
+
+
 async def asked_about(db: AsyncSession, message: str, previous: dict[str, Any] | None, today: date) -> Found | None:
     """ "Any hackathons this week?", "last date to register for ...", and the questions after them."""
     text = " ".join(message.lower().split())
@@ -153,7 +194,7 @@ async def asked_about(db: AsyncSession, message: str, previous: dict[str, Any] |
     before = previous if previous and previous.get("tool") == "event" else None
     kind = next(((name, plural) for name, plural, words in _KINDS if re.search(rf"\b(?:{words})\b", text)), None)
     short = len(text.split())
-    if not kind and not _PART.search(text) and not before:
+    if not kind and not (_PART.search(text) or _DETAIL.search(text)) and not before:
         return None
     rows = await db.execute(
         select(Event, EventMail)
@@ -163,11 +204,18 @@ async def asked_about(db: AsyncSession, message: str, previous: dict[str, Any] |
         .limit(200)
     )
     events = [row._tuple() for row in rows]
-    if (kind or _PART.search(text)) and not _STUDY.search(text) and (one := _named(text, events)):
+    detail = _PART.search(text) or _DETAIL.search(text)
+    if (kind or detail) and not _STUDY.search(text) and (one := _named(text, events)):
         return _detail(*one, today)
-    if before and before.get("event") and not kind and short <= 9 and _PART.search(text) and not _STUDY.search(text):
-        if again := next((pair for pair in events if str(pair[0].id) == before["event"]), None):
-            return _detail(*again, today)
+    if before and before.get("event") and not kind and short <= 9 and detail:
+        # "Where is the library" is about something else.
+        if set(re.findall(r"[a-z]+", text)) <= _ABOUT_IT:
+            if again := next((pair for pair in events if str(pair[0].id) == before["event"]), None):
+                return _detail(*again, today)
+    if kind and kind[0] and _DETAIL.search(text) and not _STUDY.search(text):
+        ahead = [pair for pair in events if pair[0].kind == kind[0] and pair[0].current_until >= today]
+        if len(ahead) == 1 and not re.search(r"\b(?:od|attendance|how many (?:hackathons|workshops|events))\b", text):
+            return _detail(*ahead[0], today)
     if kind is None or _ELSEWHERE.search(text) or (_STUDY.search(text) and kind[0] != "course"):
         return None
     if not (before or short <= 3 or _ASKS.search(text)):
@@ -175,6 +223,19 @@ async def asked_about(db: AsyncSession, message: str, previous: dict[str, Any] |
     if not events and not mail_service.configured():
         return None  # Nothing can be said about events here, so the documents are searched.
     return _list(kind, _window(text, today), [pair for pair in events if pair[0].current_until >= today])
+
+
+async def dated(db: AsyncSession, phrase: str, today: date) -> tuple[str, date, time | None, Evidence] | None:
+    """The event that a few words name, with the day it starts."""
+    rows = await db.execute(
+        select(Event, EventMail)
+        .join(EventMail, EventMail.id == Event.mail_id)
+        .where(~Event.hidden, Event.current_until >= today, Event.starts_on.is_not(None))
+    )
+    one = _named(phrase, [row._tuple() for row in rows])
+    if one is None or one[0].starts_on is None:
+        return None
+    return one[0].title, one[0].starts_on, one[0].starts_at, _evidence(*one)
 
 
 async def on_day(db: AsyncSession, day: date) -> tuple[list[str], list[Evidence]]:
@@ -195,6 +256,25 @@ async def on_day(db: AsyncSession, day: date) -> tuple[list[str], list[Evidence]
             place = f". Venue: {event.venue}" if event.venue and not closes else ""
             clock = f", {event.starts_at:%H:%M}" if event.starts_at and event.starts_on == day else ""
             lines.append(f"- **{event.title}**, {what}{clock}{place} [{len(evidence)}]")
+    return lines, evidence
+
+
+async def between(db: AsyncSession, starts: date, ends: date) -> tuple[list[str], list[Evidence]]:
+    """The events and the last days to register in some days, as the lines of a list."""
+    rows = await db.execute(
+        select(Event, EventMail)
+        .join(EventMail, EventMail.id == Event.mail_id)
+        .where(~Event.hidden, Event.current_until >= starts, Event.kind != "announcement")
+        .order_by(_next_day(), Event.title)
+        .limit(MOST_IN_CHAT)
+    )
+    lines, evidence = [], []
+    for event, mail in rows:
+        # "This Friday" in a mail may well be in these days, so it can't be left out.
+        if _in(event, starts, ends) or not (event.starts_on or event.register_by):
+            evidence.append(_evidence(event, mail))
+            place = f". Venue: {event.venue}" if event.venue else ""
+            lines.append(f"- **{event.title}**: {_when(event, mail)}{place} [{len(evidence)}]")
     return lines, evidence
 
 

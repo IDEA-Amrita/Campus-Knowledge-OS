@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from difflib import get_close_matches
 from typing import Any
 from uuid import UUID
 
@@ -712,6 +713,8 @@ def _nothing(said: str, subjects: list[tuple[str | None, str, int]], about: str)
     if len(have) > 8:
         near = {name: course_score(about, code, name) for code, name, _ in subjects}
         close = sorted((name for name, score in near.items() if score), key=lambda name: -near[name])[:3]
+        # An earlier regulation can have had the course under a name of its own.
+        close = close or get_close_matches(about.title(), have, 2, 0.7)
         held = f"papers of {len(have)} courses" + (f", such as {', '.join(close)}" if close else "")
     return Found(
         missing=f"{said}. I have {held}",
@@ -844,12 +847,21 @@ async def naming(
     exam_type: str | None = None,
     years: tuple[int | None, int | None] = (None, None),
     unit: int | None = None,
+    marks: int | None = None,
+    heaviest: bool = False,
     as_phrase: bool = False,
 ) -> Found | None:
     """Questions that name a topic, of the courses in "first" before others. None when no question does, because the
     words may then mean something else."""
     parts = [part.strip() for part in re.split(r"\band\b|[,&/]", topic) if part.strip()]
-    asked = PaperSearch(exam_type=exam_type, year_from=years[0], year_to=years[1], unit_number=unit)
+    asked = PaperSearch(
+        exam_type=exam_type,
+        year_from=years[0],
+        year_to=years[1],
+        unit_number=unit,
+        marks_min=marks,
+        marks_max=marks,
+    )
     base = (
         select(PyqQuestion, PyqPaper, Document)
         .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
@@ -870,6 +882,8 @@ async def naming(
     rows = list(found.values())
     if not rows:
         return None
+    if heaviest:
+        rows.sort(key=lambda row: -(row[0].marks or 0))
     if course is None:
         now = {name.lower() for name in first}
         mine = [row for row in rows if row[1].subject_name.lower() in now]
@@ -878,7 +892,35 @@ async def naming(
         usual = max(subjects, key=subjects.count)
         rows = [row for row in rows if row[1].subject_name in ({usual} if not mine else set(subjects))]
     rows.sort(key=lambda row: user.department_code not in branches_of(row[1]))
-    return _shown(rows, amount, topic, course)
+    shown = _shown(db, rows, amount, topic, course, marks)
+    if heaviest:
+        shown.direct = f"The papers don't rate their questions, so I went by the marks. {shown.direct}"
+    return shown
+
+
+async def tally(db: AsyncSession, user: CurrentUser, topic: str, course: str | None) -> list[Row]:
+    """All past questions on a topic, of one course or of the course that has most of them."""
+    base = (
+        select(PyqQuestion, PyqPaper, Document)
+        .join(PyqPaper, PyqPaper.id == PyqQuestion.paper_id)
+        .join(Document, Document.id == PyqQuestion.document_id)
+        .where(reader_scope(user), *_facets(PaperSearch(), course))
+        .options(defer(PyqQuestion.embedding), defer(PyqQuestion.search))
+        .order_by(PyqPaper.academic_year.desc(), PyqPaper.id, PyqQuestion.position)
+        .limit(MOST_NAMED)
+    )
+    rows = await _named_rows(db, base, topic, False)
+    own = [row for row in rows if user.department_code in branches_of(row[1])] or rows
+    names = [row[1].subject_name for row in own]
+    return [row for row in rows if course or row[1].subject_name == max(names, key=names.count)]
+
+
+async def papers_held(db: AsyncSession, user: CurrentUser) -> dict[str, int]:
+    """How many papers there are of each course, by its name in small letters."""
+    held: dict[str, int] = {}
+    for _, name, count in await _subjects(db, user):
+        held[name.lower()] = held.get(name.lower(), 0) + count
+    return held
 
 
 async def _named_rows(db: AsyncSession, base: Any, topic: str, as_phrase: bool) -> list[Row]:
@@ -899,12 +941,68 @@ async def _named_rows(db: AsyncSession, base: Any, topic: str, as_phrase: bool) 
     return sorted(found.values(), key=lambda row: -row[1].academic_year)
 
 
-def _shown(rows: Sequence[Row], amount: int | None, topic: str | None, course: str | None) -> Found:
+# "More" after a list of questions asks for the next ones.
+MORE = re.compile(
+    r"(?:(?:show|give|send|tell|list|get|any|some|few|a few|i want|i need|need|want|can i (?:get|have)|are there"
+    r"|is there"
+    r"|the|\d{1,2}|me|us|please|pls) )*(?:(?:more|(?:the )?next(?: \d{1,2})?)"
+    r"(?: (?:questions?|qns?|qs|pyqs?|ones?|of (?:them|these|those)|please|pls|like (?:these|this|that)|page|set))*"
+    r"|(?:the )?(?:rest|remaining|others)(?: (?:of them|questions|qns|please|pls))*)"
+)
+_SEEN = "questions_seen"
+
+
+def more_of(message: str, history: Sequence[Any]) -> tuple[str, set[str]] | None:
+    """The question whose list goes on, and the questions that the reader has seen already."""
+    replies = [one.evidence or {} for one in history if one.role == "assistant"]
+    if not MORE.fullmatch(message) or not replies or not replies[-1].get("questions"):
+        return None
+    asked, seen = replies[-1].get("asked"), set[str]()
+    for reply in reversed(replies):
+        if not reply.get("questions") or reply.get("asked") != asked:
+            break
+        seen |= set(reply["questions"])
+    return (asked, seen) if asked else None
+
+
+def leave_out(db: AsyncSession, seen: set[str]) -> None:
+    """For the rest of this request, a list goes on behind these questions."""
+    db.info[_SEEN] = seen
+
+
+def _shown(
+    db: AsyncSession,
+    rows: Sequence[Row],
+    amount: int | None,
+    topic: str | None,
+    course: str | None,
+    marks: int | None = None,
+) -> Found:
+    if seen := db.info.get(_SEEN):
+        left = [row for row in rows if str(row[0].id) not in seen]
+        if not left:
+            return Found(missing=f"There are no more. You have seen all {len(rows)} of them", final=True)
+        found = _shown_first(left, amount, topic, course, marks)
+        count = len(found.questions)
+        rest = f"the last {count} of {len(rows)}" if count == len(left) else f"{count} more of {len(rows)}"
+        listed_now = (found.direct or "").split("\n\n", 1)[-1]
+        found.direct = f"These are {rest} past questions{_that_are(topic, marks)}:\n\n{listed_now}"
+        return found
+    return _shown_first(rows, amount, topic, course, marks)
+
+
+def _that_are(topic: str | None, marks: int | None) -> str:
+    return (f" on {topic}" if topic else "") + (f" with {marks} marks" if marks else "")
+
+
+def _shown_first(
+    rows: Sequence[Row], amount: int | None, topic: str | None, course: str | None, marks: int | None
+) -> Found:
     chosen = list(rows[: amount or IN_CHAT])
     evidence, lines = printed(chosen)
     subjects = list(dict.fromkeys(row[1].subject_name for row in rows))
     whose = course or (subjects[0] if len(subjects) == 1 else None)
-    what = f" on {topic}" if topic else ""
+    what = _that_are(topic, marks)
     from_ = f" in the papers of {whose}" if whose else " in the past papers"
     if amount or len(rows) == 1:
         said = f"{'This is a past question' if len(chosen) == 1 else 'These are past questions'}{what}{from_}:"
@@ -944,7 +1042,7 @@ async def of_course(
     rows.sort(key=lambda row: user.department_code not in branches_of(row[1]))
     if heaviest:
         rows.sort(key=lambda row: -(row[0].marks or 0))
-        found = _shown(rows, amount or 1, None, course)
+        found = _shown(db, rows, amount or 1, None, course)
         found.direct = f"The papers don't rate their questions, so I went by the marks. {found.direct}"
         return found
     if amount:
@@ -955,7 +1053,7 @@ async def of_course(
                 by_topic.setdefault(row[0].topic_tag, row)
         varied = {row[0].id for row in by_topic.values()}
         rows = [*by_topic.values(), *(row for row in rows if row[0].id not in varied)]
-    return _shown(rows, amount, None, course)
+    return _shown(db, rows, amount, None, course)
 
 
 async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
@@ -974,6 +1072,7 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
         marks_min=wanted.marks,
         marks_max=wanted.marks,
         limit=IN_CHAT,
+        offset=min(len(db.info.get(_SEEN, ())), 1000),
     )
     subjects = await _subjects(db, user)
     if not subjects:
@@ -981,6 +1080,8 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     if wanted.about in ("important_topics", "by_unit"):
         return await _whole_course(db, user, wanted, asked, subjects)
     rows, total, course, _ = await _find(db, user, asked)
+    if asked.offset and not rows:
+        return Found(missing="There are no more. You have seen all of them", final=True)
     if not rows:
         if wanted.course and _course(wanted.course, subjects) is None:
             return _nothing(
@@ -1005,7 +1106,9 @@ async def listing(db: AsyncSession, user: CurrentUser, wanted: Lookup) -> Found:
     ]
     count = f"{total} past question{'' if total == 1 else 's'}"
     intro = " ".join(["I found", count, *filter(None, parts)])
-    if total > len(rows):
+    if asked.offset:
+        intro += f". These are {len(rows)} more"
+    elif total > len(rows):
         intro += f". These are the {'closest' if topic_said else 'newest'} {len(rows)}"
     intro += ":"
     topic = [f"Teach me {asked.query}"] if wanted.topic and len(asked.query) <= 60 else []

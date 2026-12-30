@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Document
 from app.schemas.auth import CurrentUser
-from app.services import shuttle_service, stored_page
+from app.services import plain_words, shuttle_service, stored_page
 from app.services.lookup_service import Found, evidence_from
 
 _BUS = re.compile(r"\b(?:bus(?:es)?)\b")
@@ -20,6 +20,9 @@ _CONTACT = re.compile(r"contact\D{0,20}(\d[\d -]{8,14}\d)", re.IGNORECASE)
 _NOT_THESE = re.compile(
     r"\b(?:ksrtc|setc|government|govt|town|private|volvo|sleeper|intercity|redbus|bengaluru|chennai)\b"
 )
+# "Transport office number" and "whom do I call about the college bus".
+_OFFICE = re.compile(r"\btransport(?:ation)?(?: (?:office|department|section|in-?charge|cell))?\b")
+_CALL = re.compile(r"\b(?:phone|contact|call|mobile|telephone|helpline|landline|email|mail)\b")
 _MONEY = re.compile(r"\b(?:fees?|fares?|cost|price|charges?|pass(?:es)?|card|free|pay|amount|how much|rate)\b")
 _DAYS = re.compile(r"\b(?:sundays?|saturdays?|holidays?|weekends?|vacations?|every ?day|daily)\b")
 _ALL = re.compile(r"\b(?:routes?|list|all|which places|how many|where all|places|stops?|points?)\b")
@@ -33,7 +36,8 @@ _FILLER = set(
     under university us via want way we weekend weekends what when where which will with you fee fees fare fares cost
     price charge charges pass passes card free pay amount rate register apply amrita coimbatore city day scholar
     scholars student students vacation drop drops back come comes coming tomorrows am pm that area side towards till
-    also""".split()
+    also office department section incharge charge cell phone contact call mobile telephone helpline landline whom who
+    email mail regarding ask bus's open opens opened close closes closed timing""".split()
 )
 
 
@@ -108,12 +112,17 @@ def _serving(routes: list[Route], wanted: list[str]) -> list[tuple[Route, str]]:
 
 async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Found | None:
     """None when it is about another bus, or when a word stays unexplained that is no stop."""
-    text = " ".join(re.sub(r"[?!,.]", " ", message.lower()).split())
-    if not _BUS.search(text) or shuttle_service.is_named(text) or _NOT_THESE.search(text) or len(text.split()) > 16:
+    text = " ".join(re.sub(r"[?!,]|\.(?!\d\d)", " ", message.lower()).split())
+    calls = _CALL.search(text) or (_OFFICE.search(text) and re.search(r"\bnumbers?\b|\boffice\b", text))
+    if not (_BUS.search(text) or (calls and _OFFICE.search(text))) or len(text.split()) > 16:
+        return None
+    if shuttle_service.is_named(text) or _NOT_THESE.search(text):
         return None
     page = await _page(db, user)
     if page is None:
         return None
+    clock = plain_words.clock_in(text)
+    text = plain_words.without_clock(text)
     left = [word for word in _words(text) if word not in _FILLER and not word.isdigit()]
     noted: dict[str, Any] = {"tool": "bus"}
     choices = ["List all college bus routes", "Campus shuttle timings"]
@@ -147,6 +156,12 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
             stops = " \u2192 ".join(route.stops)
             lines.append(f"- **Route {route.number}, {route.name}** starts at {route.start}: {stops} \u2192 Campus")
         return reply([*lines, "", f"{when} The times at the stops in between aren't printed."], [r for r, _ in serving])
+    if calls:
+        if not page.phone:
+            return Found(missing="The bus page prints no phone number", final=True)
+        said = f"For the college buses, the bus page gives one number: **{page.phone}**. [1]"
+        said += " It names no transport office." if _OFFICE.search(text) else ""
+        return reply([said], [])
     if _MONEY.search(text):
         return reply([f"The bus page names no fee and says nothing about a bus pass.{ask} [1]", "", when], [])
     if _DAYS.search(text):
@@ -161,5 +176,9 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
         ]
         lines += [f"| {r.number}. {r.name} | {r.start} | {', '.join(r.stops)} |" for r in page.routes]
         return reply([*lines, "", when], page.routes)
+    if clock and clock[0] in ("at", "around", "after", "past", "from"):
+        at = f"{clock[1].hour % 12 or 12}:{clock[1]:%M} {clock[1]:%p}"
+        if at not in (page.leaves_city, page.leaves_campus):
+            when = f"The bus page prints no college bus {clock[0]} {at}. {when}"
     lines = [f"{when} [1]", "", f"There are {len(page.routes)} routes. Tell me your area and I can name yours."]
     return reply(lines, [])

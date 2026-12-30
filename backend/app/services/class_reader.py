@@ -12,11 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Lookup
-from app.services import calendar_reader
+from app.services import calendar_reader, course_names, people_service
 from app.services.lookup_service import DAYS, Found
 from app.services.programmes import degree_of, initials, year_of_study
 from app.services.quick_plan import CLOCK, NAMES, PROGRAMME, SECTION, SEMESTER, YEAR, number_of
-from app.services.timetable_service import Week, class_of, settle, slots_of_the_day
+from app.services.timetable_service import NTH_CLASS, WHICH_CLASS, Week, class_of, settle, slots_of_the_day
 
 _WRITTEN_OUT = (
     (r"mechanical|mech", "mee"),
@@ -35,8 +35,13 @@ _WHO = re.compile(
     r"|lecturers?|staffs?|instructors?)(?:'?s)?(?: (?:names?|list|members?))?\b|\bwho\b"
 )
 _ADVISOR = re.compile(
-    r"\b(?:class |faculty |batch |student )?(?:advis[eo]rs?|counsell?ors?|mentors?|in-?charges?|co-?ordinators?)\b"
-    r"|\bclass (?:teachers?|sirs?|mams?)\b"
+    r"\b(?:class |faculty |batch |student )?(?:advis[eo]rs?|counsell?ors?|mentors?|in-?charges?|co-?ordinators?)"
+    r"(?:'s?)?(?!\w)|\bclass (?:teachers?|sirs?|mams?)(?:'s?)?(?!\w)"
+)
+# "How can I contact my advisor": the advisors are shown with their mail addresses in any case.
+_REACHED = re.compile(
+    r"\b(?:contact(?:ed)?|reach|meet|e-?mails?|mails?|ids?|address(?:es)?|call|talk|speak|message|find|write|names?|details?"
+    r"|info|information|how|i|to|phone|mobile|numbers?|no|extension|cell)\b"
 )
 _WHERE = re.compile(r"\b(?:where|(?:class ?|lecture )?rooms?|venues?|halls?|location|which (?:block|floor|building))\b")
 _WHEN = re.compile(
@@ -48,7 +53,8 @@ _LAB = re.compile(r"\b(?:labs?|laborator(?:y|ies)|practicals?|lab (?:class(?:es)
 _THEORY = re.compile(r"\b(?:theory|lectures?)\b")
 _FREE = re.compile(r"\bfree\b(?! elective)|\bno class(?:es)?\b|\bgaps?\b")
 _MOMENT = re.compile(
-    r"\b(?:right now|now|currently|current|going on|happening|running|ongoing|next|upcoming|first|last|start(?:s|ing)?"
+    rf"{NTH_CLASS.pattern}"
+    r"|\b(?:right now|now|currently|current|going on|happening|running|ongoing|next|upcoming|first|last|start(?:s|ing)?"
     r"|begin(?:s|ning)?|ends?|ending|over|finish(?:es)?|leave|done|get(?:s)?)\b"
 )
 _LESSON = re.compile(r"\b(?:class(?:es)?|lectures?|sessions?|hours?|periods?|subjects?|courses?|slots?)\b")
@@ -60,7 +66,8 @@ _TIMES = (
 _SLOT = re.compile(r"\bslot\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+(?:slot|hour|period)\b")
 _ORDINAL_SLOT = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8}
 _DAY = re.compile(
-    r"\b(?:sun|mon|tue|wed|thu|fri|sat)(?:day|s|sday|nesday|r|rs|rsday|urday)?s?(?:'s)?\b|\b(?:today|tomorrow)(?:'s)?\b"
+    r"\b(?:sun|mon|tue|wed|thu|fri|sat)(?:day|s|sday|nesday|r|rs|rsday|urday)?s?(?:'s)?\b"
+    r"|\b(?:today|tomorrow|(?:the )?day before yesterday|yesterday)(?:'s)?\b"
 )
 _TIMINGS = re.compile(
     r"\b(?:lunch|break|interval|recess)(?: ?break)?(?:'s)?(?: (?:time|timings?|hours?))?\b"
@@ -68,15 +75,29 @@ _TIMINGS = re.compile(
     r"|\bhow long\b|\bduration\b"
 )
 _FILLER = set(
-    """a about all also am an and any are as at attend be been bro by can check could daily do does day during each for
-    from full give going get got had has have having held hello help here hey hi i if in is it its just kindly know let
-    like list me mean my need of ok okay on one or our out please pls regular say sec section see send share should show
+    """a about all also am an and any are as at attend be been bro by can check could daily do does did day during
+    each for from full give going get got had has have having held hello help here hey hi i if in is it its just
+    kindly know
+    let like list
+    me mean my need of ok okay on one or our out please pls regular say sec section see send share should show
     so some student students tell than that the their them then there these they this those to undo up us want was we
-    well what what's whats when which will with would you your handle handles teach teaches taking takes take taught
-    coming conducted scheduled happen happens year years semester sem batch btech college morning afternoon evening
-    noon we'll i'm i've who's where's when's sir's mam's between till until total yeah and/or usually
-    normally""".split()
+    meet well what
+    what's whats when which will with would you your handle handles teach teaches taking takes take taught
+    coming conducted scheduled happen happens year years semester sem batch btech college among amongst out
+    we'll i'm i've who's where's when's sir's mam's between till until total yeah and/or usually
+    normally yes right""".split()
 )
+# settle() reads these.
+_PART_OF_DAY = re.compile(
+    r"\b(?:in the |this |the )?(?:morning|forenoon|afternoon|evening)s?\b|\b(?:after|before|post|pre) lunch\b"
+)
+# "What is os about" and "what do we learn in os" ask for the syllabus.
+_ABOUT_IT = re.compile(
+    r"^what(?:'s| is| are)? .+ (?:all )?about$|^what (?:do|will|can|would) (?:i|we|you) (?:learn|study)\b"
+    r"|^what (?:all )?(?:does|do|will) .+ (?:cover|contain|include|deal with|teach)\b|^what is (?:taught|covered)\b"
+)
+# These ask what the curriculum offers, and not when the elective of this semester is.
+_TO_CHOOSE = re.compile(r"\belectives?\b.*\b(?:can|could|should) (?:i|we)\b|\belectives?\b.*\bnext sem")
 _GENERIC = set("engineering system systems introduction principles of and the for lab laboratory advanced free".split())
 
 
@@ -113,6 +134,8 @@ async def read(
     text = " ".join(re.sub(r"[?!,;:()\"]+(?!\d)", " ", message.lower().replace("\u2019", "'")).split()).strip(" .")
     if not text or len(text.split()) > 16 or re.search(r"\bexams?\b|\bmid ?sem|\bend ?sem|\bquiz|\bpyqs?\b", text):
         return None
+    if _ABOUT_IT.search(text) or _TO_CHOOSE.search(text):
+        return None
     asked, found = text, dict[str, Any]()
 
     def take(pattern: re.Pattern[str]) -> re.Match[str] | None:
@@ -122,7 +145,9 @@ async def read(
         return match
 
     for name, code in _WRITTEN_OUT:
-        text = re.sub(rf"\b(?:{name})(?: engineering| department| dept| branch)?\b", code, text)
+        written = re.compile(rf"\b(?:{name})(?: engineering| department| dept| branch)?\b")
+        if (word := written.search(text)) and word[0] not in await _course_words(db, user, asked):
+            text = written.sub(code, text)
     if degree := take(_DEGREE):
         found["degree"] = degree_of(degree[1])
     if year_of_study(text) and take(YEAR):
@@ -137,33 +162,39 @@ async def read(
             found["section"] = programme[2].upper()
     if section := take(SECTION):
         found["section"] = next(filter(None, section.groups())).upper()
-    sections = take(re.compile(r"\b(?:which|what|all) (?:sections?|secs?|class(?:es)? of \w+)\b")) is not None
+    every = r"\b(?:which|what|all) (?:sections?|secs?|class(?:es)? of \w+)\b"
+    sections = take(re.compile(rf"{every}|{WHICH_CLASS}")) is not None
     before = previous if previous and previous.get("tool") == "timetable" and not previous.get("teacher") else None
     if before and not found and not re.search(r"\b(?:my|our|us|i|we)\b", asked):
         found |= {
             key: before[key] for key in ("degree", "programme", "section", "semester", "batch_year") if before.get(key)
         }
     if not found.get("programme") and not (user.department_code and user.batch_year and user.section):
-        return None
+        if not (sections and user.department_code):
+            return None
+        found["programme"] = user.department_code  # "Which section has os on friday", asked by a teacher.
 
     wanted = Lookup.model_validate({"tool": "timetable", "all_sections": sections, **found})
     wanted = settle(wanted, asked, today)
-    weeks, _ = await class_of(db, user, wanted, today)  # None for a class whose timetable is missing.
+    weeks, missing = await class_of(db, user, wanted, today)  # None for a class whose timetable is missing.
 
     advisor = take(_ADVISOR) is not None
+    if advisor:
+        take(people_service.SITS)
+        take(_REACHED)
     who = take(_WHO) is not None
     course = None
     if weeks:
         course, text = _course(text, weeks[0])
     if re.search(r"\b\d{2}[a-z]{2,4}\d{3}\b", course or "") and not weeks[0].matching(str(course)):
         return None  # The code of a course that this class doesn't have.
-    for cue in (_SLOT, *(pattern for _, pattern in _TIMES)):
+    for cue in (_SLOT, *(pattern for _, pattern in _TIMES), _PART_OF_DAY):
         take(cue)
     if spelled := re.search(rf"\b({'|'.join(_ORDINAL_SLOT)}) (?:slot|hour|period)\b", asked):
         if spelled[1] not in ("first", "last"):
             wanted = wanted.model_copy(update={"slot": _ORDINAL_SLOT[spelled[1]]})
             text = re.sub(rf"\b{spelled[0]}\b", " | ", text)
-    timings = take(_TIMINGS) is not None if not course and not who else False
+    timings = take(_TIMINGS) is not None if not (course or who or _FREE.search(text)) else False
     day = take(_DAY) is not None
     if not day and (named := calendar_reader.day_named(asked, today)) and take(calendar_reader.WHOLE_DATE):
         wanted, day = wanted.model_copy(update={"weekdays": [DAYS[(named.weekday() + 1) % 7].lower()]}), True
@@ -171,14 +202,28 @@ async def read(
     lab, theory, free = take(_LAB) is not None, take(_THEORY) is not None, take(_FREE) is not None
     where, when = take(_WHERE) is not None, take(_WHEN) is not None
     moment, lesson = take(_MOMENT) is not None, take(_LESSON) is not None
-    if _rest(text):
-        return None
+    if left := _rest(text):
+        # "When is the compiler design class": a course of the programme that this class doesn't have now, though it
+        # may have another one with "design" in its name.
+        # The course can still tell which semester is meant.
+        if advisor or free or not (weeks or (missing and missing.ask)):
+            return None
+        known = await course_names.courses_of(db, user, found.get("programme") or user.department_code)
+        other = course_names.find(asked, known, lambda word: word in _FILLER)
+        said = {*left, *_rest(_LESSON.sub(" ", course or ""))}  # "Compiler" and "design class".
+        if other.sure < 2 or not said <= set(other.phrase.split()):
+            return None
+        names = {one.name for one in other.courses}
+        course = names.pop() if len(names) == 1 else other.phrase
+        return wanted.model_copy(update={"course": course, "about": "faculty" if who else ""})
 
     if advisor:
         return None if course or free or day else wanted.model_copy(update={"about": "contact", "weekdays": []})
     named_class = "programme" in found or "section" in found
     timed = wanted.slot or wanted.at or wanted.after or wanted.before
-    hours = re.search(r"\bcollege\b", asked) and re.search(r"\b(?:what time|timings?|morning|evening|hours?)\b", asked)
+    hours = re.search(r"\bcollege\b", asked) and re.search(
+        r"\b(?:what time|timings?|morning|evening|hours?|over|closes?|ends?)\b(?! ?(?:sem|exam))", asked
+    )
     if timings or hours or (wanted.slot and not (day or course or free or who or named_class)):
         if day or who or free or lab or course:
             return None
@@ -190,6 +235,8 @@ async def read(
     if who:
         # "Who teaches os" and "my teachers", but not "who is free".
         ours = re.search(r"\b(?:my|our|us|we|teach\w*)\b", asked) is not None
+        if (day or timed or moment or lab) and not (course or free or theory):
+            return wanted.model_copy(update={"labs_only": lab})  # "Who takes my last class on thursday".
         if day or free or timed or not (course or named_class or ours):
             return None
         return wanted.model_copy(update={"course": course, "about": "faculty", "weekdays": []})
@@ -199,7 +246,18 @@ async def read(
         return None  # "When does college start" is about the semester or the usual hours.
     anchored = course or day or timed or free or lab or named_class or (weekly and (lesson or when or counted))
     anchored = anchored or ((moment or when) and lesson) or bool(re.search(r"\btime ?table\b", asked))
+    # "What do we have now" can only mean a class.
+    anchored = anchored or (moment and bool(re.search(r"\bwhat(?:'s| is)?\b.*\b(?:i|we|do i|do we) have\b", asked)))
     return wanted.model_copy(update=update) if anchored and (course or _is_about_classes(asked) or where) else None
+
+
+async def _course_words(db: AsyncSession, user: CurrentUser, asked: str) -> str:
+    """The name of a course of the reader's programme: the "electronics" of "digital electronics" is no department."""
+    if not user.department_code:
+        return ""
+    known = await course_names.courses_of(db, user, user.department_code)
+    other = course_names.find(asked, known, lambda word: word in _FILLER)
+    return other.phrase if other.sure >= 2 else ""
 
 
 def _rest(text: str) -> list[str]:

@@ -40,6 +40,27 @@ _USUAL = (
         "End semester exam or term project",
     ),
     (re.compile(rf"end[\s-]*sem(?:ester)?(?:\s+exam\w*)?{_OF_WHAT}", re.IGNORECASE), "End semester exam"),
+    (
+        re.compile(rf"\bCA\b{_OF_WHAT.replace('theory', '[Tt]heory').replace('|lab(', '|[Ll]ab(')}"),
+        "Continuous assessment",
+    ),
+)
+# Only the two halves are printed: "Internal - 80%, External - 20%".
+_HALVES = re.compile(
+    r"(?:\d\d:\d\d)?\W*(?:assessment\s+)?(?:weightage\W+)?internal(?:\s+marks)?\W*(\d\d)\W*external(?:\s+marks)?\W*(\d\d)\s*%?"
+    r"(?:\s*\*.*)?",
+    re.IGNORECASE,
+)
+# A cell of two lines puts its marks above the name: "20 Midterm" and "30 (50 Marks; 2 **End Semester hours exam)".
+_ABOVE = (
+    (re.compile(r"(?<!\d)(\d\d)\s+(mid[\s-]*term(?:\s+exam\w*)?)\s+(?=\W*contin)", re.IGNORECASE), r"\2 \1 "),
+    (
+        re.compile(
+            r"(?<!\d)(\d\d)\s*\((\d{2,3})\s*marks?\W*(\d)\W*(end[\s-]*semester)\s+hours?\s*exam\w*\s*\)", re.IGNORECASE
+        ),
+        r"\4 \1 (\2 marks; \3 hours exam)",
+    ),
+    (re.compile(r"\((CA[TL]?)\)\d(?!\d)"), r"(\1)"),  # The mark of a footnote.
 )
 _HEAD = re.compile(
     r"^(?:(?:assessments?|components?|internal|external|end|semester|weightages?|marks|total|s\.?\s?no|type|of|na|and"
@@ -86,6 +107,10 @@ def _in_two_columns(text: str) -> Marking | None:
 
 def read_marking(text: str) -> Marking | None:
     """None unless the parts add up to 100: anything else is better shown as it is printed."""
+    if halves := _HALVES.fullmatch(" ".join(text.split())):
+        inside, outside = int(halves[1]), int(halves[2])
+        parts = [("Internal assessment", inside, 0), ("External assessment", 0, outside)]
+        return Marking(parts) if inside + outside == 100 else None
     return _in_one_column(text) or _in_two_columns(text)
 
 
@@ -94,6 +119,8 @@ def _in_one_column(text: str) -> Marking | None:
     ratio = _RATIO.search(plain[:14])
     if ratio:
         plain = plain.replace(ratio[0], " ", 1)
+    for pattern, turned in _ABOVE:
+        plain = pattern.sub(turned, plain)
     first = _NOTE.search(plain)
     body, notes = (plain[: first.start()], plain[first.start() :]) if first else (plain, "")
     # The hours and the full marks of the exam stand in brackets.
