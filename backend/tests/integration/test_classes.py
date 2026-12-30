@@ -215,6 +215,18 @@ async def test_the_plan_follows_what_was_finished(as_user, db, units):
     assert owners == {await db.scalar(select(User.id).where(User.email == STUDENT))}
 
 
+async def test_what_is_over(as_user, db):
+    await as_user(FACULTY, "POST", "/updates", **{**EVAL, "due_date": str(TODAY)})
+    await as_user(REP, "POST", "/updates", **{**EVAL, "course": "os", "title": "Quiz 1", "topics": "paging"})
+    after, tuesday = TODAY + timedelta(8), TODAY + timedelta(1)
+    both = await ask(db, STUDENT, "which tests are over", today=after)
+    assert "These are over for your class" in both.direct and "Quiz 1" in both.direct and "Lab eval" in both.direct
+    assert "Quiz 1" not in (await ask(db, STUDENT, "was there any test yesterday", today=tuesday)).direct
+    still = await ask(db, STUDENT, "is os quiz over", today=tuesday)
+    assert still.direct.startswith("No, that is still ahead.") and "Quiz 1" in still.direct
+    assert (await ask(db, STUDENT, "did we have a test last week", today=tuesday)).missing
+
+
 async def test_a_question_goes_through_the_chat(as_user, client, sign_in, monkeypatch, db):
     soon = class_service.datetime.now(class_service.INDIA).date() + timedelta(2)
     monkeypatch.setattr(class_service, "calendar_today", lambda: soon - timedelta(2))

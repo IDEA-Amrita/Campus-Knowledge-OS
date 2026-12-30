@@ -66,6 +66,8 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
         text = f"{plain_words.without_clock(text)}{' evening' if clock[1].hour >= 17 else ''}"
     # "Can i use the pool at 7" and "gym at 6 am".
     visits = clock is not None and (_VISITS.search(text) is not None or len(text.split()) <= 3)
+    if _PLACED.search(text) and not {*re.findall(r"[a-z]+", text)} - _FILLER - _SMALL_WORDS - _WITH_PLACEMENTS:
+        return await _placements(db, user)
     if (
         not (costs or visits or _ASKED.search(text) or _DOCTOR.search(text))
         or _OTHERS.search(text)
@@ -88,6 +90,29 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
 # "Is the accounts office open at 4": places that only the intercom book has.
 _OFFICE = re.compile(r"\b(?:office|cell|section|counter|desk|department|store)\b")
 _OFFICES = {"accounts", "admission", "admissions", "transport", "placement", "placements", "cir", "icts", "press"}
+
+
+# "When is placement season" and "which companies come for placement".
+_PLACED = re.compile(
+    r"(?=.*\b(?:placements?|campus (?:drives?|recruitments?|interviews?))\b)"
+    r"(?=.*\b(?:when|season|start\w*|begin\w*|dates?|months?|companies|company|visit\w*|which|what time|schedule)\b)"
+)
+_WITH_PLACEMENTS = set(
+    """placement placements campus drive drives recruitment recruitments interview interviews season start starts
+    starting begin begins beginning date dates month months company companies visit visits visiting visited come comes
+    coming schedule which year final semester sem usually happen happens who contact ask whom until till end ends cir
+    recruit recruits recruiting process this next""".split()
+)
+
+
+async def _placements(db: AsyncSession, user: CurrentUser) -> Found | None:
+    if not (lines := (await people_service.lines_of(db, user, "cir office"))[:3]):
+        return None
+    evidence = evidence_from(lines[0][1], lines[0][2], "Intercom", "\n".join(line for line, _, _ in lines))
+    shown = "\n".join(f"- {line.replace(' | ', ', ')} [1]" for line, _, _ in lines)
+    unsaid = "None of the campus pages I have says when placements start or which companies come."
+    direct = f"{unsaid} The placement office (CIR) can tell you:\n\n{shown}"
+    return Found([evidence], direct=direct, settled=True, computed=True)
 
 
 async def _office(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:

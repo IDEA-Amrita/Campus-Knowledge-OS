@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.auth import CurrentUser
-from app.services import classes_left, compare_classes, compare_facts, place_service
+from app.services import classes_left, compare_classes, compare_facts, place_service, shuttle_service
 from app.services.lookup_service import Found
 from app.services.question_parts import DAY
 
@@ -35,7 +35,7 @@ async def asked_about(
             text = DAY.sub(day["day"], before, count=1) if DAY.search(before) else f"{before} {day['day']}"
         elif _FROM_THERE.match(text) and not re.search(r"\b(?:from|to) ", before):
             text = f"{before} {text}"
-    found = await compare_classes.asked_about(db, user, text, now)
+    found = shuttle_service.or_walk(text, now, here) or await compare_classes.asked_about(db, user, text, now)
     found = found or await classes_left.asked_about(db, user, text, now)
     found = found or await compare_facts.asked_about(db, user, text, now.date(), here)
     if found:

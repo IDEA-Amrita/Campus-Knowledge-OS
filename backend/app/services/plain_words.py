@@ -124,6 +124,16 @@ _SHORT_DAY = re.compile(
 _BLOCKS = r"(?:the )?(?:ab ?[1-4]\b|asb\b|academic|block|(?:ground|first|second|third|top) floor)"
 _IN_CONTEXT = (
     _CAN,
+    (re.compile(r"\bcontact (?:details?|info(?:rmation)?)\b"), "contact"),
+    (
+        re.compile(
+            r"\b(?:any|the) (?:other|more) "
+            r"(?=(?:holidays?|events?|workshops?|hackathons?|quiz(?:zes)?|tests?|exams?)\b)"
+        ),
+        "any ",
+    ),
+    # "Cse sem 6 c" is "cse c sem 6".
+    (re.compile(r"\b([a-z]{3}) ((?:sem(?:ester)? ?|s)[1-8]) ([a-h])\b(?! (?:grade|sec))"), r"\1 \3 \2"),
     (re.compile(r"\b(?:fr|forr|foor)\b(?= [a-z0-9])|(?<!and )(?<!to )\bfro\b(?= [a-z0-9])"), "for"),
     (
         re.compile(r"\bimp\b(?=.*\b(?:topics?|questions?|units?|chapters?|portions?|concepts?|dates?|notes?)\b)"),
@@ -184,6 +194,40 @@ _IN_CONTEXT = (
     (re.compile(r"\bdiff\b(?= (?:between|of|in)\b)"), "difference"),
     (re.compile(r"(?<=[a-z?] )nd(?= [a-z])"), "and"),
     (re.compile(r"\btt\b(?!.*\b(?:court|room|table|board|bat|club|play)\b)(?<!play tt)"), "timetable"),
+    # "Hod of eee's number" and "the email of cse a's advisor".
+    (
+        re.compile(
+            r"\b(hods?|heads?|deans?|chair(?:person|man)|advis[eo]rs?|faculty|teacher|sir|mam)"
+            r" of ([\w ]{2,25}?)'?s"
+            r" (numbers?|phone|contact|extension|e?-?mails?|cabin|office|room|name)\b"
+        ),
+        r"\3 of \2 \1",
+    ),
+    # "What is the name of my os sir".
+    (
+        re.compile(
+            r"^(?:(?:what|who)(?:'s| is)? )?(?:the )?names? of (?=(?:(?:my|our|the) )?[\w &]{2,40}?"
+            r" (?:sir|mam|madam|ma'am|teacher|faculty|prof(?:essor)?)\b)"
+        ),
+        "who is ",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:what|who)(?:'s| is)? )?(?:the )?names? of (?:the |my |our )?(sir|mam|madam|teacher|faculty) "
+            r"(?=(?:of|for|who|teaching|taking|handling)\b)"
+        ),
+        r"who is the \1 ",
+    ),
+    # "Class after my next class" and "what do i have after the next one".
+    (
+        re.compile(
+            r"^(?:(?:and|so|ok) )?(?:(?:what|which)(?:'s| is| do (?:i|we) have)? )?(?:the |my |our )?"
+            r"(?:class |lecture |period |one |hour )?"
+            r"(?:(?:that )?(?:is |comes )?after (?:the |my |our |that )?|next to (?:the )?)next"
+            r"(?: (?:class|one|lecture|period|hour))?[ ?.!]*$"
+        ),
+        "what is my class after the next class",
+    ),
 )
 # "Hey", "bro" and "I'm asking when the break ends": the question comes after them.
 _ASKING_WORD = (
@@ -263,9 +307,37 @@ _NOT_ABOUT_THAT = re.compile(
 )
 
 
+# "I'm going to the library now, is it open" asks whether the library is open.
+_ON_THE_WAY = re.compile(
+    r"^(?:i'?m|i am|we are|we'?re|i was|i want to|i will be|i'?ll be)? ?"
+    r"(?:going|goin|heading|headed|walking|planning to go|about to go|on (?:my|the|our) way|go) (?:to|towards)"
+    r" (?P<where>(?:the )?[\w' ]{2,30}?)(?P<when> (?:now|right now|today|tomorrow|tonight))?[ ,.;]+(?:so |but |and )?"
+    r"(?P<asks>(?:is|will|does|when|till when|until when|how long|what time)\b[^,;]*?)\bit\b(?P<rest>[^,;]*)$",
+    re.IGNORECASE,
+)
+
+
+_RIDE_THERE = re.compile(
+    r"^(?:i'?m|i am|we are|we'?re|i want to|i have to|i need to)? ?(?:going|goin|heading|headed|go|get|reach)(?: to)?"
+    r" (?P<where>(?:the )?[\w' ]{2,30}?)(?P<when> (?:now|right now|today|tomorrow))?[ ,.;]+(?:so |but |and )?"
+    r"(?P<asks>(?:is there|are there|when is|when does|any|which|what)\b[^,;?]*?\b(?:shuttles?|bus(?:es)?)\b[^,;?]*?)"
+    r"[ ?.!]*$",
+    re.IGNORECASE,
+)
+
+
+# "Diff btw cse and aie". At the start, or before a question, it is "by the way".
+_BTW = re.compile(
+    r"(?<=\w )btw(?= (?!(?:what|when|where|who|how|is|are|can|do|does|i|we|the exam)\b)[\w.-]+(?: [\w.-]+){0,4}"
+    r" (?:and|&|n|vs) \w)",
+    re.IGNORECASE,
+)
+
+
 def opened(message: str) -> str:
     """The question without what is said around it. "Bro can u tell me when it leaves pls" is "when it leaves"."""
     text = _DATA_SCIENCE.sub("data science", " ".join(message.replace("\u2019", "'").split()))
+    text = _BTW.sub("between", text)
     if _ONLY_CALLS.fullmatch(text):
         return message
     text = _NOT_ABOUT_THAT.sub("", _CALLED.sub("", _BRO.sub("", text)))
@@ -273,6 +345,12 @@ def opened(message: str) -> str:
         text = shorter
     if whether := _WHETHER.match(text):
         text = f"{whether['verb']} {whether['what']} {whether['rest']}"
+    if way := _RIDE_THERE.match(text):
+        to = "" if re.search(r"\bto\b", way["asks"]) else f" to {way['where']}"
+        text = f"{way['asks']}{to}{way['when'] or ''}?"
+    elif way := _ON_THE_WAY.match(text):
+        when = way["when"] or ""
+        text = f"{way['asks']}{way['where']}{way['rest'].rstrip(' ?.!')}{'' if when.strip() in way['rest'] else when}?"
     return text
 
 
@@ -286,8 +364,8 @@ _NO_QUESTION_YET = (
     r"|have|if|any|show|give|list|tell|find|explain|teach|compare)\b)"
 )
 _IS_THERE = re.compile(
-    rf"^{_NO_QUESTION_YET}(?:(?P<day>{_DAY}) )?(?P<what>[^,?!]{{2,50}}?) (?:is "
-    rf"|are )?there(?P<rest>(?: [^,?!]*)?)[ ?!.]*$"
+    rf"^{_NO_QUESTION_YET}(?!(?:i|we|he|she|they|you|i'?m|we'?re)\b)(?:(?P<day>{_DAY}) )?"
+    rf"(?P<what>[^,?!]{{2,50}}?) (?:is |are )?there(?P<rest>(?: [^,?!]*)?)[ ?!.]*$"
 )
 _ASKED_LAST = re.compile(
     rf"^{_NO_QUESTION_YET}(?P<what>[^,?!]{{2,50}}?)(?P<verb> (?:is|are|starts?|begins?|ends?|opens?|closes?|comes?"
@@ -374,7 +452,8 @@ def from_now(text: str, now: datetime) -> str:
         count, unit = found["count"] or found["later"], found["unit"] or found["later_unit"]
         minutes = (_COUNTS.get(count) or int(count)) * (60 if unit.startswith("hour") else 1)
         then = now + timedelta(minutes=minutes)
-        return f"at {then:%H:%M}" if then.date() == now.date() else found[0]
+        said = f"{then.hour % 12 or 12}:{then:%M} am" if then.hour < 8 else f"{then:%H:%M}"
+        return f"at {said}" if then.date() == now.date() else found[0]
 
     return _FROM_NOW.sub(clock, text)
 

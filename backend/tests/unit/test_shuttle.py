@@ -88,3 +88,42 @@ def test_a_walk_between_stops_offers_the_ride() -> None:
         "When is the next shuttle from Academic Block 1 to Central Library?"
     ]
     assert shuttle_service.offer("where is ab1") == []
+
+
+WALK = "is it better to walk from ab1 to ab3 or take the shuttle"
+
+
+@pytest.mark.parametrize(
+    ("message", "hour", "said"),
+    [
+        (WALK, 11, "Walking is quicker now"),
+        (WALK, 23, "**Walk.**"),
+        ("walk or shuttle to ab3", 23, "The last shuttle of the day"),
+        ("walk or shuttle from the main gate to ab1", 11, "no stop named after"),
+    ],
+)
+def test_walk_or_shuttle(message, hour, said):
+    found = shuttle_service.or_walk(message, MORNING.replace(hour=hour, minute=0))
+    assert found and said in (found.direct or "") and found.evidence
+
+
+def test_walk_or_shuttle_asks_for_the_start():
+    noon = MORNING.replace(hour=12, minute=0)
+    found = shuttle_service.or_walk("walk or shuttle to ab3", noon)
+    assert found and found.ask and found.locate and found.choices
+    assert shuttle_service.or_walk("should i take the bus or walk to the city", noon) is None
+    assert shuttle_service.or_walk("how do i walk to ab3", noon) is None
+
+
+def test_a_day_is_answered_with_every_day() -> None:
+    for message in ("is the shuttle running tomorrow", "is there a shuttle on sunday"):
+        assert ask(message).startswith("The shuttle runs every day, also on Sundays and holidays")
+
+
+def test_walking_instead_after_the_shuttle() -> None:
+    talked = {"tool": "shuttle"}
+    found = ask("how much time to walk instead", MORNING, talked)
+    assert "about 15 minutes on foot" in found and "fare" not in found
+    assert "in 30 minutes" in found
+    night = ask("how long is the walk", MORNING.replace(hour=1, minute=0), talked)
+    assert "**9:35 AM**, then" in night  # And no "in 515 minutes".

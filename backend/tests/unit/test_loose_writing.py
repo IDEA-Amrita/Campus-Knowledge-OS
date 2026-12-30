@@ -335,3 +335,49 @@ def test_the_typed_words_are_read_first():
     message = "is the shutlte bus there"
     assert spelling.corrected(message, WORDS, SHORT) != message
     assert next(iter(spelling.guesses(message, WORDS, SHORT))) == message
+
+
+@pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        ("class after my next class", "what is my class after the next class"),
+        ("what do i have after my next class", "what is my class after the next class"),
+        ("whats the class after next", "what is my class after the next class"),
+        ("next to next class", "what is my class after the next class"),
+        ("after next week", "after next week"),
+        ("hod of eee's number", "number of eee hod"),
+        ("whats the name of my os sir", "who is my os sir"),
+        ("name of the library", "name of the library"),
+        ("im goin to the library now is it open", "is the library open now?"),
+        ("i'm heading to the gym tomorrow, when does it close?", "when does the gym close tomorrow?"),
+        ("i am going to ab3 now is there a shuttle", "is there a shuttle to ab3 now?"),
+        ("i have to go to ab3 when is the next shuttle", "when is the next shuttle to ab3?"),
+        ("tomorrow class is there?", "is there class tomorrow"),
+        ("i am free is there class now", "i am free is there class now"),
+    ],
+)
+def test_what_the_reader_is_doing_is_no_question(message, said):
+    assert plain_words.plain(plain_words.opened(message)) == said
+
+
+def test_a_known_abbreviation_can_still_be_a_slip():
+    # "Cga" may be a course as well, so it is only a second reading.
+    assert "minimum cgpa for minor" in list(spelling.guesses("minimum cga for minor", WORDS, {"cga"}))
+
+
+@pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        ("wats the diff btw cse and aie", "wats the diff between cse and aie"),
+        ("distance btw ab1 and ab3", "distance between ab1 and ab3"),
+        ("btw when is the exam and the quiz", "btw when is the exam and the quiz"),
+        ("btw is the library open", "btw is the library open"),
+    ],
+)
+def test_by_the_way_and_between(message, said):
+    assert plain_words._BTW.sub("between", message) == said
+
+
+def test_an_hour_from_now_at_night():
+    assert plain_words.from_now("free rooms after 1 hour", datetime(2026, 12, 31, 1, 26)) == "free rooms at 2:26 am"
+    assert plain_words.from_now("free rooms after 1 hour", datetime(2026, 12, 31, 14, 10)) == "free rooms at 15:10"

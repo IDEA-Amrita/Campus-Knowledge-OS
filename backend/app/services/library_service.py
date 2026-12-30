@@ -116,6 +116,11 @@ async def _hours(db: AsyncSession, user: CurrentUser) -> _Hours | None:
     return None
 
 
+_TILL_WHEN = re.compile(
+    r"^(?:and |so )?(?:till when|until when|(?:when|what time) (?:does|do|will) (?:it|they)|from when)\b"
+)
+
+
 async def _when_open(db: AsyncSession, user: CurrentUser, text: str, now: datetime) -> Found | None:
     hours = await _hours(db, user)
     if hours is None:
@@ -164,6 +169,7 @@ async def _when_open(db: AsyncSession, user: CurrentUser, text: str, now: dateti
         why = f" {calendar.say(day)} [2]"
     opens, closes = hours.kinds[kind]
     called = {0: "today", 1: "tomorrow"}.get((day - today).days, f"on {say_date(day)}")
+    noted["day"] = called
     if asked:
         how, at = asked
         if how in ("till", "until", "before"):
@@ -297,6 +303,8 @@ async def asked_about(
         return None
     if found := await _rules(db, user, text):
         return found
+    if follows and previous and previous.get("day") and not days and _TILL_WHEN.search(text):
+        text = f"{text} {previous['day']}"  # "Till when" after "is the library open tomorrow".
     if _HOURS.search(text) or calendar_service.day_named(text, now.date()) or _DAY.search(text):
         return await _when_open(db, user, text, now)
     return None

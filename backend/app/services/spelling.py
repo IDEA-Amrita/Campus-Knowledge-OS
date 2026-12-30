@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.services import local_words, plain_words
+from app.services.programmes import ALIASES
 from app.services.vocabulary import Vocabulary
 
 LONGEST = 60  # Words. A longer message is a pasted text.
@@ -29,6 +30,7 @@ _CONTRACTED = frozenset(
 )
 # Common words that a dropped or a wrong letter makes of others.
 _MISTAKEN = {
+    "cga": "cgpa", "cgp": "cgpa", "hal": "hall", "hals": "halls",
     "fee": "free", "form": "from", "weak": "week", "weaks": "weeks", "were": "where", "here": "where", "wear": "where",
     "our": "hour", "ours": "hours", "lat": "last", "list": "last", "lost": "last", "tie": "time", "ties": "times",
     "rom": "room", "roms": "rooms", "boo": "book", "mass": "mess", "miss": "mess", "less": "mess", "lap": "lab",
@@ -184,7 +186,7 @@ def meant(typed: str, words: Vocabulary | None = None, names: Collection[str] = 
 def _is_right(word: str, words: Vocabulary | None, names: Collection[str]) -> bool:
     if len(word) < 3 or word in _ASKED or word in _CONTRACTED or word in names:
         return True
-    if word in local_words.WORDS or word in plain_words.WRITTEN:
+    if word in local_words.WORDS or word in plain_words.WRITTEN or word.upper() in ALIASES:
         return True
     return _is_form(word, _ASKED) or bool(words and (word in words.names or word in words.courses))
 

@@ -1,8 +1,10 @@
 """Upload, reading, lookups and chat together. Only the two AI models are replaced."""
 
+import asyncio
 import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, time
 from uuid import UUID, uuid4
 
@@ -14,7 +16,7 @@ from app.ai import embeddings
 from app.ai.llm import LLMProvider, LLMUnavailable
 from app.core.config import get_settings
 from app.core.storage import get_storage
-from app.models import AuditLog, CampusChunk, ChatMessage, Document, ExamEntry, TimetableEntry
+from app.models import AuditLog, CampusChunk, ChatMessage, CurriculumChunk, Document, ExamEntry, TimetableEntry
 from app.schemas.auth import CurrentUser
 from app.schemas.chat import Plan
 from app.services import chat_service, document_service, search_service
@@ -225,6 +227,18 @@ async def test_reading_a_document_again_replaces_its_records(client, sign_in, db
     assert await document_service.ingest(document_id) == "indexed"
     listed = (await client.get("/curriculum/courses", headers=admin["headers"])).json()
     assert listed["total"] == 2
+
+
+async def test_two_runs_at_once_store_a_document_once(client, sign_in, db):
+    document_id = await ready(client, await sign_in(ADMIN), pdf(SYLLABUS))
+    passages = select(func.count()).select_from(CurriculumChunk).where(CurriculumChunk.document_id == document_id)
+    once = await db.scalar(passages)
+    await db.execute(update(Document).where(Document.id == document_id).values(status="pending"))
+    await db.commit()
+    with ThreadPoolExecutor(1) as one_by_one:  # The PDF library is not thread safe.
+        runs = [document_service.ingest(document_id, one_by_one) for _ in range(2)]
+        assert await asyncio.gather(*runs) == ["indexed", "indexed"]
+    assert await db.scalar(passages) == once
 
 
 async def test_the_same_file_is_added_once(client, sign_in):
@@ -573,17 +587,17 @@ async def test_questions_without_an_answer(client, sign_in, llm):
 
 
 async def test_a_chat_is_private_and_can_be_deleted(client, sign_in, db, llm):
-    llm.plan = {"question": "hi", "reply": "Hello!"}
+    llm.plan = {"question": "nice to meet you hi", "reply": "Hello!"}
     mine, other = await sign_in(CSE), await sign_in(ADMIN)
-    started = await ask(client, mine, "hi")
+    started = await ask(client, mine, "nice to meet you hi")
     path = f"/chat/conversations/{started['conversation_id']}"
     assert [m["content"] for m in (await client.get(path, headers=mine["headers"])).json()["messages"]] == [
-        "hi",
+        "nice to meet you hi",
         "Hello!",
     ]
     for method in ("GET", "DELETE"):
         assert (await client.request(method, path, headers=other["headers"])).status_code == 404
-    body = {"message": "hi", "conversation_id": started["conversation_id"]}
+    body = {"message": "nice to meet you hi", "conversation_id": started["conversation_id"]}
     assert (await client.post("/chat", json=body, headers=other["headers"])).status_code == 404
     listed = (await client.get("/chat/conversations", headers=other["headers"])).json()["items"]
     assert started["conversation_id"] not in [item["id"] for item in listed]
@@ -659,9 +673,21 @@ async def test_busy_models_are_reported_and_nothing_is_saved(client, sign_in, mo
 
     monkeypatch.setattr(llm, "generate_json", busy)
     before = await db.scalar(select(func.count()).select_from(ChatMessage))
-    response = await client.post("/chat", json={"message": "hi"}, headers=(await sign_in(CSE))["headers"])
+    question = {"message": "tell me a joke"}
+    response = await client.post("/chat", json=question, headers=(await sign_in(CSE))["headers"])
     assert (response.status_code, response.json()["code"]) == (503, "ANSWERS_BUSY")
     assert await db.scalar(select(func.count()).select_from(ChatMessage)) == before
+
+
+async def test_a_greeting_needs_no_model(client, sign_in, monkeypatch, llm):
+    async def busy(*_, **__):
+        raise LLMUnavailable
+
+    monkeypatch.setattr(llm, "generate_json", busy)
+    student = await sign_in(CSE)
+    hello = await ask(client, student, "hii bro")
+    assert hello["answer"].startswith("Hi!") and not hello["abstained"] and hello["suggestions"]
+    assert "timetable" in (await ask(client, student, "what can u do", hello["conversation_id"]))["answer"]
 
 
 async def test_without_any_model_the_closest_passages_are_shown(client, sign_in, monkeypatch, llm):
@@ -783,7 +809,7 @@ async def test_no_stated_prerequisite_is_not_a_yes(client, sign_in, llm):
     assert "check with your department" in reply["answer"] and "yes" not in reply["answer"].lower()
 
 
-@pytest.mark.parametrize(("message", "kept"), [("what is the capital of japan", False), ("hi there", True)])
+@pytest.mark.parametrize(("message", "kept"), [("what is the capital of japan", False), ("hi nice to meet you", True)])
 async def test_a_model_never_answers_off_topic_questions(client, sign_in, llm, message, kept):
     llm.plan = {"question": message, "reply": "Tokyo."}
     assert ((await ask(client, await sign_in(CSE), message))["answer"] == "Tokyo.") is kept

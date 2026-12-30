@@ -37,7 +37,7 @@ _FILLER = set(
     price charge charges pass passes card free pay amount rate register apply amrita coimbatore city day scholar
     scholars student students vacation drop drops back come comes coming tomorrows am pm that area side towards till
     also office department section incharge charge cell phone contact call mobile telephone helpline landline whom who
-    email mail regarding ask bus's open opens opened close closes closed timing""".split()
+    email mail regarding ask bus's open opens opened close closes closed timing too also only alone""".split()
 )
 
 

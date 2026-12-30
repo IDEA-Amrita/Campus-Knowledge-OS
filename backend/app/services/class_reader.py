@@ -43,6 +43,7 @@ _REACHED = re.compile(
     r"\b(?:contact(?:ed)?|reach|meet|e-?mails?|mails?|ids?|address(?:es)?|call|talk|speak|message|find|write|names?|details?"
     r"|info|information|how|i|to|phone|mobile|numbers?|no|extension|cell)\b"
 )
+_ALL = re.compile(r"\b(?:all|every|each|list|everyone)\b")
 _WHERE = re.compile(r"\b(?:where|(?:class ?|lecture )?rooms?|venues?|halls?|location|which (?:block|floor|building))\b")
 _WHEN = re.compile(
     r"\b(?:when|time ?tables?|timings?|times?|schedules?|sched|what days?|which days?|days?|hours?|periods?)\b"
@@ -85,7 +86,7 @@ _FILLER = set(
     what's whats when which will with would you your handle handles teach teaches taking takes take taught
     coming conducted scheduled happen happens year years semester sem batch btech college among amongst out
     we'll i'm i've who's where's when's sir's mam's between till until total yeah and/or usually
-    normally yes right""".split()
+    normally yes right detail details info information""".split()
 )
 # settle() reads these.
 _PART_OF_DAY = re.compile(
@@ -210,6 +211,10 @@ async def read(
             return None
         known = await course_names.courses_of(db, user, found.get("programme") or user.department_code)
         other = course_names.find(asked, known, lambda word: word in _FILLER)
+        if other.sure < 2 and who and "programme" in found:
+            # "Who teaches os in mechanical", which has no such course.
+            known = await course_names.courses_of(db, user, None)
+            other = course_names.find(" ".join(left), known, lambda word: word in _FILLER)
         said = {*left, *_rest(_LESSON.sub(" ", course or ""))}  # "Compiler" and "design class".
         if other.sure < 2 or not said <= set(other.phrase.split()):
             return None
@@ -218,7 +223,12 @@ async def read(
         return wanted.model_copy(update={"course": course, "about": "faculty" if who else ""})
 
     if advisor:
-        return None if course or free or day else wanted.model_copy(update={"about": "contact", "weekdays": []})
+        if course or free or day:
+            return None
+        own = "section" in found or re.search(r"\b(?:my|our|us|i|we|me)\b(?! (?:need|want))", asked)
+        wider = {"programme", "batch_year", "year", "semester"} & found.keys() or _ALL.search(asked)
+        every_one = sections or (not own and bool(wider))  # "Class advisors of cse 2024".
+        return wanted.model_copy(update={"about": "contact", "weekdays": [], "all_sections": every_one})
     named_class = "programme" in found or "section" in found
     timed = wanted.slot or wanted.at or wanted.after or wanted.before
     hours = re.search(r"\bcollege\b", asked) and re.search(

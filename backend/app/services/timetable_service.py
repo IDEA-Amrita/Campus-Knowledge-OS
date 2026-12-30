@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
+from difflib import SequenceMatcher
 from typing import Any
 
 from sqlalchemy import Select, select
@@ -72,8 +73,9 @@ class Week:
         return self.details.get("slots") or []
 
     def name(self, item: TimetableEntry) -> str:
-        official = self.names.get(item.course_code or "")
-        return f"{item.title} [{official}]" if official and official.lower() not in item.title.lower() else item.title
+        title = shown(item.title, item.course_code, self.names.get(item.course_code or ""))
+        official = _small_letters(self.names.get(item.course_code or "", ""))
+        return f"{title} [{official}]" if official and _letters(official) not in _letters(title) else title
 
     def matching(self, course: str) -> list[TimetableEntry]:
         plain = " ".join(course.lower().split())
@@ -267,6 +269,9 @@ async def class_of(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: d
             having |= {(week.section, number) for week in weeks if week.matching(wanted.course)}
         if len({number for _, number in having}) == 1:
             chosen = [row for row in chosen if (row.section, row.semester) in having]
+        elif not having and wanted.programme and not wanted.semester:
+            nothing = f"No timetable of {code} has {wanted.course} this semester"  # "Who teaches os in mechanical".
+            return [], Found(missing=nothing, unsure=True)
     if wanted.all_sections and len({(row.degree, row.semester) for row in chosen}) == 1:
         query = allowed.where(entry.department_code == code, entry.degree == chosen[0].degree)
         query = query.where(entry.semester == chosen[0].semester)
@@ -291,6 +296,9 @@ async def class_of(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: d
 
 async def timetable(db: AsyncSession, user: CurrentUser, wanted: Lookup, today: date, message: str = "") -> Found:
     weeks, problem = await class_of(db, user, wanted, today)
+    if wanted.about == "contact" and not wanted.course and wanted.all_sections:
+        if everyone := await _all_advisors(db, user, wanted, weeks, today):
+            return everyone
     if wanted.about == "contact" and not wanted.course and not (problem and problem.ask):
         if advisors := await _advisors(db, user, wanted, weeks, today):
             return advisors
@@ -340,6 +348,35 @@ async def _advisors(
         return None
     pg = degree_of(wanted.degree) not in (None, "BTech")
     return await advisor_service.of_class(db, user, code, (wanted.section or "").upper(), year, pg, [])
+
+
+async def _all_advisors(
+    db: AsyncSession, user: CurrentUser, wanted: Lookup, weeks: list[Week], today: date
+) -> Found | None:
+    """ "Class advisors of all sections" and "class advisors of cse 2024"."""
+    started = today.year if today.month >= 6 else today.year - 1
+    degree = degree_of(wanted.degree)
+    code = match_programme(wanted.programme or user.department_code, dict.fromkeys(ALIASES, ""), wanted.degree)
+    if weeks:
+        code, year = weeks[0].code, started - (weeks[0].semester - 1) // 2
+        degree = weeks[0].degree
+    else:
+        own = user.batch_year if not wanted.programme or code == user.department_code else None
+        year = wanted.batch_year or (started - (wanted.semester - 1) // 2 if wanted.semester else own or 0)
+    if code is None:
+        return None
+    if not year:
+        batches = await advisor_service.batches_of(db, user, code)
+        if not batches:
+            return None
+        choices = [f"Class advisors of {code} {batch} batch" for batch in batches]
+        return Found(ask=f"The class advisors of which {code} batch: {listed(batches, 'or')}?", choices=choices)
+    printed = {
+        week.section: (week.document, names)
+        for week in weeks
+        if (names := (week.details.get("advisors") or {}).get("names") or [])
+    }
+    return await advisor_service.of_batch(db, user, code, year, degree not in (None, "BTech"), printed)
 
 
 _WHO = re.compile(r"\bwho\b|\b(?:teachers?|facult(?:y|ies)|professors?|sir|mam|madam|staff)\b")
@@ -473,22 +510,25 @@ def _place_and_teacher(item: TimetableEntry) -> str:
     return "".join([f", {item.room}" if item.room else "", f", with {item.faculty}" if item.faculty else ""])
 
 
+_AFTER_NEXT = re.compile(r"\bafter (?:the |my |our )?next (?:class|hour|period|lecture|lab)\b")
+
+
 def _at_the_moment(week: Week, message: str, now: datetime) -> Found:
     """The class that is running and the one after it, by the regular timetable."""
     today, clock = (now.weekday() + 1) % 7, now.time()
     asked = [item for item in week.classes if item.is_lab] if "lab" in message else week.classes
     running = [item for item in asked if item.weekday == today and item.starts_at <= clock < item.ends_at]
-    ahead = sorted(
-        ((item.weekday - today) % 7 or (7 if item.starts_at <= clock else 0), item.starts_at) for item in asked
-    )
-    following = [
-        item
-        for item in asked
-        if ahead and ((item.weekday - today) % 7 or (7 if item.starts_at <= clock else 0), item.starts_at) == ahead[0]
-    ]
+
+    def away(item: TimetableEntry) -> tuple[int, time]:
+        return (item.weekday - today) % 7 or (7 if item.starts_at <= clock else 0), item.starts_at
+
+    ahead = sorted({away(item) for item in asked})
+    following = [item for item in asked if ahead and away(item) == ahead[0]]
+    later = [item for item in asked if away(item) in ahead[1:2]] if _AFTER_NEXT.search(message) else []
     if not following:
         return _classes(week, Lookup(tool="timetable", labs_only=True))
-    sources = week.sources([*running, *following], list(map(week.line, [*running, *following])))
+    shown = [*running, *following, *later]
+    sources = week.sources(shown, list(map(week.line, shown)))
     marks, lines = _marks(sources), []
 
     def say(item: TimetableEntry) -> str:
@@ -498,11 +538,17 @@ def _at_the_moment(week: Week, message: str, now: datetime) -> Found:
         lines.append(f"{week.who} has this class now: {listed([say(item) for item in running])}. {marks}")
     elif _RIGHT_NOW.search(message):
         lines.append(f"{week.who} has no class right now. {marks}")
-    days = ahead[0][0]
-    day = {0: "today", 1: f"tomorrow ({DAYS[following[0].weekday]})"}.get(days, f"on {DAYS[following[0].weekday]}")
+
+    def day_of(item: TimetableEntry) -> str:
+        name = DAYS[item.weekday]
+        return {0: "today", 1: f"tomorrow ({name})"}.get(away(item)[0], f"on {name}")
+
     kind = "lab" if "lab" in message else "class"
-    lines.append(f"The next {kind} is {day}: {listed([say(item) for item in following])}. {marks}")
-    if bare := [week.name(item) for item in following if not _place_and_teacher(item)]:
+    lines.append(f"The next {kind} is {day_of(following[0])}: {listed([say(item) for item in following])}. {marks}")
+    if later:
+        when = "" if away(later[0])[0] == ahead[0][0] else f", {day_of(later[0])}"
+        lines.append(f"The {kind} after it{when}: {listed([say(item) for item in later])}. {marks}")
+    if bare := [week.name(item) for item in [*following, *later] if not _place_and_teacher(item)]:
         lines.append(f"The timetable names no room and no teacher for {listed(list(dict.fromkeys(bare)))}.")
     elif _WHERE.search(message) and (silent := [week.name(item) for item in following if not item.room]):
         lines.append(f"The timetable doesn't state the room of {listed(silent)}.")
@@ -532,6 +578,47 @@ async def _course_names(db: AsyncSession, user: CurrentUser, codes: set[str]) ->
         .order_by(CurriculumCourse.regulation_year)
     )
     return {code: name for code, name in rows}
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower().replace("&", "and"))
+
+
+_SMALL = {"and", "for", "of", "the", "in", "to", "on", "with", "an"}
+_COUNTS = re.compile(r"\b(?:\d+|[IVX]+)\b")
+_AS_NUMBER = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6"}
+_PLACE_IN_FRONT = re.compile(r"^(?:PE|OE|FE)[\s-]*(?:\d|I{1,3})?\s*:\s*")
+
+
+def _small_letters(name: str) -> str:
+    """ "ENVIRONMENTAL SCIENCE AND SUSTAINABILITY" as other names are written."""
+    if not name.isupper() or " " not in name:
+        return name
+    words = [word if _COUNTS.fullmatch(word) or len(word) == 1 else word.capitalize() for word in name.split()]
+    return " ".join(word.lower() if at and word.lower() in _SMALL else word for at, word in enumerate(words))
+
+
+def shown(title: str, code: str | None, official: str | None) -> str:
+    """A class as its timetable prints it. The curriculum gives the name where only a code, a short form or a slip of
+    the pen stands. A name that says something else is kept."""
+    title = _PLACE_IN_FRONT.sub("", title)
+    if not official or not code:
+        return title
+    official = _small_letters(official)
+    if official.lower() in title.lower():
+        return title
+    if title.startswith(code):
+        behind = title[len(code) :].strip(" -\u2013:")
+        return f"{official} {behind}".strip()
+    plain = re.split(r" \(Lab\)| \u2013 ", title)[0]
+    said, meant = _letters(plain), _letters(official)
+    numbers = [[_AS_NUMBER.get(one, one) for one in _COUNTS.findall(name)] for name in (plain, official)]
+    alike = numbers[0] == numbers[1] and SequenceMatcher(None, said, meant).ratio() >= 0.9
+    if alike or (len(said) >= 4 and not numbers[0] and said in meant):
+        lab, note = title.endswith(" (Lab)"), title[len(plain) :].removesuffix(" (Lab)")
+        note = "" if _letters(note) in meant else note  # The end of the name, or its number once more.
+        return f"{official}{note}{' (Lab)' * lab}"
+    return title
 
 
 def _plain_title(item: TimetableEntry) -> str:

@@ -17,7 +17,11 @@ from app.services.search_service import Evidence
 _SHUTTLE = re.compile(
     r"\b(?:campus |college )?(?:shuttles?|shuttel|shutle|shuttal|bugg(?:y|ies))(?: (?:bus(?:es)?|service))?\b"
 )
-_FARE = re.compile(r"\b(?:free|fares?|fees?|cost|price|charges?|pay|paid|tickets?|how much|money)\b")
+_FARE = re.compile(r"\b(?:free|fares?|fees?|cost|price|charges?|pay|paid|tickets?|how much(?! time)|money)\b")
+_ON_A_DAY = re.compile(r"\b(?:tomorrow|tonight|this week|next week)\b")
+_IS_IT_RUNNING = re.compile(
+    r"\b(?:is|are|will|does|do)\b.*\b(?:run(?:s|ning)?|there|available|work(?:s|ing)?|operat\w+|come)\b"
+)
 _BUS = re.compile(r"\b(?:bus(?:es)?)(?: service)?\b")
 _INSIDE = re.compile(
     r"\b(?:inside|within|local|internal|in|around) (?:the |our )?(?:campus|college)\b|\b(?:local|internal) bus"
@@ -114,7 +118,11 @@ def asked_about(
     text = " ".join(re.sub(r"[?!,]", " ", message.lower()).split())
     if len(text.split()) > 16:
         return None
-    follows = bool(previous and previous.get("tool") == "shuttle" and _FOLLOWS.match(text))
+    talked = bool(previous and previous.get("tool") == "shuttle")
+    if talked and _WALK_INSTEAD.match(text):
+        both = " to ".join(stop["near"][-1] for stop in (schedule().stops[0], schedule().stops[-1]))
+        return or_walk(f"walk or shuttle from {both}", now, here)
+    follows = talked and _FOLLOWS.match(text) is not None
     named = bool(_SHUTTLE.search(text))
     if not named and not follows and not _BUS.search(text):
         return None
@@ -142,8 +150,99 @@ def asked_about(
     if start is None and len(ends) > 1:
         start, ends = ends[0], ends[1:]
     end = ends[0] if ends else None
-    days = bool(_SUNDAY.search(text))
+    days = bool(_SUNDAY.search(text) or (_ON_A_DAY.search(text) and _IS_IT_RUNNING.search(text)))
     return _answer(text, start, end, limit, now, days, here)
+
+
+_ON_FOOT = re.compile(r"\b(?:(?:by|on) (?:foot|walk)|walk(?:ing|s)?)\b")
+_WALK_INSTEAD = re.compile(
+    r"^(?:and |or |so |then |ok )*(?:(?:how (?:long|much time|many min\w*)|what if|can|is it|should)\b"
+    r".*\bwalk(?:ing|able)?\b.*"
+    r"|(?:by |on )?(?:walk(?:ing)?|foot)(?: instead| then| time)?)$"
+)
+_EITHER = re.compile(
+    r"\b(?:or|vs|versus|than|better|faster|quicker|fastest|quickest|should i|which (?:one|is))\b|\band\b"
+)
+_CHOOSING = set(
+    """or vs versus than better best faster quicker fastest quickest should i we which one is it take taking by go going
+    get reach to the a what good time long how much does do will prefer worth just and between me be more easier easy
+    way using use ride riding""".split()
+)
+
+
+def or_walk(message: str, now: datetime, here: place_service.Here | None = None) -> Found | None:
+    """ "Should I walk from ab1 to ab3 or take the shuttle": how long the walk is, and when the next ones leave."""
+    text = " ".join(re.sub(r"[?!,]", " ", message.lower()).split())
+    rides = _SHUTTLE.search(text) or _BUS.search(text)
+    if not (rides and _ON_FOOT.search(text) and _EITHER.search(text)) or len(text.split()) > 20:
+        return None
+    plain = _BUS.sub(" ", _SHUTTLE.sub(" ", _INSIDE.sub(" ", _ON_FOOT.sub(" ", text))))
+    said = place_service.read(plain)
+    if said.left - _WORDS - _CHOOSING or said.kind or said.room or len(said.places) > 2:
+        return None
+    if not said.places:
+        choices = ["Walk or shuttle from AB1 to AB3?", "Walk or shuttle from AB3 to AB1?"]
+        return Found(ask="From where to where?", choices=choices) if _SHUTTLE.search(text) else None
+    start = next((place for place, at in said.places if _FROM.search(said.text[:at])), None)
+    ends = [place for place, _ in said.places if place is not start]
+    if not ends:
+        return Found(ask="Where do you want to go?")
+    if start is None and len(ends) == 2:
+        start, ends = ends[0], ends[1:]
+    end = ends[0]
+    origin: place_service.Place | None = start or here
+    held, clock = schedule(), now.time().replace(second=0, microsecond=0)
+    if origin is None and all(at < clock for times in held.ways for at in times):
+        latest = max(at for times in held.ways for at in times)
+        gone = f"**Walk.** The last shuttle of the day was at {_say(latest)}. [1]"
+        gone += "\n\nTell me where you are, and I describe the way."
+        starts = [name for name in ("AB1", "AB2", "AB3") if name != end.short]
+        choices = [f"How do I walk from {name} to {end.short}?" for name in starts]
+        return Found([held.evidence()], direct=gone, choices=choices, computed=True, noted={"tool": "shuttle"})
+    if origin is None and re.search(r"\band\b", text):
+        return None  # Two questions, of which the first has an answer.
+    if origin is None:
+        near = [name for name in ("AB1", "AB2", "AB3", "the main gate") if name != end.short]
+        choices = [f"Walk or shuttle from {name} to {end.short}?" for name in near]
+        return Found(ask="From where?", choices=choices, locate=True)
+    way = place_service.walk(origin, end)
+    if way is None:
+        return None
+    first, last = _closest(origin)[0] if isinstance(origin, place_service.Here) else _stop(origin), _stop(end)
+    evidence = [*place_service.walk_evidence(origin, end, way), held.evidence()]
+    ride = f"[{len(evidence)}]"
+    foot = f"From {place_service.named(origin)} to {place_service.named(end)} it is {way.said()}. [1]"
+    if first is None or last is None or first == last:
+        missed = end if last is None or first == last else origin
+        why = (
+            "stops at neither end of that way"
+            if first is None and last is None
+            else ("has the same stop for both" if first == last else f"has no stop named after {missed.short}")
+        )
+        text = f"**Walk.** {foot}\n\nThe campus shuttle {why}. {ride}"
+        return Found(evidence, direct=text, computed=True, noted={"tool": "shuttle"})
+    direction = 0 if first < last else 1
+    ahead = [at for at in held.ways[direction] if at >= clock]
+    begin = held.stops[-direction]["short"]
+    note = f" It leaves from {begin}, and no times are printed for the stop at {held.stops[first]['short']}."
+    note = note if first not in (0, len(held.stops) - 1) else ""
+    if not ahead:
+        text = f"**Walk.** {foot}\n\nThe last shuttle that way was at {_say(held.ways[direction][-1])}. {ride}"
+        return Found(evidence, direct=text, computed=True, noted={"tool": "shuttle"})
+    wait = _minutes(ahead[0]) - _minutes(now.time())
+    minutes = max(1, round(way.seconds / 60))
+    verdict = "**Walking is quicker now.**" if wait >= minutes else "**The shuttle can be quicker now.**"
+    then = f", then {' and '.join(_say(at) for at in ahead[1:3])}" if len(ahead) > 1 else ", which is the last one"
+    soon = f", in {wait} minute{'' if wait == 1 else 's'}" if wait <= 90 else ""
+    text = (
+        f"{verdict} {foot}\n\nThe next shuttle that way is at **{_say(ahead[0])}**{soon}{then}. {ride}{note}"
+        " The schedule doesn't print how long the ride takes."
+    )
+    return Found(evidence, direct=text, computed=True, noted={"tool": "shuttle"})
+
+
+def _minutes(at: time) -> int:
+    return at.hour * 60 + at.minute
 
 
 def _anywhere(places: list[tuple[place_service.Place, int]], stops: list[tuple[int | None, int]]) -> Found:

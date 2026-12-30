@@ -61,7 +61,8 @@ WHEN = re.compile(
     r"|\bvisiting hours\b"
 )
 WHO = re.compile(
-    r"\bcontacts?\b|\bwhom?\b|\bphone\b|\bnumbers?\b|\be-?mails?\b|\bmail id\b|\boffice\b|\bwhere\b|\bwhich room\b"
+    r"\bcontacts?\b|\bwhom?\b|\bphone\b|\bcall\b|\bnumbers?\b|\be-?mails?\b|\bmail id\b|\boffice\b|\bwhere\b"
+    r"|\bwhich room\b"
 )
 FORM = re.compile(r"\bforms?\b")
 ONLY_IN_FULL = re.compile(r"(?!)")  # For a sentence that only the whole list has.

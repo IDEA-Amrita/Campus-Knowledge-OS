@@ -52,6 +52,11 @@ BOOK = [
         "| Mark Range: 71 | 77 Grade: B | Grade Points: 7 | Mark Range: 64 | 70 Grade: C | Grade Points: 6 | Mark Range: "
         "57 | 63 Grade: P | Grade Points: 5 | Mark Range: 50 | 56 Grade: F | Grade Points: 0 | Mark Range: 0 | 49",
     ),
+    (
+        24,
+        "Candidates securing a CGPA of 9.00 and above \u2013 \u201cFIRST CLASS WITH DISTINCTION\u201c. Candidates securing a CGPA "
+        "between 7.00 and 8.99 \u2013 \u201cFIRST CLASS\u201d",
+    ),
 ]
 
 
@@ -83,6 +88,10 @@ def answer(question: str) -> str:
         ("68 marks in nptel which grade", "68 marks are a **B**. [1] You get one grade higher, so **B+**. [2]"),
         ("passing marks", "a **P** grade (5 points) or better. [1]"),
         ("revaluation rules", "**within 9 days** of the results"),
+        ("is 9.1 cgpa first class", "A CGPA of 9.1 is enough for **first class with distinction**. [1]"),
+        ("is 7.4 first class", "**Yes**, a CGPA of 7.4 is **first class**. [1]"),
+        ("is 6.8 cgpa first class", "**No**, a CGPA of 6.8 is below first class, which starts at 7.00. [1]"),
+        ("cgpa for first class", "**First class**: a CGPA between 7.00 and 8.99. [1]"),
     ],
 )
 def test_the_book_answers(question, said):

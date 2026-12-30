@@ -1,6 +1,6 @@
 # Evaluation
 
-Measured on a laptop between 26 and 29 December 2026. The latest runs had 3,928 documents loaded: 334 campus pages, 152 curricula, 16 notices and 3,426 question papers of the campus archive.
+Measured on a laptop between 26 and 31 December 2026. The latest runs had 3,928 documents loaded: 334 campus pages, 152 curricula, 16 notices and 3,426 question papers of the campus archive.
 
 ## Questions with known answers
 
@@ -80,9 +80,17 @@ The course type (core, professional elective, open elective) wasn't part of this
 
 **Smoke test, 29 December.** Two new sets of 830 questions made from the records, now also about past questions, places, walking, the shuttle, food, classes, events and notices, got no wrong fact. 32 were left to the language model, 3 were answered with "not found" and 4 asked which one was meant. One of the "not found" replies was a fault (a course name lost its last letter) and was corrected. In plain requests for past questions (by unit, marks, topic, year), the share that needs a language model fell from about two thirds to almost none.
 
+**Test of 30 and 31 December.** This one was about how students really write: typing mistakes, missing words, single words, short follow-ups, two questions in one message, and comparisons.
+
+- 3,273 questions in 125 sets and about 85 conversations were asked with every language model switched off. 31 questions (1%) were left to a model; the records answered the rest.
+- 640 of the questions have an expected answer. In the last run 53 missed it: 52 because the date had changed at midnight or the expected text was out of date, and one was a real mistake ("when is Pongal" found the breakfast dish). It was corrected.
+- New and changed answers were read by eye. Among the mistakes that were found and corrected: class advisors of one section given for all sections, the e-mail addresses of two advisors with the same surname swapped, a holiday missing in the answers to teachers, and follow-ups that lost what was asked before.
+- All 152 curricula were read again and compared with the version before. 115 courses were added and 136 semesters corrected, most of them in B.Sc. Physics and the two MSW curricula, whose tables are unusual. Credits were wrong for 8 courses, for example 12 in place of 3.
+- What the language models write was hardly tested in these two days, because their free allowance is small.
+
 ## Automated tests
 
-803 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
+1,324 passed. 3 were skipped because Tesseract isn't installed on the laptop; it is installed in CI. `tests/integration/test_end_to_end.py` follows one curriculum, one notice and one question paper from upload to answer, and checks that a student of another department gets none of them. The language model is replaced in the tests.
 
 ## What these numbers don't show
 
