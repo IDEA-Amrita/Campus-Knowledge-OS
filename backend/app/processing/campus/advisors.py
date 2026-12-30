@@ -3,6 +3,8 @@
 import re
 from typing import Any
 
+from app.processing.common.names import person_name
+
 _PERSON = re.compile(r"^(?:Dr|Mr|Ms|Mrs|Prof|Br)\b")
 _BATCH = re.compile(r"\b(20\d\d) Batch\b", re.IGNORECASE)
 _PG_CLASS = re.compile(r"^(?P<code>.*?) ?(?P<first>(?:20)?\d\d)(?: ?& ?(?P<second>(?:20)?\d\d))? Batch$")
@@ -40,7 +42,7 @@ def read_advisors(tables: list[list[list[str | None]]], table_pages: list[int]) 
                     above["department"] = cells[1]
             department = cells[1] or department
             person = re.sub(r"\s*(?:\(Batch Coord.*|- advisor|- Coordinator)$", "", cells[3])
-            entry = {"department": department, "name": re.sub(r"\s+\.", ".", person), "email": _email(cells[4])}
+            entry = {"department": department, "name": person_name(person), "email": _email(cells[4])}
             entry |= {"coordinates": "coord" in f"{name} {cells[3]}".lower(), "page": page}
             if not pg:
                 found.append({**entry, "batch": batch, "class": name, "pg": False})

@@ -49,6 +49,7 @@ MOST_COURSES = 25
 OWN_BRANCH_YEARS = 2  # In a reply. More of them are a table nobody reads.
 IN_CHAT = 8
 EACH_UNIT = 3
+NEWEST = 3  # Papers cited for a topic.
 MIN_NAME_SIMILARITY = 0.6
 MISPRINTED_NAME = 0.35  # Enough when the code is the same.
 
@@ -683,10 +684,12 @@ async def _whole_course(
         marks = sum(row[0].marks or 0 for row in having)
         unit = f" (unit {having[0][0].unit_number})" if having[0][0].unit_number else ""
         count = f"{len(having)} question{'s' if len(having) > 1 else ''} in {len(where)} of {len(papers)} papers"
-        marked = "".join(f"[{numbers[key]}]" for key in where)
-        for key in where:
+        # The newest papers are enough to look it up.
+        marked = "".join(f"[{numbers[key]}]" for key in list(where)[:NEWEST])
+        for key in list(where)[:NEWEST]:
             evidence[numbers[key] - 1].content += f"\n{topic}"
-        said.append(f"{place}. **{topic}**{unit}: {count}" + (f", {marks} marks" if marks else "") + f" {marked}")
+        name = f"{topic[0].upper()}{topic[1:]}"
+        said.append(f"{place}. **{name}**{unit}: {count}" + (f", {marks} marks" if marks else "") + f" {marked}")
     years = sorted({row[1].academic_year for row in rows})
     span = str(years[0]) if len(years) == 1 else f"{years[0]} to {years[-1]}"
     count = f"{len(papers)} papers" if len(papers) > 1 else "one paper"

@@ -136,15 +136,24 @@ def _split(body: str) -> list[str]:
     return parts
 
 
+_OPTIONAL = re.compile(r"Live-in-Labs|\bexit[ -]option", re.I)
+
+
 def _semesters(parsed: ParsedCurriculum) -> dict[int, dict[str, Any]]:
     """Keeps a printed total only when the rows that were read add up to it, so a misread total is never stated."""
     kept = {}
     for number, about in parsed.semesters.items():
-        listed = [course for course in parsed.courses.values() if course["semester"] == number]
+        choices = {code for row in about["others"] for code in row.get("codes", []) if not row.get("again")}
+        rows = [course for course in parsed.courses.values() if course["semester"] == number]
+        listed = [course for course in rows if course["course_code"] not in choices]
         credits = sum(course["credits"] or 0 for course in listed) + sum(row["credits"] for row in about["others"])
-        optional = sum(course["credits"] or 0 for course in listed if "LIV" in course["course_code"])
-        printed = int(about["total"].split("+")[0]) if about["total"] else None
-        kept[number] = {**about, "total": printed if printed in (credits, credits - optional) else None}
+        optional = sum(course["credits"] or 0 for course in listed if _OPTIONAL.search(course["course_name"]))
+        printed = about["total"].split("+")[0] if about["total"] else ""
+        # "21/24" are the totals without and with a course that the student may leave out.
+        sums = (credits, credits - optional)
+        total = next((int(one) for one in printed.split("/") if one and int(one) in sums), None)
+        # What the page prints is worth saying when it doesn't fit, because some rows are choices or one is missing.
+        kept[number] = {**about, "total": total, "printed": None if total else printed or None}
     return kept
 
 

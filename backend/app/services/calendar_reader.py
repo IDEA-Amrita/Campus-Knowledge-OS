@@ -539,7 +539,9 @@ def exam_dates(calendar: Calendar, kind: str, today: date, group: str | None) ->
 
 
 def _line(event: Event) -> str:
-    return f"- {event.text}: {say_date(event.day)} {{{event.day}}}"
+    text = re.sub(r"\bYr\b", "year", re.sub(r"\bALL\b", "All", event.text))
+    text = re.sub(r"(?<=\w) (?=AISL\b)", ", ", text)
+    return f"- {text}: {say_date(event.day)} {{{event.day}}}"
 
 
 def _event(calendar: Calendar, asked: _Asked, kind: str) -> Found | None:

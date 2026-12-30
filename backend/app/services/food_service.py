@@ -383,7 +383,8 @@ def _list_items(
     )
     places = list(dict.fromkeys(by_name[item.canteen].name for item in ready))
     several = called == ALL_FOOD
-    is_are, called = ("are", "These items") if several else ("is", f"**{called}**")
+    is_are = "are" if several or called == "Snacks" else "is"
+    called = "These items" if several else f"**{called}**"
     if places:
         reply.lines.append(f"{called} {is_are} available now at {listed([f'**{name}**' for name in places])}{note}:")
     elif any(one.is_open(reply.now) for one in chosen):
@@ -465,6 +466,7 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
                 wanted = corrected
         if fitting:
             called = " ".join(wanted).capitalize()
+            called = "Snacks" if called == "Snack" else called
             return _list_items(reply, chosen, fitting, called, note, wanted)
         # "Masala dosa" when only dosa is sold.
         near = [item for item in items if item.category.lower() in _MEAL_KINDS and _fits(item, wanted[-1:])]

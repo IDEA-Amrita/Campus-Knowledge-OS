@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 import pymupdf
+from app.processing.common.names import person_name
 from app.processing.common.pdf_reader import ExtractionError, _course_codes, _whitened, extract_document
 from app.processing.curriculum.parser import parse_curriculum
 from app.processing.notices.candidates import notice_candidates
@@ -294,7 +295,7 @@ class TimetableTests(unittest.TestCase):
             "23AEE214 (S4 - 3 Credits)": ("Avionics", None, None),
             "23CHE111 - Process Calculations (C 402)": ("Process Calculations", "C402", None),
             "24AT614 (II Sem M.Tech ATE)": ("24AT614 (II Sem M.Tech ATE)", None, None),
-            "Mentoring IV SEM B Tech CSE B Dr M Rao Ms K Iyer Respective Cabin": ("Mentoring", "Teacher's cabin", "Dr M Rao; Ms K Iyer"),
+            "Mentoring IV SEM B Tech CSE B Dr M Rao Ms K Iyer Respective Cabin": ("Mentoring", "Teacher's cabin", "Dr. M Rao; Ms. K Iyer"),
             "23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301": ("23AEE341 Flows Dr. A Rao W401 23AEE342 Materials Dr. B Iyer W301", None, None),
         }
         legend = [["Course Code", "Course Name"], ["23AEE214", "Avionics"]]
@@ -321,7 +322,7 @@ class TimetableTests(unittest.TestCase):
 
     def test_class_advisors(self):
         heading = [["Dept", "Class Advisors:\nDr. M Rao\nMr.S Iyer - 9999999999", "m rao@cb.amrita.edu"]]
-        self.assertEqual(advisors([heading], "m_rao@cb.amrita.edu"), {"names": ["Dr. M Rao", "Mr.S Iyer"], "emails": ["m_rao@cb.amrita.edu"]})
+        self.assertEqual(advisors([heading], "m_rao@cb.amrita.edu"), {"names": ["Dr. M Rao", "Mr. S Iyer"], "emails": ["m_rao@cb.amrita.edu"]})
 
     def test_groups_sharing_a_weekday_are_not_guessed(self):
         hours = ["8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"]
@@ -410,3 +411,18 @@ class NoticeParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonNameTests(unittest.TestCase):
+    def test_full_stops_stand_where_they_belong(self):
+        for printed, meant in (
+            ("Dr. Asha .V", "Dr. Asha V"),
+            ("Dr.Asha. V", "Dr. Asha V"),
+            ("Dr. Asha . S. Nair", "Dr. Asha S. Nair"),
+            ("Mr.Ravi.A.K.", "Mr. Ravi A. K"),
+            ("Ms.Meera.D; Dr. T Senthil", "Ms. Meera D; Dr. T Senthil"),
+            ("Prof. Asha", "Prof. Asha"),
+            ("Dr. R. Ravi", "Dr. R. Ravi"),
+        ):
+            with self.subTest(printed):
+                self.assertEqual(person_name(printed), meant)

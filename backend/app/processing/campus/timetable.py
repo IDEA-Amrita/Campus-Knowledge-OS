@@ -4,6 +4,7 @@ from datetime import time
 from difflib import SequenceMatcher
 import re
 
+from app.processing.common.names import person_name
 from app.processing.common.tables import Row
 
 _CODE = re.compile(r"\b(\d{2}) ?([A-Z]{2,3}) ?(\d{3}[A-Z]?)\b")
@@ -382,6 +383,8 @@ def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
                                 "faculty": source.faculty[:255] or None, "helpers": source.helpers[:255] or None,
                                 "details_page": source.page}, bool(known.name)))
             index = last + 1
+    for entry in entries:
+        entry |= {key: person_name(entry[key]) for key in ("faculty", "helpers") if entry[key]}
     return Week(entries, periods)
 
 
@@ -401,7 +404,7 @@ def advisors(tables: list[list[Row]], text: str) -> dict[str, list[str]]:
                 people = [_text(name) for name in re.split(r"\n|(?<=[a-z]) (?=(?:Dr|Mr|Ms|Mrs|Prof)\b)", names)]
                 people = [re.sub(r"[\s,&]+(?:and)?$| and$", "", name) for name in people if re.match(r"(?:Dr|Mr|Ms|Mrs|Prof)\b", name)]
                 emails = list(dict.fromkeys(re.findall(r"[\w.+-]+@cb\.amrita\.edu\b", text)))
-                return {"names": people[:4], "emails": emails[:4]}
+                return {"names": [person_name(name) for name in people[:4]], "emails": emails[:4]}
     return {"names": [], "emails": []}
 
 

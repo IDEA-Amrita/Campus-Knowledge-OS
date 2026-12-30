@@ -81,14 +81,14 @@ def _places(document: Document, kind: str | None, number: int | None) -> list[tu
         for row in printed.get("others", []):
             order = re.search(r"\b(?:([IV]+)|([1-6]))\W*$", row["name"])
             value = (_ROMAN.get(order[1] or "") or int(order[2] or 0)) if order else 0
-            if "elective" not in row["name"].lower() or (number and value != number):
+            if "elective" not in row["name"].lower() or row.get("codes") or (number and value != number):
                 continue
             if kind is None or re.search(_KINDS[kind], row["name"], re.IGNORECASE):
                 # "PE / SP Professional Elective II" has the letters of its category in front.
                 name = re.sub(
                     r"^.*?(?=\b(?:professional|free|open|humanities)\b)", "", row["name"], flags=re.IGNORECASE
                 )
-                found.append((int(semester), {**row, "name": name.partition(" (")[0].strip("* ")}))
+                found.append((int(semester), {**row, "name": name.partition(" (")[0].strip("*# ")}))
     return found
 
 

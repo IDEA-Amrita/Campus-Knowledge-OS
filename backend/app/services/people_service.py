@@ -169,7 +169,8 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
 
 def _book(lines: list[Line], intro: str, more: int = 0) -> Found:
     document, page = lines[0][1], lines[0][2]
-    shown = "\n".join(f"- {line.replace(' | ', ', ')} [1]" for line, _, _ in lines)
+    printed = [re.sub(r"(?<=[a-z]{3})\. (?=\|)| (?=\|)", "", line).replace("| ", ", ") for line, _, _ in lines]
+    shown = "\n".join(f"- {line} [1]" for line in printed)
     after = f"\n\n{more} more match. Add a name or a department." if more > 0 else ""
     evidence = evidence_from(document, page, "Intercom", "\n".join(line for line, _, _ in lines))
     return Found([evidence], direct=f"{intro}\n\n{shown}{after}", settled=True)
