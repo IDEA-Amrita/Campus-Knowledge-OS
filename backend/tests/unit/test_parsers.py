@@ -273,6 +273,20 @@ class TimetableTests(unittest.TestCase):
                          [(1, "23ECE211", "A403"), (1, "23ECE213", None), (2, "23ECE212", None)])
         self.assertEqual([slot["pause"] for slot in week.slots], [[], [], [2], [1]])
 
+    def test_turned_letters_of_the_lunch_break_are_no_class(self):
+        days = ("Monday", "", ""), ("Tuesday", "eak", "23ECE212"), ("Wednesday", "ch Br", ""), ("Thursday", "Lun", "")
+        rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "1.15 - 2.05", "2.05 - 2.55"],
+                *([day, "23ECE211", "", lunch, after] for day, lunch, after in days)]
+        week = parse_week([rows])
+        self.assertEqual({entry["title"] for entry in week.entries}, {"23ECE211", "23ECE212"})
+        self.assertEqual(week.slots[2]["pause"], [1, 2, 3, 4])
+
+    def test_words_that_the_end_of_a_line_cut(self):
+        rows = [["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
+                ["Monday", "En gineering Design", "2ADM111 Glimpses of the Moon", "Data Mining MSc ABC - II Sem", "Manufacturin g Lab"]]
+        self.assertEqual([entry["title"] for entry in parse_timetable([rows])],
+                         ["Engineering Design", "Glimpses of the Moon", "Data Mining", "Manufacturing Lab"])
+
     def test_rooms_for_one_class_and_rooms_used_by_others(self):
         rows = [["", "Slot 1", "Slot 2", "Slot 3", "4"], ["Day", "8.50 - 9.40", "9.40 - 10.30", "10.45 - 11.35", "11.35 - 12.25"],
                 ["Monday", "23CSE214", "23CSE214", "Occupied M.Tech Class", "23CSE214 - Lab Occupied III Year Elective (Slot6)"]]

@@ -37,6 +37,7 @@ from app.processing.common.pdf_reader import WORD, ExtractionError
 from app.processing.notices.metadata_extractor import read_notice, title_from_filename
 from app.processing.pipeline import Parsed, parse_file
 from app.services import audit, notice_service, pyq_service
+from app.services.timetable_service import shown
 
 log = structlog.get_logger()
 MIME_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
@@ -284,6 +285,8 @@ async def ingest(document_id: UUID, executor: Executor | None = None) -> str:
                 for chunk in parsed.chunks:
                     chunk["content"] = f"{heading}\n{chunk['content']}"
             vectors = await get_embeddings().embed_documents([chunk["content"] for chunk in parsed.chunks])
+            # Two runs of one document would both clear the old rows and then both add theirs.
+            await db.execute(select(Document.id).where(Document.id == document_id).with_for_update())
             if older := metadata.get("replaces"):
                 await _replace(db, document, parsed, UUID(older))
             await _store(db, document, parsed, vectors)
@@ -349,7 +352,7 @@ async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: 
     if document.doc_type == "campus":
         await db.execute(insert(CampusChunk), rows)
         if parsed.classes:
-            await db.execute(insert(TimetableEntry), [{**entry, **owner} for entry in parsed.classes])
+            await db.execute(insert(TimetableEntry), [{**one, **owner} for one in await _named(db, parsed.classes)])
         if parsed.exams:
             await db.execute(insert(ExamEntry), [{**entry, **owner} for entry in parsed.exams])
         return
@@ -359,6 +362,23 @@ async def _store(db: AsyncSession, document: Document, parsed: Parsed, vectors: 
         details = row.pop("metadata")
         values.append({**row, "metadata_json": details, "course_id": course_ids.get(details.get("course_code"))})
     await db.execute(insert(CurriculumChunk), values)
+
+
+async def _named(db: AsyncSession, classes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The classes of a timetable, with a name from the curricula where it prints only a code."""
+    codes = {
+        one["course_code"] for one in classes if one["course_code"] and one["title"].startswith(one["course_code"])
+    }
+    if not codes:
+        return classes
+    course = CurriculumCourse
+    rows = select(course.course_code, course.course_name).where(course.course_code.in_(codes))
+    names = {code: name for code, name in await db.execute(rows.order_by(course.regulation_year))}
+    return [
+        {**one, "title": shown(one["title"], one["course_code"], names.get(one["course_code"]))[:255]}
+        if one["course_code"] in names else one
+        for one in classes
+    ]  # fmt: skip
 
 
 async def _store_courses(db: AsyncSession, document: Document, courses: list[dict[str, Any]]) -> dict[str, UUID]:
