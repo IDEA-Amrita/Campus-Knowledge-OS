@@ -24,7 +24,7 @@ _LARGEST_SEMESTER = 40  # Credits. A larger plain "Total" adds up marks.
 _BARE_ELECTIVES = re.compile(r"^\s*(?:(?:list\s+of|program(?:me)?[- ]specific|stream[- ]specific|core|semester\s*[-\u2013]?\s*\d)\s+)?electives?(?:\s+(?:courses?|subjects?|streams?|\d|[A-D]|[IVX]+))?(?:\s*\(any\b[^)]*\))?(?:\s+electives?)?\s*:?\s*$", re.I)
 # "ALGEBRA STREAM ANALYSIS STREAM" are the headings of two lists of electives.
 _STREAMS = re.compile(r"^\s*(?:[A-Z][A-Z&,. ]+? STREAM\b\s*)+$")
-_LANGUAGES = re.compile(r"^\s*(?:LANGUAGES?(?:\s*[-\u2013]\s*PAPER\s+\w+)?|Languages)\s*:?\s*$")
+_LANGUAGES = re.compile(r"^\s*(?:LANGUAGES?(?:\s*[-\u2013]\s*PAPER\s+\w+)?|Languages|(?:MODERN\s+)?INDIAN\s+LANGUAGES?(?:\s*\(\w+\))?)\s*:?\s*$")
 # "#Open Elective 1 offered BY sister Departments (IV Semester)" explains a slot by a list of its own.
 _OFFERED = re.compile(r"^\W*open\s+electives?\b.{0,8}(?:\(choice\b.*)?\boffered\b", re.I)
 _HEADINGS = re.compile(r"\bcode\b.*\b(?:title|name|course)\b", re.I)
@@ -48,6 +48,9 @@ _BASKET = re.compile(r"^\s*(electives\s+in\s+[A-Z].{2,60}|electives\s+general|ge
 _OTHER_LIST = re.compile(r"^\s*(?:list\s+of\s+courses\b.*|speciali[sz]ation\s+core|syllabus\s+20\d{2}.*|(?P<bare>syllabus))\s*$", re.I)
 OTHER_BRANCHES = "Electives for Other Branches"
 LANGUAGES = "Languages"
+# Their lists follow the professional electives, often without a heading that says so.
+_INDIAN_LANGUAGE = re.compile(r"\d{2}(?:HIN|KAN|MAL|SAN|TAM)\d{3}[A-Z]?")
+_AMRITA_VALUES = re.compile(r"\d{2}(?:ADM|AVP|CUL)\d{3}[A-Z]?")
 _UNIT = re.compile(r"^\s*unit\s*[-:]?\s*(?:\d{1,2}|[IVX]+)\b", re.I)
 # "Professional Elective II* 3 0 0 3" is one slot inside a semester, not a section heading.
 _ELECTIVE_SLOT = re.compile(r"\belectives?\s*[-\u2013]?\s*(?:[IVX]+|\d)\b|\d\s*$", re.I)
@@ -254,11 +257,19 @@ def _complete(course: dict, match: Row, name: str) -> None:
     load = _load(match)
     if course["lecture_hours"] is None and load["lecture_hours"] is not None and course["credits"] in (None, load["credits"]):
         course.update(load)
-    if _letters(name) == _letters(course["course_name"]) or re.fullmatch(rf"[A-Z] {re.escape(name)}", course["course_name"], re.I):
+    _without_strays(course, name)
+    if _letters(name) == _letters(course["course_name"]):
         course["course_name"] = _nicer(course["course_name"], name)
     elif _GARBLED.match(course["course_name"]) and _letters(course["course_name"]).endswith(_letters(name)):
         course["course_name"] = name
     elif len(name) > len(course["course_name"]) and _letters(course["course_name"]) in _letters(name) and all(course[key] == value for key, value in load.items()):
+        course["course_name"] = name
+
+
+def _without_strays(course: dict, name: str) -> None:
+    """ "S Mathematical Physics II" has a letter out of the cell above, which the other places don't print."""
+    front = course["course_name"][: -len(name)] if course["course_name"].lower().endswith(f" {name.lower()}") else ""
+    if re.fullmatch(r"(?:[A-Za-z] )+", front) and front not in ("A ", "C ", "R "):
         course["course_name"] = name
 
 
@@ -276,6 +287,11 @@ def _compare(course: dict, match: Row, page: int) -> None:
 def _record(match: Row, name: str, page: int, semester: int | None, elective: str | None,
             basket: str | None = None) -> dict:
     name = clean_name(name)
+    if elective in ("Professional Electives", LANGUAGES):
+        if _INDIAN_LANGUAGE.fullmatch(match["code"]):
+            elective, basket = LANGUAGES, None
+        elif _AMRITA_VALUES.fullmatch(match["code"]):
+            elective = basket = None
     if name.startswith("Live-in-Labs") and (half := re.fullmatch(r"\d{2}LIV([34])90", match["code"])):
         name = "Live-in-Labs I" if half[1] == "3" else "Live-in-Labs II"
     return {"course_code": match["code"], "course_name": name,
@@ -545,6 +561,9 @@ def parse_curriculum(pages: list[str], tables: list[list[list[str | None]]] | No
             if code_start and code_start[1] in result.courses:
                 current = result.courses[code_start[1]]
                 continue
+        for code, name in cells.names.items():
+            if code in result.courses:
+                _without_strays(result.courses[code], name)
         for code, match in table.items():
             page_codes.add(code)
             lately = page_number

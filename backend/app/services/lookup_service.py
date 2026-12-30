@@ -917,6 +917,18 @@ async def course_elsewhere(db: AsyncSession, user: CurrentUser, name: str, names
     return Found(evidence, direct=f"These programmes have {name}:\n\n" + "\n".join(lines) + more, settled=True)
 
 
+async def not_in(db: AsyncSession, user: CurrentUser, programme: str, name: str) -> Found:
+    """A course that one curriculum doesn't have: the closest one there, and the programmes that have it."""
+    course = CurriculumCourse
+    query = select(course, Document).join(Document, Document.id == course.document_id).where(reader_scope(user))
+    query = query.order_by(course.regulation_year.desc(), course.source_page)
+    everywhere = [(one[0], one[1]) for one in await db.execute(query.where(course.course_name == name))]
+    mine = [(one[0], one[1]) for one in await db.execute(query.where(course.department_code == programme))]
+    wanted = Lookup(tool="courses", course=name, programme=programme)
+    titles = await programme_titles(db, user)
+    return _in_other_programmes(everywhere, wanted, titles, programme, _closest(mine, name))
+
+
 def _in_other_programmes(
     rows: list[tuple[CurriculumCourse, Document]],
     wanted: Lookup,

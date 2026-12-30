@@ -66,7 +66,7 @@ async def read(
     plain = plain_words.plain(pieces[0].text)
     leans = question_parts.leaning(plain, words.short) if history else None
     if history and not leans and len(pieces) == 1:
-        leans = question_parts.in_the_hostel(plain, _talk(history))
+        leans = question_parts.in_the_hostel(plain, _talk(history)) or question_parts.of_a_day(plain, _talk(history))
     if len(pieces) == 1 and not pieces[0].preface:
         if leans and (parts := await _leaning(ask, leans, message, history, words)):
             return parts
@@ -226,6 +226,12 @@ _CLASS_LINE = re.compile(r"\b\d\d:\d\d to \d\d:\d\d\b")
 _NO_ROOM = re.compile(r"\d\d:\d\d to \d\d:\d\d: [^,\n]+(?:\n|$)|\| *\|$", re.MULTILINE)
 
 
+_ONLY_CONTACT = re.compile(
+    r"^(?:and |the |what is (?:the )?)*(?:(?:phone|contact|mobile|intercom) ?)?(?:numbers?|no|phone|contact|extension"
+    r"|e-?mails?(?: ids?)?|mails?(?: ids?)?)[ ?.!]*$"
+)
+
+
 def _is_said(piece: str, before: str) -> bool:
     """ "Who is my class advisor and what is their email" gets one answer that names both."""
     asked = " ".join(piece.lower().split())
@@ -251,7 +257,9 @@ def _is_said(piece: str, before: str) -> bool:
     if _CLASS_LINE.search(before):
         listed = _WHEN_IS_IT.match(asked) or _WHICH_IS_IT.match(asked)
         return bool(listed or (_WHERE_IS_IT.match(asked) and not _NO_ROOM.search(before)))
-    refers = question_parts.points_back(asked) or bool(re.search(r"\bthe (?:e-?mail|phone|contact|number)", asked))
+    refers = question_parts.points_back(asked) or bool(
+        re.search(r"\bthe (?:e-?mail|phone|contact|number)", asked) or _ONLY_CONTACT.match(asked)
+    )
     return refers and any(re.search(rf"\b(?:{asks})\b", asked) and re.search(given, before) for asks, given in _SAID)
 
 
@@ -434,6 +442,8 @@ def _named_in(asked: str, text: str, lookups: Sequence[dict[str, Any]]) -> quest
     if place_named := next((called(str(one["place"])) for one in lookups if one.get("place")), None):
         things = tuple(dict.fromkeys([place_named, *things]))  # "How far from ab1" is about the place before.
     first = text.split("\n")[0].lower()
+    if (rest := _A_BREAK.search(first)) and re.search(r"\b(?:holidays?|breaks?|vacations?|leaves?|it)\b", question):
+        things = tuple(dict.fromkeys([rest[0], *things]))  # "When do we come back" after "when does it end".
     shown = _DATE.search(first)
     day, until = shown[0] if shown else None, None
     if next_class := _NEXT_CLASS.findall(text):
@@ -443,6 +453,7 @@ def _named_in(asked: str, text: str, lookups: Sequence[dict[str, Any]]) -> quest
     return question_parts.Meant(question, things, course, people, _day_in(question), place, day, until)
 
 
+_A_BREAK = re.compile(r"\b(?:winter|summer|semester|christmas|onam|pongal|dussehra) (?:break|vacation|holidays)\b")
 _BLOCK = re.compile(r"\bAB[ -]*(III|II|I|[1-3])\b")
 
 

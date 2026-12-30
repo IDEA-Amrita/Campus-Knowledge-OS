@@ -5,11 +5,12 @@ from datetime import time
 import pytest
 from sqlalchemy import select, update
 
-from app.models import Document, TimetableEntry
+from app.models import Document, TimetableEntry, User
 from app.services.teacher_service import people_in
 from tests.integration.test_answers import (  # noqa: F401 - the fixtures are used by name
     CSE,
     ECE,
+    FACULTY,
     SLOTS,
     ask,
     llm,
@@ -71,6 +72,28 @@ async def test_a_teacher_is_followed_through_every_section(client, sign_in, llm)
     whole = await say("velraaj timetable")
     assert "(assists)" in whole and whole.count("Algorithms") == 2
     assert "no classes on Wednesday" in await say("does velraj have class on wednesday")
+
+
+async def test_a_teacher_asks_about_the_own_classes(client, sign_in, llm, db):
+    llm.plan = None
+    teacher = await sign_in(FACULTY)
+    unknown = await ask(client, teacher, "what classes do i teach on friday")
+    assert unknown["abstained"] and "don't name you as a teacher" in unknown["abstention_reason"]
+    name = await db.scalar(select(User.full_name).where(User.email == FACULTY))
+    await db.execute(update(User).where(User.email == FACULTY).values(full_name="Dr. Velraj T"))
+    await db.commit()
+    try:
+        friday = await ask(client, teacher, "what classes do i teach on friday")
+        assert "Algorithms" in friday["answer"] and "CSE A sem 4" in friday["answer"]
+        monday = await ask(client, teacher, "and on monday?", friday["conversation_id"])
+        assert "CSE B sem 4" in monday["answer"] and "CSE A" not in monday["answer"]
+        assert "The next class" in (await ask(client, teacher, "when is my next class"))["answer"]
+        assert (
+            "**3 classes** in a week" in (await ask(client, teacher, "how many classes do i have in a week"))["answer"]
+        )
+    finally:
+        await db.execute(update(User).where(User.email == FACULTY).values(full_name=name))
+        await db.commit()
 
 
 async def test_two_teachers_with_one_name(client, sign_in, llm):

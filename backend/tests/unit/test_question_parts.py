@@ -303,3 +303,47 @@ def test_questions_are_numbered_through():
     joined, _ = several.together([("os", first, []), ("daa", second, [])], {"os", "daa"})
     assert joined.answer == ("**OS**\n\n1. What is a thread?\n2. What is paging?\n\n**DAA**\n\n3. What is a heap?")
     assert joined.questions == ["a", "b", "c"]
+
+
+CGPA = Meant("8.2 cgpa in percentage", ("cgpa",))
+
+
+@pytest.mark.parametrize(
+    ("before", "part", "reading"),
+    [
+        (Meant("min attendance", ("min attendance",)), "if im having 70", "is 70% attendance enough"),
+        (CGPA, "is that first class", "is 8.2 cgpa first class"),
+        (
+            Meant("is 8.2 cgpa first class", earlier=("8.2 cgpa in percentage",)),
+            "what about 7.4",
+            "is 7.4 cgpa first class",
+        ),
+        (Meant("os end sem paper 2023", ("os",), "Operating Systems"), "mid sem ones", "os mid sem paper 2023"),
+        (
+            Meant("os mid sem paper 2023", ("os",), "Operating Systems"),
+            "which topics come most",
+            "important topics of Operating Systems",
+        ),
+        (
+            Meant("cse a labs tomorrow", ("cse a",), day="tomorrow", earlier=("cse b labs tomorrow",)),
+            "same time free",
+            "when are cse b and cse a both free tomorrow",
+        ),
+        (Meant("minor in ai", ("minor in ai", "ai")), "which courses", "which courses in minor in ai"),
+        (
+            Meant("and when it ends", ("winter break",)),
+            "so when do we come back",
+            "so when do we come back after winter break",
+        ),
+    ],
+)
+def test_short_messages_that_go_on(before, part, reading):
+    said = question_parts.leaning(part, {"os"}) or question_parts.of_a_day(part, before) or part
+    assert question_parts.carried(said, before, {"os"})[0] == reading
+
+
+def test_is_it_a_holiday_is_about_the_day_before():
+    ugadi = Meant("when is ugadi", ("ugadi",))
+    assert question_parts.of_a_day("is it a holiday", ugadi)
+    assert question_parts.carried("is it a holiday", ugadi)[0] == "is ugadi a holiday"
+    assert question_parts.of_a_day("is it a holiday", Meant("who teaches daa", ("daa",))) is None

@@ -116,7 +116,7 @@ _FILLER = set(
     sopanam samudra option options kind type types all currently time inside still compare compared comparison
     thing things difference different differ between vs versus than costlier costliest costly expensive more same each
     every both
-    across till until upto late""".split()
+    across till until upto late evening morning afternoon night noon tonight""".split()
 )
 _MESS_FILLER = _FILLER | set(
     """mess hostel breakfast lunch dinner snack snacks tomorrow yesterday tonight monday tuesday wednesday thursday
@@ -130,7 +130,7 @@ _MEAL_KINDS = {"todays special", "main course", "curries", "chaat", "snacks", "h
 # Enough to know that a message with nothing else, such as "biriyani", is about food.
 _DISHES = set(
     """biriyani dosa porotta idli chapathi poori vada pakoda omelette battura noodles meals samosa puff sandwich pizza
-    burger coffee tea juice lassi""".split()
+    burger coffee tea juice lassi egg maggi milkshake chai curd""".split()
 )
 
 
@@ -526,7 +526,8 @@ async def _canteens(message: str, previous: dict[str, Any] | None, now: datetime
     # A dish and nothing else.
     said = words_of(text)
     versus = _COMPARED.search(text) is not None and len(_DISHES & set(said)) > 1
-    seeks = seeks or versus or (len(said) <= 3 and bool(_DISHES & set(said)))
+    only = {word for word in said if word not in _FILLER}  # "Tea in the evening".
+    seeks = seeks or versus or bool(_DISHES & set(said) and (len(said) <= 3 or only <= _DISHES))
     if _CHEAP.search(text) and _CHEAP_FOOD.search(text) and not _NOT_FOOD.search(text):
         about_canteen = True
     seeks = seeks or bool(_DISHES & set(said) and _ORDERED.search(text) and len(said) <= 6)
@@ -642,8 +643,17 @@ def _hostel_words() -> set[str]:
     return set(words_of(" ".join(names).lower())) - _MESS_FILLER | others
 
 
-async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date, leaning: bool = False) -> Found | None:
-    text = " ".join(message.lower().replace("\u2019", "").replace("'", "").split())
+_ON_WHICH_DAY = re.compile(
+    r"\b(?:which|what) days? (?:is|do|does|are|will)\b|\bany day\b"
+    r"|\bwhen (?:do|does|will) (?:we|i|they|you|the mess) (?:get|have|serve|give|make)\b"
+)
+
+
+async def _mess(
+    db: AsyncSession, user: CurrentUser, message: str, today: date, leaning: bool = False, last: bool = False
+) -> Found | None:
+    """ "last": the canteens have been asked before."""
+    text = " ".join(message.lower().replace("\u2019", "").replace("'", "").split()).strip(" ?.!")
     meals = [meal for meal in MEALS if re.search(rf"\b{meal[:5].lower()}\w*\b", text)]
     if re.search(r"\btonight\b", text) and not meals:
         meals = ["Dinner"]
@@ -670,6 +680,7 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date, 
         text = f"mess menu {_DATED.sub(' ', _MESS_OPEN.sub(' ', text)) if day else ''}"
         text = " ".join(word for word in text.split() if word in _MESS_FILLER)
     ahead = day is not None and day != today and _A_DISH_THEN.search(text) is not None
+    ahead = ahead or _ON_WHICH_DAY.search(text) is not None  # The canteens sell the same every day.
     if not (mess or asks_meal or meals or ahead) or _NO_MESS_MENU.search(text):
         return None
     rows = await db.execute(
@@ -698,6 +709,8 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date, 
     wanted = [word for word in words_of(text) if word not in _MESS_FILLER | hostels]
     if not wanted and not (mess or asks_meal or meals):
         return None  # "What do I have tomorrow" names no dish.
+    if wanted == ["pongal"] and not (mess or meals):
+        return None  # The festival, which the calendar has.
     title = document.title or document.filename
     year = currency.year_of(title, document.source_url)
     note = f"This is the {year} mess menu, so check with the mess if it has changed." if year else ""
@@ -765,7 +778,7 @@ async def _mess(db: AsyncSession, user: CurrentUser, message: str, today: date, 
                 else []
             )
             return reply(lines, DAYS)
-        if not (mess or asks_meal or day):
+        if not (mess or asks_meal or day or last or ahead):
             return None  # "Is there dosa for dinner" can be a question about the canteens.
         lines = [f"The mess menu has **{called}** on:", ""]
         lines += [f"- **{name} {meal.lower()}:** {dishes} [1]" for name, meal, dishes in served]
@@ -849,4 +862,5 @@ async def asked_about(
         same = " ".join(filter(None, [message.rstrip(" ?.!"), str(previous.get("when") or ""), "in mess"]))
         if found := await _mess(db, user, same, now.date(), leaning=True):
             return found
-    return await _mess(db, user, message, now.date()) or await _canteens(message, previous, now)
+    found = await _mess(db, user, message, now.date()) or await _canteens(message, previous, now)
+    return found or await _mess(db, user, message, now.date(), last=True)

@@ -84,13 +84,15 @@ def clean_name(name: str) -> str:
     """The name of a course without footnote marks, list labels and what ran into it from other columns."""
     name = " ".join(re.sub(r"[*\u2217]+", " ", name).split())
     name = re.sub(r"(?<=\s)&(?=\w)", "& ", name)
-    name = re.sub(r"(?<=\w{3})[@#$^]+(?=\s|/|$)", "", name)
+    name = re.sub(r"(?:(?<=\w{3})|(?<=\w{3}) )[@#$^]+(?=\s|/|$)", "", name)
     if whole := re.fullmatch(r"[-\u2013\s]*free\s+electives?\s*\((.+)\)", name, re.I):
         name = whole[1]
     name = _BUNDLE.sub("", name)
     name = re.sub(r"^(?!\.NET)[\s*.,/\-\u2013\u2014]+", "", name)
     name = _PREFIXES.sub("", name)
     name = re.sub(r"^\d\s*\.\s*(?=[A-Z])", "", name)
+    # "h i l b Research Internship" has the lower half of the name above it. "e Commerce" is a name.
+    name = re.sub(r"^(?:(?!e )[a-z] |(?:[a-z] ){2,})(?=[A-Z])", "", name)
     name = _SUFFIXES.sub("", name)
     if labs := _LIVE_IN_LABS.fullmatch(name):
         name = f"Live-in-Labs {labs[1]}" if labs[1] else "Live-in-Labs"

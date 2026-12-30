@@ -6,6 +6,7 @@ import re
 
 from app.processing.common.names import person_name
 from app.processing.common.tables import Row
+from app.processing.common.words import whole_words
 
 _CODE = re.compile(r"\b(\d{2}) ?([A-Z]{2,3}) ?(\d{3}[A-Z]?)\b")
 # "23CSE214A 203" is a course followed by room A 203.
@@ -308,6 +309,15 @@ def _tidied(entry: dict, named: bool = False) -> dict:
             "faculty": entry["faculty"] or "; ".join(people)[:255] or None}
 
 
+# "Data Mining MSc ASDA - II Sem" and "2ADM111 Glimpses of Glorious India", whose code lost its first digit.
+_CLASS_BEHIND = re.compile(r"\W+(?:II\s+)?(?:(?:Integrated|Int)\b\.?\s*)?M\.?\s?Sc\b\.?(?:.*\bSem\b.*|\s+[A-Z]{3,4}\s+[A-D])$")
+_CUT_CODE = re.compile(r"^\d[A-Z]{3}\d{3}\s+(?=[A-Z][a-z])")
+
+
+def _without_class(title: str) -> str:
+    return _CUT_CODE.sub("", _CLASS_BEHIND.sub("", title)) or title
+
+
 def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
     """Weekly classes. Empty when no table has weekday rows under clock intervals."""
     if (grid := _hours(tables)) is None:
@@ -322,8 +332,10 @@ def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
         return Week()  # Several groups share one weekday, so a row cannot be tied to one class.
     # "Interval" or "Lunch break" is often printed down the column, a few letters per row.
     down = ["".join(_text(row[index]) for _, row in days).replace(" ", "") for index in range(len(slots))]
+    # Turned text can also run from the last row up to the first: "eak", "ch Br", "Lun".
+    up = ["".join(_text(row[index]) for _, row in reversed(days)).replace(" ", "") for index in range(len(slots))]
     breaks = {index for index, slot in enumerate(slots) if index and not any(_CODE.search(_text(row[index])) for _, row in days)
-              and ((slot and _minutes(slot) <= 20) or re.search(r"break|lunch|interval", down[index], re.I))}
+              and ((slot and _minutes(slot) <= 20) or re.search(r"break|lunch|interval", f"{down[index]} {up[index]}", re.I))}
     numbers = _numbers(tables, slots)
     # Some sections have lunch at another time on one day, so pauses are kept per weekday.
     periods = [{"number": numbers.get(index), "starts": f"{slot[0]:%H:%M}", "ends": f"{slot[1]:%H:%M}",
@@ -384,6 +396,7 @@ def parse_week(tables: list[list[Row]], pages: list[int] | None = None) -> Week:
                                 "details_page": source.page}, bool(known.name)))
             index = last + 1
     for entry in entries:
+        entry["title"] = _without_class(whole_words(entry["title"]))
         entry |= {key: person_name(entry[key]) for key in ("faculty", "helpers") if entry[key]}
     return Week(entries, periods)
 

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CampusChunk, CurriculumCourse, Document
 from app.schemas.auth import CurrentUser
+from app.services import stored_page
 from app.services.lookup_service import Found, evidence_from
 from app.services.rbac import degree_code, reader_scope
 from app.services.search_service import Evidence
@@ -342,7 +343,7 @@ def _average(book: Book, text: str) -> list[str]:
 
 
 def _classes(book: Book, text: str) -> list[str]:
-    said = []
+    said = _class_of(book, text)
     if top := book.quote(r"CGPA of (\d\.\d+) and above [-\u2013\u2010] .FIRST CLASS WITH DISTINCTION"):
         said.append(f"**First class with distinction**: a CGPA of {top[1]} or more within eight semesters. {book.mark}")
         if book.quote(
@@ -352,6 +353,25 @@ def _classes(book: Book, text: str) -> list[str]:
     if first := book.quote(r"CGPA between (\d\.\d+) and (\d\.\d+)"):
         said.append(f"**First class**: a CGPA between {first[1]} and {first[2]}. {book.mark}")
     return said
+
+
+_POINTS = re.compile(r"(?<![\d.])(10(?:\.0+)?|\d(?:\.\d{1,2})?)(?![\d.])(?! ?(?:sem\w*|years?|papers?|credits?)\b)")
+
+
+def _class_of(book: Book, text: str) -> list[str]:
+    """ "Is 7.4 first class"."""
+    points = _POINTS.search(text)
+    top = book.quote(r"CGPA of (\d\.\d+) and above [-\u2013\u2010] .FIRST CLASS WITH DISTINCTION")
+    place = book.mark if top else ""
+    first = book.quote(r"CGPA between (\d\.\d+) and (\d\.\d+)")
+    if not (points and top and first):
+        return []
+    earned = float(points[1])
+    if earned >= float(top[1]):
+        return [f"A CGPA of {points[1]} is enough for **first class with distinction**. {place}"]
+    if earned >= float(first[1]):
+        return [f"**Yes**, a CGPA of {points[1]} is **first class**. {book.mark}"]
+    return [f"**No**, a CGPA of {points[1]} is below first class, which starts at {first[1]}. {book.mark}"]
 
 
 def _credits(book: Book, text: str) -> list[str]:
@@ -553,8 +573,12 @@ _FIELD = (
     r"(?:ai(?: ?(?:and|&)? ?ml)?|ml|data science|iot|internet of things|robotics(?: and automation)?|machine learning"
     r"|artificial intelligence(?: and machine learning)?)"
 )
+_IN_A_SEMESTER = re.compile(
+    r" (?:in|from|during|after) (?:my |the )?"
+    r"(?:\d(?:st|nd|rd|th)? ?sem(?:ester)?s?|sem(?:ester)? ?\d|\w+ (?:sem(?:ester)?|year))$"
+)
 _MINOR = re.compile(
-    r"^(?:what|which|list|show|are|is|can|do|does|how many|tell me|credits|cgpa|eligibility"
+    r"^(?:what|which|list|show|are|is|can|do|does|how many|tell me|credits|cgpa|eligibility|total|minimum|min|when|how"
     r"|requirements?)\b.*\bminors?\b"
     r"(?: (?:programmes?|programs?|courses?|degrees?))?(?: (?:are|is) (?:there|available|offered|possible))?"
     r"(?: (?:in|on) (?P<field>.+))?$"
@@ -564,6 +588,8 @@ _MINOR = re.compile(
 async def _minors(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
     """ "Which minors are there" and "can I do a minor in data science", from the stored curricula of the minors."""
     text = re.sub(rf"\b({_FIELD}) minor\b", r"minor in \1", text)
+    in_semester = _IN_A_SEMESTER.search(text) is not None
+    text = _IN_A_SEMESTER.sub("", text)
     text = re.sub(r"^(minor in .+) (credits|cgpa|eligibility|requirements?)$", r"\2 for \1", text)
     if not (asked := _MINOR.match(text)):
         return None
@@ -595,7 +621,8 @@ async def _minors(db: AsyncSession, user: CurrentUser, text: str) -> Found | Non
             opening = f"**Yes.** There is a minor in **{names[match]}** [{match + 1}]. All of them:"
     book = await book_for(db, user, text)
     chosen = minors[match] if field and match is not None else None
-    if chosen and book and re.search(r"\b(?:cgpa|eligib\w*|criteria|requirements?|apply|when)\b", text):
+    about = r"\b(?:cgpa|eligib\w*|criteria|requirements?|apply|when|start\w*|join|need(?:ed)?)\b"
+    if chosen and book and (in_semester or re.search(about, text)):
         said = [f"{line}" for line in _minor(book, "minor eligibility")]
         return Found(book.evidence(), direct=_written(said, book.name), settled=True, computed=True)
     if chosen and re.search(r"\b(?:credits?|courses?|subjects?|papers?)\b", text):
@@ -639,7 +666,11 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
     words = set(re.findall(r"[a-z][a-z-]*", text))
     if "minor" in text and (found := await _minors(db, user, text)):
         return found
-    if re.search(rf"\b{_AVERAGE}\b", text) and re.search(r"\bpercent\w*|%", text) and words <= _FILLER | {"into"}:
+    said_points = (
+        re.search(r"(?<![\d.])\d\.\d{1,2}(?![\d.])", text) is not None
+    )  # "I have 8.2, what is the percentage".
+    average = said_points or re.search(rf"\b{_AVERAGE}\b", text)
+    if average and re.search(r"\bpercent\w*|%", text) and words <= _FILLER | {"into"}:
         return await _conversion(db, user, text)
     topic = next((write for pattern, write in _TOPICS if pattern.search(text)), None)
     if topic is None or not words <= _FILLER:
@@ -653,7 +684,23 @@ async def asked_about(db: AsyncSession, user: CurrentUser, message: str) -> Foun
         if topic in (_grades, _passing):
             return Found(missing=unseen, final=True)
         said = [f"{unseen}.", said[0]]
-    return Found(book.evidence(), direct=_written(said, book.name), settled=True, computed=True)
+    evidence = book.evidence()
+    if topic is _leave and re.search(r"\bforms?\b", text):
+        said = [*await _where_the_forms_are(db, user, evidence), *said]
+    return Found(evidence, direct=_written(said, book.name), settled=True, computed=True)
+
+
+async def _where_the_forms_are(db: AsyncSession, user: CurrentUser, evidence: list[Evidence]) -> list[str]:
+    """The desk that the contact page lists for leave forms."""
+    if (stored := await stored_page.read(db, user, "Leave Forms", "Tasks Handled")) is None:
+        return []
+    document, lines = stored
+    page, line = next((page, line) for page, line in lines if "Leave Forms" in line)
+    desk = re.search(r"Ext Number: ([\d-]+).*?Location: (\w+)", line)
+    if desk is None:
+        return []
+    evidence.append(evidence_from(document, page, "Contacts", line))
+    return [f"The contact page lists leave forms at the desk in **AB-1, {desk[2]}**, {desk[1]}. [{len(evidence)}]"]
 
 
 def _written(said: list[str], name: str) -> str:

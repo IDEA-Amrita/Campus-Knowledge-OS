@@ -67,6 +67,7 @@ _LISTS = re.compile(
     r"\bhow many\b|\blist\b|\bnames?\b|\bwhich\b|\bwhat (?:are|all)\b|\bany\b|\bis there\b|\bare there\b|\bdo we have\b"
 )
 _ON_CAMPUS = re.compile(r"\b(?:in|on|inside) (?:the |our |this )?(?:campus|college)\??$")  # "Medical shop in campus"
+_IS_THERE = re.compile(r"^(?:and |so |ok )?(?:is|are) there (?:a |an |any |the )")
 _NEAR = re.compile(r"\bnear(?:est|by|er)?\b|\bclos(?:est|e to|er|e)\b|\bnext to\b|\bbeside\b|\baround\b")
 _FROM = re.compile(
     r"(?:\bfrom|\bbetween|\b(?:i am|im|we are|were|i m|iam|standing|currently|now|sitting) (?:now )?"
@@ -122,7 +123,8 @@ _FILLER = set(
     directions distance do does each every exact exactly far fast find first floor for fresher freshers from
     get give go going got guest guests guide hai has have hello help here hey hi how i iam im in inside is
     it joined just kindly know landmark landmarks list locate located location long look looking m machan
-    main many map me meet metres minutes my name names near nearby nearer nearest need new next now number
+    main many map me meet much mins min instead metres minutes
+    my name names near nearby nearer nearest need new next now number
     of ok okay on one open or our out outside parent parents path place places plan please pls plz position possible
     present proper quickly reach room route s say second see shall shortest should show side sir sitting
     situated so standing student students take tell that the their then there these this time to today too
@@ -497,6 +499,14 @@ def _way(start: Place, end: Place) -> Found:
     return Found(sources.items, direct="\n".join(lines) + _exact(start), computed=True, noted=_noted(end))
 
 
+def walk_evidence(start: Place, end: Place, way: Walk) -> list[Evidence]:
+    """The walk on the 3D campus map, as a source."""
+    sources = _Sources()
+    address = f"{MAP}?{urlencode({'from': start.map, 'to': end.map})}" if start.map and end.map else MAP
+    sources.add("3D campus map, walking route", address, f"Walk from {start.name} to {end.name}: {way.said()}.")
+    return sources.items
+
+
 def closest(start: Place, ends: Sequence[Place], farthest: bool = False) -> Found | None:
     """Which of several places is the shortest walk away."""
     ways = [(end, way) for end in ends if (way := walk(start, end))]
@@ -641,6 +651,11 @@ def asked_about(message: str, previous: dict[str, Any] | None = None, here: Here
         return None
     asks = bool(_ASKS.search(said.text)) or bool(said.places and _ON_CAMPUS.search(said.text))
     places = [place for place, _ in said.places]
+    # What there is for sports, a page of the college says better.
+    alone = len(places) == 1 and said.kind is None and places[0].kind != "sports"
+    alone = alone and places[0].id not in ("wifi", "print", "station")
+    if alone and _IS_THERE.match(said.text):
+        asks = True  # "Is there a medical shop also".
     about_last = previous and re.match(r"(?:and|what about|how about|ok|then|from|in)\b", said.text)
     if previous and previous.get("room") and len(places) == 1 and places[0].id in BLOCKS and said.room is None:
         room = _ROOM.search(previous["room"].lower())

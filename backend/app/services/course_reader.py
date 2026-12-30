@@ -30,6 +30,7 @@ from app.services.lookup_service import (
     course_elsewhere,
     current_semester,
     listed,
+    not_in,
     programme_titles,
     together,
 )
@@ -150,6 +151,7 @@ _UNIT_WISE = re.compile(r"\b(?:unit|module|chapter)[\s-]*wise\b|\b(?:each|every|
 _IMPORTANT = re.compile(
     r"\b(?:(?:most|very|frequently|commonly|often|mostly) )*(?:important|imp|repeated|repeating|frequent|asked|common"
     r"|expected|likely|probable|predicted|high ?weightage|weightage)(?: most)?\b"
+    r"|\b(?:comes?|coming|appears?|repeats?) (?:the )?(?:most|often|frequently)\b"
 )
 _WHICH_UNIT = re.compile(
     r"\b(?:which|what) (?:units?|modules?|chapters?)\b|\b(?:units?|modules?|chapters?) (?:is|are)\b"
@@ -256,6 +258,80 @@ class _Asked:
         return Lookup.model_validate({"tool": tool, **kept})
 
 
+_BRANCH = (
+    ("MEE", r"mechanical|mech|mee"),
+    ("CIE", r"civil|cie"),
+    ("CHE", r"chemical|chem|che"),
+    ("AEE", r"aerospace|aero|aee"),
+    ("ECE", r"electronics|ece"),
+    ("EEE", r"electrical|eee"),
+    ("CSE", r"computer science|cse"),
+    ("CYS", r"cyber|cys"),
+    ("AIE", r"aie"),
+    ("AID", r"aid"),
+    ("ARE", r"robotics"),
+    ("CCE", r"cce"),
+    ("ELC", r"elc"),
+    ("EAC", r"eac"),
+)
+_ANY_BRANCH = "|".join(names for _, names in _BRANCH)
+_LIKE_A_COURSE = r"(?:(?:the |an? |any )?(?:course|subject|paper)s? (?:called |named |on |in )?)?"
+_HAS_IT = (
+    re.compile(
+        rf"^(?:does |do |did |will )(?:the )?(?P<branch>{_ANY_BRANCH})"
+        r"(?: (?:engineering|students?|department|dept|branch|people|guys))*"
+        rf" (?:have|has|study|learn|get|got|take) {_LIKE_A_COURSE}(?P<course>[a-z0-9&+ -]{{2,50}}?)"
+        r"(?: (?:as a |a )?(?:course|subject))?(?: (?:too|also|as well))?$"
+    ),
+    re.compile(
+        rf"^(?:is there |is |do they have |do we have |any )?{_LIKE_A_COURSE}(?P<course>[a-z0-9&+ -]{{2,50}}?)"
+        rf"(?: there| taught| offered| available| a (?:course|subject))? (?:in|for) (?:the )?(?P<branch>{_ANY_BRANCH})"
+        r"(?: (?:engineering|students?|department|dept|branch))*$"
+    ),
+)
+
+
+async def _has_it(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "Does mechanical have os", when that curriculum has no such course."""
+    found = next((asks for pattern in _HAS_IT if (asks := pattern.match(text))), None)
+    if found is None:
+        return None
+    code = next(code for code, names in _BRANCH if re.fullmatch(names, found["branch"]))
+    own = await course_names.courses_of(db, user, code)
+    everyone = await course_names.courses_of(db, user, None)
+    if not own or course_names.find(found["course"], own, lambda word: False).sure >= 2:
+        return None  # The curriculum has it, which the other readers know.
+    match = course_names.find(found["course"], everyone, lambda word: False)
+    if match.sure < 2 or match.text.strip() != "@":
+        return None
+    likely = course_names.meant(match.courses, user.regulation_year, None)
+    return await not_in(db, user, code, likely[0].name)
+
+
+async def _with_ai(db: AsyncSession, user: CurrentUser, text: str) -> Found | None:
+    """ "Btech ai and ml sem 3 courses": no programme has that name, though several have "AI" in theirs."""
+    if not _AI_AND_ML.search(text) or not _DEGREE_CUE.search(text) or re.search(r"\bminors?\b", text):
+        return None
+    titles = await programme_titles(db, user)
+    names = {code: max(titles[code].values()) for code in ("AIE", "AID", "AIM") if code in titles}
+    if not names or any(re.search(r"machine learning", name, re.I) for name in names.values()):
+        return None
+    rest = " ".join(_AI_AND_ML.sub(" ", _BTECH.sub(" ", text)).split())
+    choices = [f"{code} {rest}".strip() for code in names]
+    said = "I have no B.Tech curriculum called AI and ML. These have AI in their name: "
+    return Found(
+        ask=said + listed([f"{name} ({code})" for code, name in names.items()]) + ". Which one?", choices=choices
+    )
+
+
+_AI_AND_ML = re.compile(r"\b(?:ai|artificial intelligence)(?: ?(?:and|&|/|-) ?| )?(?:ml|machine learning)\b")
+_BTECH = re.compile(r"\bb\.? ?tech\b\.?(?: in\b)?")
+_DEGREE_CUE = re.compile(
+    r"\bb\.? ?tech\b|\bsem(?:ester)?\b|\bs[1-8]\b|\b(?:branch|department|dept|programme|program|curriculum)\b"
+    r"|\b(?:first|second|third|fourth|final|[1-4](?:st|nd|rd|th)) year\b"
+)
+
+
 async def read(
     db: AsyncSession, user: CurrentUser, message: str, today: date, first: bool = True
 ) -> Lookup | Found | None:
@@ -264,6 +340,8 @@ async def read(
     text = " ".join(text.split()).strip(" .")
     if not text or len(text.split()) > 18:
         return None
+    if elsewhere := await _has_it(db, user, text) or await _with_ai(db, user, text):
+        return elsewhere
     electives = _ELECTIVES.search(text) or _NPTEL.search(text) or _MY_ELECTIVES.search(text)
     if electives and not (_PAPER.search(text) or _EXAM.search(text)):
         return await _electives(db, _Asked(text, text, today, user))
@@ -308,7 +386,9 @@ def _is_about_an_exam(text: str) -> bool:
 async def _electives(db: AsyncSession, asked: _Asked) -> Found | None:
     """ "What is free elective 1", "how many electives do I have" and "can I take nptel courses". The lists of
     electives, of a semester or a field, have a reader of their own."""
-    if _MY_ELECTIVES.search(asked.said):
+    # "How many electives do i have" is about the whole degree, unless it names this semester.
+    whole = re.search(r"\bhow many\b", asked.said) and not re.search(r"\b(?:this|now|current\w*)\b", asked.said)
+    if _MY_ELECTIVES.search(asked.said) and not whole:
         return await _own_electives(db, asked)
     await _read_programme(db, asked)
     found = _ELECTIVES.search(asked.text)
@@ -472,7 +552,7 @@ async def _papers(db: AsyncSession, asked: _Asked) -> Lookup | Found | None:
     if important:
         asked.take(_WANTS_TOPICS)
     topic = _topic(asked.text)
-    if topic and not _WANTS_TOPICS.sub(" ", topic).strip():
+    if topic and (topic in _NO_TOPIC or not _WANTS_TOPICS.sub(" ", topic).strip()):
         return None  # "Questions on the topics" leaves open which.
     span = _span(asked, last_years, years)
     kind = _IN_PAPERS.get(exam_type or "")
@@ -571,6 +651,9 @@ def _span(
     if years:
         return int(years[1]), int(years[2] or years[1])
     return None, None
+
+
+_NO_TOPIC = frozenset("study it that this them these those exam test quiz something anything".split())
 
 
 def _topic(text: str) -> str:
@@ -727,6 +810,7 @@ async def _is_needed(db: AsyncSession, asked: _Asked, then: str) -> Lookup | Non
 
 _SYLLABUS_OF_ALL = re.compile(
     r"(?:(?:show|give|tell|send|i want|i need)(?: me)? )?(?:the |full |whole |entire )*(?:syllabus|portions?)"
+    r"(?: (?:and|with|n) (?:the )?credits?)?"
     r"(?: (?:of|for)(?: (?:all|my|our|the|every|each|this|current))*(?: (?:subjects?|courses?|papers))?"
     r"(?: (?:in |of |for )?(?:this|my|our|the|current) sem(?:ester)?)?)?"
 )

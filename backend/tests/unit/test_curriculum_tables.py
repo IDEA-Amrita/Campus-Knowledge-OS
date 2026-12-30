@@ -31,6 +31,10 @@ def page(*lines: str) -> str:
         ("Analysis of Tall Buildings Analysis of Tall Buildings", "Analysis of Tall Buildings"),
         ("LIVE -IN- LAB II", "Live-in-Labs II"),
         ("Cloud Computing &Security", "Cloud Computing & Security"),
+        ("h i l b Rocket Internship", "Rocket Internship"),
+        ("i Hybrid Rockets", "Hybrid Rockets"),
+        ("e Commerce", "e Commerce"),
+        ("C Programming", "C Programming"),
     ],
 )
 def test_names_lose_what_ran_into_them(printed, meant):
@@ -227,3 +231,32 @@ def test_codes_with_slips_of_the_pen(printed, code):
         [page("SEMESTER I", "Course Code Course Title L T P Cr", f"{printed} Rocket Science 3 0 0 3")]
     )
     assert list(result.courses) == [code]
+
+
+def test_a_stray_letter_is_left_out_when_another_place_prints_the_name_without_it():
+    rows = ["21ABC101 S Rocket Science II 3 1 0 4", "21ABC102 C Programming 3 0 0 3"]
+    names = ["21ABC101 Rocket Science II 3 1 0 4", "21ABC102 Programming 3 0 0 3"]
+    found = parse_curriculum([page("Semester 1", *rows), page("Syllabus", *names)])
+    said = {code: course["course_name"] for code, course in found.courses.items()}
+    assert said == {"21ABC101": "Rocket Science II", "21ABC102": "C Programming"}
+
+
+@pytest.mark.parametrize("heading", ["MODERN INDIAN LANGUAGES (MIL)", "Languages", "Useful for everybody"])
+def test_languages_and_amrita_values_are_no_professional_electives(heading):
+    found = parse_curriculum(
+        [
+            page(
+                "PROFESSIONAL ELECTIVES",
+                "21ABC331 Moon Rovers 3 0 0 3",
+                heading,
+                "21TAM101 Tamil I 2 0 0 2",
+                "21AVP210 Mural Art 1 0 0 1",
+            )
+        ]
+    )
+    groups = {code: (course["elective_group_id"], course["course_type"]) for code, course in found.courses.items()}
+    assert groups == {
+        "21ABC331": ("Professional Electives", "PE"),
+        "21TAM101": ("Languages", None),
+        "21AVP210": (None, None),
+    }

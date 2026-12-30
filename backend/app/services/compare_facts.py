@@ -743,7 +743,9 @@ async def _one_course(db: AsyncSession, user: CurrentUser, text: str) -> Found |
     rest = re.sub(rf"\b(?:{CODES})\b", " ", rest)
     known = await course_names.courses_of(db, user, wanted[0][0]) if wanted else []
     match = course_names.find(re.sub(r"[?!,()\"]", " ", rest), known, lambda word: word in _ONE_COURSE_WORDS)
-    if match.sure < 2 or _left(match.text.replace("@", " "), _ONE_COURSE_WORDS):
+    # One word such as "probability" names a course only when a course is asked about.
+    enough = 1 if re.search(r"\b(?:syllabus|portions?|courses?|subjects?|topics|units)\b", text) else 2
+    if match.sure < enough or _left(match.text.replace("@", " "), _ONE_COURSE_WORDS):
         return None
     held: list[tuple[Printed, CurriculumCourse]] = []
     for programme, year in wanted:

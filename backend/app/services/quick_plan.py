@@ -346,11 +346,11 @@ def _degree_credits(text: str) -> Lookup | None:
 
 
 _DAY_WORDS = set(
-    """a about all am and any are at be begin begins class classes college come coming current currently day do does end
-    ends finish finishes first for free get gets got have having hour hours how i in is it lab laboratory labs last
-    lecture lectures leave leaves long me my next no now of on our over period periods please pls right room s schedule
-    show start starts tell the there this till timetable to until upcoming us we what whats when which will with
-    get's what's when's i'm""".split()
+    """a about after all am and any are at be begin begins class classes college come coming current currently day do
+    does end ends finish finishes first for free get gets got have having hour hours how i in is it lab laboratory labs
+    last lecture lectures leave leaves long me my next no now of on our over period periods please pls right room s
+    schedule show start starts tell the there this till timetable to until upcoming us we what whats when which will
+    with get's what's when's i'm""".split()
 )
 _DAY_CUE = re.compile(r"\b(?:class(?:es)?|labs?|laboratory|lectures?|hours?|periods?|free|college|timetable)\b")
 _MOMENT = re.compile(

@@ -214,7 +214,10 @@ async def _holder(db: AsyncSession, user: CurrentUser, text: str) -> Found | Non
         where = f" of {department[2]}" if department else ""
         named_people = [one for one in held if re.match(r"(?:Dr|Mr|Ms|Mrs|Prof|Br)\b", one[0])]
         if held and (named_people or not near):
-            return _book(held[:MOST], f"The campus intercom book lists for the {called}{where}:", len(held) - MOST)
+            intro = f"The campus intercom book lists for the {called}{where}:"
+            if re.search(r"\be?-?mails?\b", text) and not any("@" in one[0] for one in held[:MOST]):
+                intro = f"The campus intercom book prints no e-mail address for the {called}{where}. It lists:"
+            return _book(held[:MOST], intro, len(held) - MOST)
         others = [one for one in lines if near and re.search(near, one[0].lower())]
         if others:
             intro = f"The campus intercom book doesn't name the {called}{where}. The nearest it lists:"
@@ -232,25 +235,38 @@ _FREE_WHEN = re.compile(
 )
 
 
+# "Hod timings", "office hours of the dean" and "when can i meet the hod".
+_VISITS = re.compile(
+    r"\b(?:office |visiting |working |cabin |meeting )?(?:hours?|timings?)\b"
+    r"|\b(?:when|what time) (?:can|could|should|do|may) (?:i|we|students?)"
+    r" (?:meet|see|visit|catch|find|go to|talk to)\b"
+    r"|\btill (?:when|what time)\b"
+)
+
+
 async def role_hours(db: AsyncSession, user: CurrentUser, message: str, today: date) -> Found | None:
     """ "Is the hod of ece free now": the intercom book names them, and the class timetables have their classes."""
     text = " ".join(re.sub(r"[?!,]", " ", message.lower().replace("\u2019", "'").replace("'s ", " ")).split())
-    if len(text.split()) > 14 or not teacher_service.asks_hours(text):
+    visits = _VISITS.search(text) is not None
+    if len(text.split()) > 14 or not (visits or teacher_service.asks_hours(text)):
         return None
+    text = re.sub(r"\b(?:office|visiting|cabin|meeting)\b(?= (?:hours?|timings?)\b)", " ", text)
     called = next((one[3] for one in _ROLES if re.search(rf"\b(?:{one[0]})\b", text)), None)
     held = await _holder(db, user, " ".join(_FREE_WHEN.sub(" ", text).split())) if called else None
     if held is None or held.direct is None:
         return None
     names = re.findall(r"^((?:Dr|Mr|Ms|Mrs|Prof|Br)\b[^|,\n]*)", held.evidence[0].content, re.M)
+    unsaid = f"None of the pages I have prints when the {called} can be met. " if visits else ""
     if not names or "doesn't name" in held.direct:
-        held.direct = f"I can't tell when they are free. {held.direct}"
+        held.direct = f"{unsaid or 'I cannot tell when they are free. '}{held.direct}"
         return held
     name = names[0].strip()
     wanted = await teacher_service.hours_of(db, user, name, message, today)
     if wanted is None or not wanted.direct:
-        held.direct = f"The class timetables don't name {name}, so I can't tell when they are free.\n\n{held.direct}"
+        unsaid = unsaid or f"The class timetables don't name {name}, so I can't tell when they are free."
+        held.direct = f"{unsaid.strip()}\n\n{held.direct}"
         return held
-    first = f"The campus intercom book names **{name}** as the {called}. [1] In the class timetables:"
+    first = f"{unsaid}The campus intercom book names **{name}** as the {called}. [1] In the class timetables:"
     wanted.direct = f"{first}\n\n{shifted(wanted.direct, 1)}"
     wanted.evidence = [held.evidence[0], *wanted.evidence]
     return wanted

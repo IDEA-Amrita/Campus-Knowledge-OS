@@ -82,8 +82,13 @@ class Course:
         return frozenset(initials(self.name))
 
 
+_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
+
+
 def _plain(text: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9+]+", text.lower().replace("\u2019", "").replace("&", " and ")))
+    """ "Project Phase - II" is "project phase 2"."""
+    words = re.findall(r"[a-z0-9+]+", text.lower().replace("\u2019", "").replace("&", " and "))
+    return " ".join(_ROMAN.get(word, word) if place else word for place, word in enumerate(words))
 
 
 def _stem(word: str) -> str:

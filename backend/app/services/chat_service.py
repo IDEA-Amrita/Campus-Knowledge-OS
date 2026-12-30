@@ -59,6 +59,7 @@ from app.services import (
     rule_facts,
     several,
     shuttle_service,
+    small_talk,
     solution_service,
     spelling,
     study_service,
@@ -200,7 +201,7 @@ async def _look_up(
         if special and (follows := special[1].days[special[0]]["follows"]):
             lookup = lookup.model_copy(update={"weekdays": [follows.lower()]})
         if lookup.teacher and lookup.about != "contact":
-            found = await teacher_service.hours(db, user, lookup)
+            found = await teacher_service.hours(db, user, lookup, message)
         elif lookup.about == "faculty" and lookup.free:
             found = await teacher_service.free_teachers(db, user, lookup, today)
         else:
@@ -314,7 +315,8 @@ async def _read_campus(db: AsyncSession, user: CurrentUser, read: _Reading) -> F
     if week := day_service.asks_week(read.said, today):
         return await day_service.week(db, user, week)
     if found := await room_service.asked_about(db, user, read.whole, read.now):
-        return found
+        special = await calendar_service.for_class(db, user, read.whole, today, []) if found.direct else None
+        return calendar_service.add_to(found, *special, classes=False) if special else found
     if found := await people_service.asked_about(db, user, read.said):
         return found
     return await pyq_service.held(db, user, read.said) or await paper_facts.how_often(db, user, read.said)
@@ -415,6 +417,14 @@ async def _known(
     known.read = _Reading(
         said, known.whole, previous, place, None if isinstance(here, str) else here, datetime.now(INDIA)
     )
+    if teaching := await teacher_service.own(db, user, known.whole, today):
+        own = teaching if isinstance(teaching, Found) else None
+        if isinstance(teaching, Lookup):
+            own = await _look_up(db, user, teaching, known.whole, today, known.whole)
+            own.noted = teaching.model_dump(exclude_defaults=True)
+        if own and (ready_made := _finished(own, "timetable")):
+            known.ready = ready_made
+            return known
     off = await compare_service.asked_about(db, user, known.whole, previous, known.read.now, known.read.here)
     off = off or await degree_facts.asked_about(db, user, known.whole, today)
     off = off or await _read_campus(db, user, known.read)
@@ -521,6 +531,9 @@ async def _answer(
     if only:
         async for event in _with_a_model(db, user, message, history, _Known(message), only):
             yield event
+        return
+    if talk := small_talk.reply(message, history[-1].content if history else ""):
+        yield "answer", (Answer(answer=talk[0], intent="conversation", suggestions=talk[1]), [])
         return
     words, short = await vocabulary.current(), await _short_names(db, user)
     typed, read_as, topic = message, None, None

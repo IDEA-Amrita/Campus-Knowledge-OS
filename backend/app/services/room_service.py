@@ -40,7 +40,9 @@ _NAMED = {  # The names of rooms without a number, as students and the timetable
 }
 _ASKED = {**_NAMED, "CP Lab": r"cp[ -]*lab|programming lab"}
 _ANY = re.compile(
-    r"\b(?:which|what|any|list|empty|free) (?:all )?(?:the )?(?:free |empty )?(?:class ?|lecture )?(?:rooms?|halls?)\b"
+    r"^(?:is )?(?:any |a |some )?(?:class ?|lecture )?rooms? (?:is |are |that are |thats )?"
+    r"(?:free|empty|vacant|available)\b"
+    r"|\b(?:which|what|any|list|empty|free) (?:all )?(?:the )?(?:free |empty )?(?:class ?|lecture )?(?:rooms?|halls?)\b"
 )
 _CUE = re.compile(
     r"\b(?:free|empty|vacant|available|occupied|busy|used|held|class(?:es)?|time ?table|schedule|now|who|which|what"

@@ -427,6 +427,11 @@ _OF_A_COURSE = re.compile(
     r"|units)\b"
 )
 # "Most repeated" after "daa pyqs" and "cheapest" after "is the canteen open".
+_COMES_MOST = re.compile(
+    r"^(?:which|what) (?:topics?|ones?|units?|chapters?|questions?) (?:(?:do|does|will|are|is|they) )*"
+    r"(?:come|comes|coming|asked|ask|repeat(?:ed|s)?|appear\w*)"
+    r"(?: (?:the |very )?(?:most|often|frequently|usually|more|a lot|always))*$"
+)
 _OF_THEM = re.compile(
     r"^(?:the |which is (?:the )?|what is (?:the )?|which are (?:the )?|any )?"
     r"(?P<which>most (?:repeated|asked|important|frequent(?:ly asked)?)|frequently asked|repeated|important"
@@ -434,6 +439,7 @@ _OF_THEM = re.compile(
     r"|hard(?:est)?|toughest|cheap(?:est)?|costliest|nearest|closest|latest|newest|oldest)(?: ones?| of (?:them|it"
     r"|these))?$"
 )
+_ONES = re.compile(r"^(?:(?:the|only|just|show|give|me|any) )*(?P<which>.+?) (?:ones?|papers?|questions?|qns)$")
 _NTH = r"(?:first|last|second|third|fourth|fifth|2nd|3rd|4th|5th)"
 _FIRST_LAST = re.compile(rf"^(?:the |my |our )?{_NTH} (?:class|period|hour|lab|lecture)$")
 # "Who takes the first one" after the classes of a day.
@@ -447,7 +453,8 @@ _AFTER_IT = re.compile(
 )
 # "Both free?" after the free slots of one class and of another.
 _BOTH = re.compile(
-    r"^(?:when (?:are|is) )?(?:both|the two|together|common|we both|both of (?:them|us))(?: (?:classes|of them|are))?"
+    r"^(?:when (?:are|is) )?(?:both|the two|together|common|we both|both of (?:them|us)|(?:at )?(?:the )?same time)"
+    r"(?: (?:classes|of them|are))?"
     r"(?: free)?(?: (?:time|slots?|hours?|periods?))?$"
 )
 _SOMEBODY = re.compile(
@@ -479,13 +486,15 @@ def leaning(text: str, short: Iterable[str] = ()) -> str | None:
         return f"what about {bare}"
     if bare in ("next", "the next", "next what"):
         return "next one"
+    if (ones := _ONES.match(bare)) and any(re.fullmatch(kind, ones["which"]) for kind in _KINDS):
+        return f"what about {ones['which']}"  # "Mid sem ones" after the papers of the end sem.
     if bare in _FOR_WHOM:
         return f"what about {bare}"
     if _PART_OF_A_TERM.match(bare) or _WHO_TEACHES.match(bare):
         return bare
     parts = (
         *(_OTHER_ONE, _BARE, _WHAT_TIME, _WHICH_ARE, _FRAGMENT, _WHICH_MORE, _OF_THEM),
-        *(_FIRST_LAST, _ONE_OF_THE_DAY, _AFTER_IT, _BOTH),
+        *(_FIRST_LAST, _ONE_OF_THE_DAY, _AFTER_IT, _BOTH, _COMES_MOST),
     )
     if any(pattern.match(bare) for pattern in parts) or _names_nothing(bare):
         return bare
@@ -531,6 +540,21 @@ def in_the_hostel(text: str, meant: "Meant") -> str | None:
     if "hostel" not in meant.question or "hostel" in lower or len(lower.split()) > 5 or not _OF_A_HOSTEL.search(lower):
         return None
     return f"{lower} in hostel"
+
+
+_A_HOLIDAY = re.compile(
+    r"^(?:so |and |but )?(?:is|will) (?:it|that|this|that day)(?: be)? (?:also )?(?:a |an )?"
+    r"(?:holiday|working day|working|leave|off)\b"
+)
+
+
+def of_a_day(text: str, meant: "Meant") -> str | None:
+    """ "Is it a holiday" after "when is ugadi" is about that day, and not about today."""
+    lower = " ".join(text.lower().split()).strip(" ?.!,")
+    if meant.things and re.search(r"\b(?:break|vacation|holidays)$", meant.things[0]) and _COMES_BACK.search(lower):
+        return lower  # "So when do we come back" after the winter break.
+    asked_when = re.match(r"(?:when|(?:which|what) (?:day|date)|is) ", meant.question.lower())
+    return lower if asked_when and meant.things and _A_HOLIDAY.match(lower) else None
 
 
 def _names_nothing(text: str) -> bool:
@@ -595,6 +619,7 @@ _MAY_WRITE = re.compile(r"\b(?:exams?|eligible|allowed|write|enough|debarred|con
 _TERM = re.compile(r"\b(?:sem(?:ester)? ?\d|\d(?:st|nd|rd|th) sem(?:ester)?|(?:this|next|last) sem(?:ester)?)\b")
 _OF_A_TERM = re.compile(r"\b(?:credits?|labs?|electives?|subjects?|courses?|core|theory|projects?|papers?)\b")
 _WHICH_ARE_THE = re.compile(r"^(?:which|what)(?: ones?| of them)? (?:are|is|have|has|got)(?: the)? ")
+_A_MINOR = re.compile(r"\bminor in [a-z]+(?: (?:and |& )?[a-z]+)*?(?= (?:credits?|courses?|cgpa|syllabus)\b|[ ?.!]*$)")
 _A_DEGREE = re.compile(rf"\b(?:{CODES})\b(?![\s-]*[a-h]\b)")
 _COUNTED = re.compile(r"\b(?:credits|classes|hours|units|labs|questions|papers|lectures|slots)\b")
 _WHICH_MORE = re.compile(
@@ -620,6 +645,29 @@ def _at_another_time(lower: str, whole: str, day: str | None) -> str | None:
             whole = f"{whole} {new[0]}"
         changed = changed or old is not None
     return " ".join(whole.split()) if changed else None
+
+
+_AVERAGE = re.compile(r"\b(?:cgpa|sgpa|gpa|percentage|first class|distinction)\b")
+_ITS_POINTS = re.compile(r"(?<![\d.])(?:10(?:\.0+)?|\d\.\d{1,2})(?![\d.])")
+_ITS_SHARE = re.compile(r"(?<![\d.])[1-9]\d(?:\.\d+)?(?![\d.])(?! ?(?:marks?|days?|classes|credits?|questions?)\b)")
+
+
+def _with_the_number(lower: str, questions: Sequence[str]) -> list[str]:
+    """ "If im having 70" after the attendance rule, and "is that first class" after "8.2 cgpa in percentage"."""
+    before = questions[0] if questions else ""
+    if "attendance" in before and (share := _ITS_SHARE.search(lower)) and len(lower.split()) <= 7:
+        return [f"is {share[0]}% attendance enough"]
+    held = next((one for one in questions[:3] if _AVERAGE.search(one)), None)
+    if held is None or len(lower.split()) > 7:
+        return []
+    asks = next((one for one in (lower, before, held) if re.search(r"percentage|first class|distinction", one)), "")
+    kind = "in percentage" if "percentage" in asks else "first class" if asks else ""
+    points = _ITS_POINTS.search(lower)
+    if points is None and _AVERAGE.search(lower) and points_back(lower):
+        points = next((found for one in questions[:3] if (found := _ITS_POINTS.search(one))), None)
+    if points is None or not kind:
+        return []
+    return [f"{points[0]} cgpa {kind}" if kind == "in percentage" else f"is {points[0]} cgpa {kind}"]
 
 
 def carried(part: str, meant: Meant, short: Collection[str] = ()) -> list[str]:
@@ -652,6 +700,9 @@ def carried(part: str, meant: Meant, short: Collection[str] = ()) -> list[str]:
         whose = f"the {nth['which']} {{}} of {of_class[0]}" if of_class else f"my {nth['which']} {{}}"
         whose = whose.format("class" if nth["what"] == "one" else nth["what"])
         readings.append(f"{nth['asks']} {whose} {'' if day in ('today', 'tomorrow') else 'on '}{day}")
+    if _COMES_MOST.match(lower) and (meant.course or things):
+        readings.append(f"important topics of {meant.course or things[0]}")
+    readings = [*_with_the_number(lower, [one.lower() for one in (meant.question, *meant.earlier)]), *readings]
     if (which := _OF_THEM.match(lower)) and things:
         of, kind = meant.course or things[0], which["which"]
         if re.search(r"repeated|asked|important", kind):
@@ -684,7 +735,8 @@ def carried(part: str, meant: Meant, short: Collection[str] = ()) -> list[str]:
         readings.append(f"{lower} with {share[0]} attendance")
     if _OF_A_TERM.search(lower) and not _TERM.search(lower):
         # "Labs" after "ece sem 6 subjects" are those of ECE as well.
-        term, degree = _TERM.search(meant.question.lower()), _A_DEGREE.search(meant.question.lower())
+        before = meant.question.lower()
+        term, degree = _TERM.search(before), _A_MINOR.search(before) or _A_DEGREE.search(before)
         within = " ".join(one[0] for one in (None if _A_DEGREE.search(lower) else degree, term) if one)
         readings += [f"{lower} in {within}", f"{_WHICH_ARE_THE.sub('', lower)} in {within}"] if within else []
     if _BOTH.match(lower) and meant.earlier and "free" in f"{meant.question} {lower}".lower():
@@ -767,7 +819,7 @@ def carried(part: str, meant: Meant, short: Collection[str] = ()) -> list[str]:
         on = "on " if re.match(r"\d|[a-z]+ \d", meant.day or "") else ""
         when = " ".join(filter(None, (f"{on}{meant.day}" if meant.day else "", hour and hour[0])))
         dated = [_THEN.sub("", f" {reading.rstrip(' ?.!')}").strip() for reading in [*readings, text]]
-        readings = [f"{reading} {when}" for reading in dated] + readings
+        readings = [reading if DAY.search(reading) else f"{reading} {when}" for reading in dated] + readings
     if things and _WHAT_TIME.match(lower):
         return [f"{lower} is {one}" for one in things[:2]]  # And not the time of now.
     if not refers:

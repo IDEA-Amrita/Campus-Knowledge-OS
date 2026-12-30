@@ -290,6 +290,12 @@ ACCOUNTS = (
             ),
             _LOGIN,
         ),
+        or_asks=(
+            patterns(
+                r"\bwi-? ?fi\b|\binternet\b",
+                r"\bcontacts?\b|\bwhom\b|\bphone\b|\bcall\b|\bnumbers?\b|\be-?mails?\b|\bcomplaints?\b|\breport\b",
+            ),
+        ),
         knows=words("connect connected connecting campus hostel room laptop phone mobile very so off gone issue login"),
         choices=("How do I connect to the Wi-Fi?", "How do I reset my CMS password?"),
     ),
