@@ -489,3 +489,40 @@ export interface WorkedAnswer {
   text: string;
   notes: string[];
 }
+
+export interface GpaSource {
+  document_id: string;
+  document_name: string;
+  page: number;
+  source_url: string | null;
+}
+
+export interface GpaPlan {
+  programmes: { code: string; title: string; regulations: string[] }[];
+  /** Without a programme nothing else is there either. */
+  programme: string | null;
+  regulation: string | null;
+  semester: number | null;
+  semesters: number[];
+  courses: { key: string; code: string | null; name: string; credits: number; optional: boolean }[];
+  ungraded: string[];
+  credits: number;
+  /** More courses are listed than a student takes. */
+  choose: boolean;
+  credits_before: number | null;
+  credits_of_degree: number | null;
+  grades: Record<string, number>;
+  curriculum: GpaSource | null;
+  rules: GpaSource | null;
+  formula: GpaSource | null;
+}
+
+export interface GpaResult {
+  lines: { key: string; name: string; credits: number; grade: string; points: number; product: number }[];
+  missing: string[];
+  estimated: boolean;
+  sgpa: number | null;
+  cgpa: number | null;
+  target: { wanted: number; needed: number; best: number; grade: string | null; later: number | null } | null;
+  steps: string[];
+}

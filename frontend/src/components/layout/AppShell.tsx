@@ -3,6 +3,7 @@
 import {
   BadgeCheck,
   BookOpen,
+  Calculator,
   CalendarDays,
   CalendarHeart,
   ClipboardList,
@@ -46,6 +47,7 @@ const main: Item[] = [
   { label: "Events", icon: CalendarHeart, href: "/events" },
   { label: "Question papers", icon: FileQuestion, href: "/papers" },
   { label: "Timetables", icon: CalendarDays, href: "/timetables" },
+  { label: "GPA calculator", icon: Calculator, href: "/gpa" },
 ];
 const manage: Item[] = [
   { label: "Documents", icon: FolderOpen, href: "/admin", roles: ["faculty", "department_admin", "platform_admin"] },
